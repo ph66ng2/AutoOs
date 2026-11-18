@@ -122,6 +122,14 @@ Tema escuro: [04-primeiro-acesso-3-pronto-escuro.webp](telas/02-entrada/04-prime
 
 Tema escuro: [05-modais-acesso-e-sistema-escuro.webp](telas/02-entrada/05-modais-acesso-e-sistema-escuro.webp)
 
+## Conexão com o banco (abertura)
+
+Oito estados do briefing de 18/11/2026, numa janela de 1280 × 800; o tema principal é o escuro, como a abertura. Âmbar: o AutoOS tenta sozinho, com contagem. Vermelho: chame o administrador, sem contagem; a ação principal vira "Copiar detalhes para o suporte" (NOVO). O detalhe técnico fica recolhido em "Detalhes para o suporte". A linha "Sem conexão há N min" depois de 5 minutos é PROPOSTA.
+
+![conexão com o banco, tema escuro](telas/12-conexao-banco/01-estados-escuro.webp)
+
+Tema claro: [01-estados-claro.webp](telas/12-conexao-banco/01-estados-claro.webp)
+
 ## Início
 
 ### Inicio

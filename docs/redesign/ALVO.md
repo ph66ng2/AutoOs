@@ -73,10 +73,15 @@ Cada linha é algo que o dono pediu ou aprovou. Onde diz **rejeitado**, foi test
 25. **Detalhes da OS e página da venda são da mesma família** (prancheta "Detalhes OS × venda · família única"):
     - **Barra de etapas:** um desenho, com nome e data de cada etapa alcançada. A OS acrescenta "· pessoa" quando o histórico de status tem o autor; a venda mostra só a data.
     - **Selo:** um só (o do DS) no cabeçalho de detalhe e de edição; as listas usam nome + barrinha.
-    - **Cartão Cliente:** um só (nome, documento, e-mail, telefone, canais com WhatsApp riscado quando recusa, contato). A OS acrescenta o rodapé "Portal do Cliente".
+    - **Cartão Cliente:** um só (nome, documento, e-mail, telefone, contato). A venda mostra Canais (WhatsApp riscado quando recusa); a OS não sabe isso e mostra o rodapé "Portal do Cliente".
+    - **Desvio na barra da OS:** "11/11 · Reprovado"; a data é a de entrada na etapa, não a da reprovação.
+    - **Condições da OS:** pagamento, prazo de aprovação e prazo de reparo. "Custo da verificação" não existe no banco.
     - **O que aconteceu:** a linha do tempo do Histórico da OS serve aos dois. Na venda ela substitui "Registro", com as mesmas datas e sem "Registrado por", que não existe.
     - **Condições e total:** dentro do cartão do orçamento (OS) ou de Itens (venda), abaixo do total. Na venda, Condições sai da coluna da direita.
-26. **Documentação de design no canvas** (página "Documentação", 5 folhas): é a referência de acabamento. Regra nova de UI entra nela e no ALVO ao mesmo tempo.
+26. **Dinheiro com cor de sentido** (decisão do dono, 18/11/2026; corrige a prancheta de Finanças, que pintava gasto de azul e variável de amarelo). O que entra (faturado, recebido, o que sobra) é azul, o `primary` do sistema; o que sai (gastos) é vermelho (`st-bad`): fixo no tom cheio, variável no mesmo vermelho mais claro. Nenhuma outra cor representa dinheiro. Vale para Finanças e para qualquer gráfico ou número de R$ que venha depois. A barra do "Saldo do mês" compara faturado (azul) e gastos (vermelho). Fora do desenho por falta de dado: "em peças de OS", o botão "Detalhes" de Peso no faturamento e a categoria "Peças vinculadas" (as categorias são Aluguel, Energia, Internet, Fornecedores, Folha e Outros).
+27. **Documentação de design no canvas** (página "Documentação", 5 folhas): é a referência de acabamento. Regra nova de UI entra nela e no ALVO ao mesmo tempo.
+28. **Sem subtítulo que explica a tela** (decisão do dono, 18/11/2026). Se a tela não fica clara sozinha, ela está errada; um subtítulo não conserta. Ficam só o subtítulo que é dado ("5 orçamentos abertos", "18 ativos") e o que é consequência ("Desligar não apaga nada…", "Nada foi baixado do estoque").
+29. **Serviços sem interruptor de ativo.** "Excluir" desativa e o app não sabe reativar; um interruptor que só desliga confundiria. Filtro Ativos/Todos; o inativo aparece em Todos com o selo "Inativo" e só "Editar". Reativar serviço, se o dono quiser, é ticket próprio.
 16. **PDFs não mudam.** OS, orçamento e orçamento de insumos continuam no modelo de `pdf-service.ts`; só a moldura da prévia muda.
 
 ### Temas
@@ -157,7 +162,6 @@ Aparece nas telas para dar a ideia do todo, mas **não implemente sem um ticket 
 - **Menu lateral:** contadores (só onde o número já existe na tela).
 - **Balcão:** fila do dia ("Prontos para retirada" e "Chegaram hoje").
 - **Portal:** tema escuro.
-- **Verificação técnica:** checklist de 7 itens no formulário (os itens existem no código e aparecem em verificações antigas, mas o formulário de hoje não os mostra nem salva) e custos calculados enquanto digita (hoje o total só é calculado ao finalizar). Os dois estão marcados PROPOSTA na prancheta.
 
 O celular da equipe e o site do produto estão no canvas, mas **não fazem parte deste redesign**.
 
