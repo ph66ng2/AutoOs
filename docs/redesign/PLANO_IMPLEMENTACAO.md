@@ -8,6 +8,8 @@ Trocar a aparência do app interno (Tauri + React, branch `master`) pela direç�
 
 ## 2. Fontes da verdade
 
+- **Documentação de design** (canvas, página "Documentação"; imagens em `referencia/telas/00-documentacao/`): regra de uso e exemplo de cada peça. Leia antes de construir qualquer tela; em dúvida de acabamento, ela decide antes de você perguntar.
+
 | O quê | Onde | Observação |
 |---|---|---|
 | Intenção, decisões e o que foi rejeitado | `docs/redesign/ALVO.md` | Comece por aqui. |

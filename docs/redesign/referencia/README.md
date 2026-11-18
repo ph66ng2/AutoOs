@@ -4,6 +4,50 @@ Imagens das pranchetas do canvas, exportadas em 13/11/2026 com dados de exemplo.
 
 `design-system/` tem os tokens, as classes de referência e o guia de cada componente. `design-system/tokens.css` é referência: no app, os valores entram nas variáveis do shadcn em `src/index.css` (plano, fase 1).
 
+## Documentação de design (leia primeiro)
+
+Cinco folhas, como um manual: à esquerda a regra de uso (faça e não faça), à direita o exemplo feito com os tokens e as classes do DS. Com elas o agente não deveria precisar de instrução para ajuste fino de UI; as conversas com o dono ficam no fluxo.
+
+### Fundamentos
+
+Cor de ação, cinco famílias, superfícies, tipografia, forma e folga concêntrica, movimento.
+
+![fundamentos, tema claro](telas/00-documentacao/01-fundamentos-claro.webp)
+
+Tema escuro: [01-fundamentos-escuro.webp](telas/00-documentacao/01-fundamentos-escuro.webp)
+
+### Navegação
+
+Menu lateral, cabeçalho de página, página ou janela, abas, filtro e paginação, barra de etapas.
+
+![navegação, tema claro](telas/00-documentacao/02-navegacao-claro.webp)
+
+Tema escuro: [02-navegacao-escuro.webp](telas/00-documentacao/02-navegacao-escuro.webp)
+
+### Conteúdo
+
+Tabela e ação da linha, selo e situação, cartões, linha do tempo, estados de uma tela.
+
+![conteúdo, tema claro](telas/00-documentacao/03-conteudo-claro.webp)
+
+Tema escuro: [03-conteudo-escuro.webp](telas/00-documentacao/03-conteudo-escuro.webp)
+
+### Ações e formulários
+
+Botões, estados de interação, menu ⋯, campos, escolhas, barra fixa de edição.
+
+![ações e formulários, tema claro](telas/00-documentacao/04-acoes-e-formularios-claro.webp)
+
+Tema escuro: [04-acoes-e-formularios-escuro.webp](telas/00-documentacao/04-acoes-e-formularios-escuro.webp)
+
+### Retorno e mudanças
+
+Aviso na tela, aviso rápido, notificações, janelas, PIN e as regras de “nada pula”.
+
+![retorno e mudanças, tema claro](telas/00-documentacao/05-retorno-e-mudancas-claro.webp)
+
+Tema escuro: [05-retorno-e-mudancas-escuro.webp](telas/00-documentacao/05-retorno-e-mudancas-escuro.webp)
+
 ## Fundamentos
 
 ### Cores

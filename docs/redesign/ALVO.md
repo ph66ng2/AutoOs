@@ -76,6 +76,7 @@ Cada linha é algo que o dono pediu ou aprovou. Onde diz **rejeitado**, foi test
     - **Cartão Cliente:** um só (nome, documento, e-mail, telefone, canais com WhatsApp riscado quando recusa, contato). A OS acrescenta o rodapé "Portal do Cliente".
     - **O que aconteceu:** a linha do tempo do Histórico da OS serve aos dois. Na venda ela substitui "Registro", com as mesmas datas e sem "Registrado por", que não existe.
     - **Condições e total:** dentro do cartão do orçamento (OS) ou de Itens (venda), abaixo do total. Na venda, Condições sai da coluna da direita.
+26. **Documentação de design no canvas** (página "Documentação", 5 folhas): é a referência de acabamento. Regra nova de UI entra nela e no ALVO ao mesmo tempo.
 16. **PDFs não mudam.** OS, orçamento e orçamento de insumos continuam no modelo de `pdf-service.ts`; só a moldura da prévia muda.
 
 ### Temas
