@@ -119,6 +119,24 @@ describe("AcoesEmLote", () => {
     expect(screen.getByRole("button", { name: "Enviar pelo AutoOS" })).toBeDisabled();
   });
 
+  it("após falha definitiva oferece Tentar novamente e pede retentativa explícita", async () => {
+    const user = userEvent.setup();
+    const itens = [ordemPronta(1, 10, "Empresa X", "71991111111")];
+    m.buscarEquipamento.mockImplementation(async (id: number) => itens.find((eq) => eq.id === id));
+    m.ensure.mockResolvedValue(true);
+    m.solicitarAvisoProntoGrupo
+      .mockResolvedValueOnce({ estado: "FALHOU", mensagem: "Evolution recusou" })
+      .mockResolvedValueOnce({ estado: "ENVIADA" });
+    render(<Pagina onConcluido={vi.fn()} itens={itens} />);
+    await user.click(screen.getByRole("button", { name: /Avisos por cliente/ }));
+    await user.click(await screen.findByRole("button", { name: "Enviar pelo AutoOS" }));
+    expect(await screen.findByText("Evolution recusou")).toBeInTheDocument();
+    expect(m.solicitarAvisoProntoGrupo.mock.calls[0][0]).not.toHaveProperty("retentar");
+    await user.click(screen.getByRole("button", { name: "Tentar novamente" }));
+    expect(await screen.findByText("Aviso aceito pelo WhatsApp.")).toBeInTheDocument();
+    expect(m.solicitarAvisoProntoGrupo.mock.calls[1][0]).toMatchObject({ retentar: true });
+  });
+
   it("atualiza a seleção antes da prévia e exclui OS já entregues", async () => {
     const user = userEvent.setup();
     const itens = [ordemPronta(1, 10, "Empresa X", "71991111111")];

@@ -26,7 +26,7 @@ export function AvisosProntoAgrupadosDialog({
 
   const [enviando, setEnviando] = useState(false);
   const emAndamento = useRef(false);
-  const [resultados, setResultados] = useState<Record<string, { mensagem: string; bloquear: boolean }>>({});
+  const [resultados, setResultados] = useState<Record<string, { mensagem: string; bloquear: boolean; tentarDeNovo?: boolean }>>({});
 
   async function validarPrevia(aviso: AvisoProntoAgrupado) {
     const atualizados = await Promise.all(aviso.equipamentos.map((eq) => {
@@ -70,6 +70,7 @@ export function AvisosProntoAgrupadosDialog({
         equipamentos,
         cliente_id: clienteId,
         telefone: aviso.telefone,
+        ...(resultados[chave]?.tentarDeNovo ? { retentar: true } : {}),
       });
       const mensagem = resultado.estado === "ENVIADA"
         ? "Aviso aceito pelo WhatsApp."
@@ -78,6 +79,7 @@ export function AvisosProntoAgrupadosDialog({
           : resultado.mensagem || "Não foi possível enviar o aviso.";
       setResultados((atual) => ({ ...atual, [chave]: {
         mensagem,
+        tentarDeNovo: resultado.estado === "FALHOU",
         bloquear: resultado.estado === "ENVIADA" || resultado.estado === "INCERTA"
           || ["INCERTA", "PENDENTE", "PREPARANDO", "ENVIADA"].includes(resultado.ultimoEstado ?? ""),
       } }));
@@ -127,7 +129,7 @@ export function AvisosProntoAgrupadosDialog({
                   </Button>
                   {aviso.equipamentos[0]?.cliente_id != null && aviso.equipamentos.length <= 30 && (
                     <Button type="button" size="sm" disabled={enviando || resultado?.bloquear} onClick={() => void enviar(aviso, chave)}>
-                      Enviar pelo AutoOS
+                      {resultado?.tentarDeNovo ? "Tentar novamente" : "Enviar pelo AutoOS"}
                     </Button>
                   )}
                 </div>

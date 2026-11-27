@@ -949,6 +949,9 @@ pub struct SolicitarAvisoProntoGrupo {
     pub equipamentos: Vec<VersaoAvisoPronto>,
     pub cliente_id: i32,
     pub telefone: String,
+    /// "Tentar novamente" depois de uma falha definitiva do lote inteiro.
+    #[serde(default)]
+    pub retentar: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -975,6 +978,46 @@ fn ids_aviso_pronto(mut ids: Vec<i32>) -> Result<Vec<i32>, String> {
     Ok(ids)
 }
 
+/// Decide a retentativa de um lote a partir da última tentativa de cada OS (`None` = OS sem pedido).
+/// Retentar só vale quando TODAS as OS têm a última tentativa FALHOU; todas novas é um envio normal.
+/// ENVIADA, INCERTA, PREPARANDO, PENDENTE ou um conjunto misto nunca são reenviados por aqui.
+/// Devolve `true` quando o lote deve ser reservado como reenvio manual.
+fn decidir_retentativa(retentar: bool, ultimas: &[Option<String>]) -> Result<bool, String> {
+    if !retentar || ultimas.iter().all(|u| u.is_none()) {
+        return Ok(false);
+    }
+    if ultimas.iter().all(|u| u.as_deref() == Some("FALHOU")) {
+        return Ok(true);
+    }
+    Err("Só dá para tentar de novo quando todas as OS do aviso falharam. Reabra os avisos e confira o WhatsApp.".to_string())
+}
+
+async fn ultima_tentativa_do_evento(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i32,
+    equipamento_id: i32,
+    tipo: TipoEnvio,
+    chave_evento: &str,
+) -> Result<Option<String>, String> {
+    // Trava o pedido (se existir) na mesma ordem e com o mesmo lock que `reservar` usa.
+    let linha: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT t.estado FROM envios_whatsapp_pedidos p
+         LEFT JOIN envios_whatsapp_tentativas t ON t.pedido_id = p.id
+         WHERE p.empresa_id = $1 AND p.equipamento_id = $2 AND p.tipo = $3 AND p.chave_evento = $4
+         ORDER BY t.numero DESC NULLS LAST
+         LIMIT 1
+         FOR UPDATE OF p",
+    )
+    .bind(empresa_id)
+    .bind(equipamento_id)
+    .bind(tipo.como_texto())
+    .bind(chave_evento)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(super::operator_errors::mapear_erro_sql)?;
+    Ok(linha.flatten())
+}
+
 /// Um aviso local via Evolution, com uma reserva auditável por OS no mesmo envio.
 #[tauri::command]
 #[instrument(skip_all)]
@@ -989,6 +1032,21 @@ pub async fn solicitar_aviso_pronto_grupo(
     let map = super::operator_errors::mapear_erro_sql;
     let mut tx = pool.begin().await.map_err(map)?;
     let tipo = TipoEnvio::EquipamentoPronto;
+
+    // Retentativa: com as OS travadas em ordem crescente, todas precisam ter falhado de vez.
+    let mut reenvio = false;
+    if input.retentar {
+        let mut ultimas = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let equipamento = carregar_equipamento(&mut tx, empresa_id, *id).await?;
+            let chave = equipamento.status_alterado_micros.map(|micros| format!("s:{micros}"));
+            ultimas.push(match chave {
+                Some(chave) => ultima_tentativa_do_evento(&mut tx, empresa_id, *id, tipo, &chave).await?,
+                None => None,
+            });
+        }
+        reenvio = decidir_retentativa(true, &ultimas)?;
+    }
 
     // Ordem estável de locks: lotes concorrentes podem compartilhar algumas OS.
     let mut linhas = Vec::with_capacity(ids.len());
@@ -1007,7 +1065,7 @@ pub async fn solicitar_aviso_pronto_grupo(
         let pedido = SolicitarEnvioInput {
             equipamento_id: id,
             tipo: tipo.como_texto().to_owned(),
-            reenvio_manual: false,
+            reenvio_manual: reenvio,
             confirmar_incerto: false,
             senha_portal: None,
         };
@@ -1100,6 +1158,18 @@ async fn auditar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retentativa_so_quando_todas_falharam() {
+        let f = || Some("FALHOU".to_string());
+        let e = || Some("ENVIADA".to_string());
+        assert_eq!(decidir_retentativa(true, &[f(), f()]), Ok(true));
+        assert_eq!(decidir_retentativa(false, &[f(), f()]), Ok(false));
+        assert_eq!(decidir_retentativa(true, &[None, None]), Ok(false));
+        for ruim in [vec![f(), e()], vec![f(), None], vec![f(), Some("INCERTA".into())], vec![f(), Some("PREPARANDO".into())], vec![f(), Some("PENDENTE".into())]] {
+            assert!(decidir_retentativa(true, &ruim).is_err(), "{ruim:?}");
+        }
+    }
 
     #[test]
     fn ids_do_lote_sao_ordenados_e_sem_repeticoes() {
