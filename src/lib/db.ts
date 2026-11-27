@@ -539,6 +539,10 @@ export const db = {
     return resultado;
   },
 
+  async solicitarAvisoProntoGrupo(input: { equipamentos: { id: number; atualizado_em?: string }[]; cliente_id: number; telefone: string }): Promise<ResultadoEnvioWhatsapp> {
+    return invoke<ResultadoEnvioWhatsapp>("solicitar_aviso_pronto_grupo", { input });
+  },
+
   async marcarSolicitacaoOrcamentoTratada(solicitacaoId: number): Promise<boolean> {
     return invoke<boolean>("marcar_solicitacao_orcamento_tratada", { solicitacaoId });
   },

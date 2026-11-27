@@ -604,6 +604,8 @@ export default function Equipamentos() {
       setStatusFiltro(state.statusFiltro);
       setBusca("");
       setTecnicoFiltro("TODOS");
+      setEntradaDe("");
+      setEntradaAte("");
       return;
     }
     // "+ Nova entrada" do Início: abre o cadastro direto.

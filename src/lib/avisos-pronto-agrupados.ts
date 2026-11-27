@@ -36,8 +36,8 @@ export function textoAvisoAgrupado(destinatario: string, equipamentos: Equipamen
   const um = equipamentos.length === 1;
   const linhas = equipamentos.map((eq) => {
     const serie = eq.serial_number?.trim() ? ` · SN ${eq.serial_number.trim()}` : "";
-    const valor = eq.valor_final && eq.valor_final > 0 ? eq.valor_final : eq.valor_orcamento && eq.valor_orcamento > 0 ? eq.valor_orcamento : null;
-    return `• ${nomeEquipamento(eq)}${serie} (OS #${eq.id})${valor != null ? ` · ${brl(valor)}` : ""}`;
+    const valor = eq.valor_final ?? eq.valor_orcamento ?? 0;
+    return `• ${nomeEquipamento(eq)}${serie} (OS #${eq.id})${valor > 0 ? ` · ${brl(valor)}` : ""}`;
   });
   return [
     `Olá, ${destinatario}!`,
@@ -66,7 +66,7 @@ export function agruparAvisosPronto(itens: Equipamento[]): ResultadoAgrupamento 
       semTelefone.push(eq);
       continue;
     }
-    const cliente = eq.cliente_id != null ? `c${eq.cliente_id}` : `n:${(eq.cliente_nome ?? "").trim().toLowerCase()}`;
+    const cliente = eq.cliente_id != null ? `c${eq.cliente_id}` : `os:${eq.id}`;
     const chave = `${eq.empresa_id ?? "sessao"}|${cliente}|${numero}`;
     const grupo = grupos.get(chave);
     if (grupo) grupo.equipamentos.push(eq);

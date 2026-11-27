@@ -369,6 +369,8 @@ fn sanear_erro(texto: &str, segredos: &[&str]) -> String {
 }
 
 struct DadosEquipamento {
+    cliente_id: Option<i32>,
+    atualizado_em: Option<String>,
     status: String,
     marca: String,
     modelo: String,
@@ -389,7 +391,7 @@ async fn carregar_equipamento(
 ) -> Result<DadosEquipamento, String> {
     let map = super::operator_errors::mapear_erro_sql;
     let row = sqlx::query(
-        "SELECT COALESCE(status, '') AS status, COALESCE(marca, '') AS marca, COALESCE(modelo, '') AS modelo,
+        "SELECT cliente_id, atualizado_em::TEXT AS atualizado_em, COALESCE(status, '') AS status, COALESCE(marca, '') AS marca, COALESCE(modelo, '') AS modelo,
                 COALESCE(serial_number, '') AS serial,
                 -- Nome e telefone vêm da mesma pessoa: sem telefone do responsável, a mensagem vai
                 -- para o cliente e o cumprimenta, não ao responsável.
@@ -413,6 +415,8 @@ async fn carregar_equipamento(
     .map_err(map)?
     .ok_or_else(|| "Equipamento não encontrado na empresa do perfil ativo.".to_string())?;
     Ok(DadosEquipamento {
+        cliente_id: row.try_get("cliente_id").map_err(map)?,
+        atualizado_em: row.try_get("atualizado_em").map_err(map)?,
         status: row.try_get("status").map_err(map)?,
         marca: row.try_get("marca").map_err(map)?,
         modelo: row.try_get("modelo").map_err(map)?,
@@ -940,6 +944,137 @@ pub async fn solicitar_envio_whatsapp(input: SolicitarEnvioInput) -> Result<Resu
     Ok(resposta)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SolicitarAvisoProntoGrupo {
+    pub equipamentos: Vec<VersaoAvisoPronto>,
+    pub cliente_id: i32,
+    pub telefone: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VersaoAvisoPronto {
+    pub id: i32,
+    pub atualizado_em: Option<String>,
+}
+
+fn linha_aviso_pronto(id: i32, equipamento: &DadosEquipamento) -> String {
+    let nome = nome_do_equipamento(&equipamento.marca, &equipamento.modelo);
+    let serie = equipamento.serial.trim();
+    let valor = equipamento.valor_final_ou_orcamento.filter(|v| *v > 0.0);
+    let serie = if serie.is_empty() { String::new() } else { format!(" · SN {serie}") };
+    let valor = valor.map(|v| format!(" · {}", formatar_brl(v))).unwrap_or_default();
+    format!("• {nome}{serie} (OS #{id}){valor}")
+}
+
+fn ids_aviso_pronto(mut ids: Vec<i32>) -> Result<Vec<i32>, String> {
+    if ids.is_empty() || ids.len() > 30 || ids.iter().any(|id| *id <= 0) {
+        return Err("Selecione de 1 a 30 OS válidas por aviso.".to_string());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Um aviso local via Evolution, com uma reserva auditável por OS no mesmo envio.
+#[tauri::command]
+#[instrument(skip_all)]
+pub async fn solicitar_aviso_pronto_grupo(
+    input: SolicitarAvisoProntoGrupo,
+) -> Result<ResultadoEnvioWhatsapp, String> {
+    let actor = require_sensitive_access()?;
+    let ids = ids_aviso_pronto(input.equipamentos.iter().map(|eq| eq.id).collect())?;
+    let telefone = normalizar_telefone_br(&input.telefone)?;
+    let pool = get_pool().await.map_err(|error| error.to_string())?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    let map = super::operator_errors::mapear_erro_sql;
+    let mut tx = pool.begin().await.map_err(map)?;
+    let tipo = TipoEnvio::EquipamentoPronto;
+
+    // Ordem estável de locks: lotes concorrentes podem compartilhar algumas OS.
+    let mut linhas = Vec::with_capacity(ids.len());
+    let mut reservas = Vec::with_capacity(ids.len());
+    for id in ids {
+        let equipamento = carregar_equipamento(&mut tx, empresa_id, id).await?;
+        let telefone_atual = equipamento.telefone.as_deref().and_then(|t| normalizar_telefone_br(t).ok());
+        let revisao_confere = input.equipamentos.iter()
+            .any(|eq| eq.id == id && eq.atualizado_em == equipamento.atualizado_em);
+        if equipamento.cliente_id != Some(input.cliente_id)
+            || telefone_atual.as_deref() != Some(telefone.as_str())
+            || !revisao_confere
+        {
+            return Err("O atendimento mudou. Reabra os avisos para conferir os dados atualizados.".to_string());
+        }
+        let pedido = SolicitarEnvioInput {
+            equipamento_id: id,
+            tipo: tipo.como_texto().to_owned(),
+            reenvio_manual: false,
+            confirmar_incerto: false,
+            senha_portal: None,
+        };
+        let pronto = match reservar(&mut tx, empresa_id, actor.id, tipo, &pedido).await? {
+            Reserva::Enviar(pronto) => pronto,
+            Reserva::Resposta(resposta) | Reserva::Recusada(resposta) | Reserva::FalhaImediata { resposta, .. } => {
+                let mensagem = if resposta.estado == "ENFILEIRADA" {
+                    "O provedor central precisa de um modelo de aviso em grupo. Use Abrir no WhatsApp.".to_string()
+                } else {
+                    resposta.mensagem.unwrap_or_else(|| "Uma das OS não pode ser avisada por este lote.".to_string())
+                };
+                return Ok(ResultadoEnvioWhatsapp {
+                    pedido_id: None, tentativa_id: None, estado: "FALHOU".to_owned(),
+                    ultimo_estado: resposta.ultimo_estado,
+                    mensagem: Some(format!("OS #{id}: {mensagem}")), senha_retida: false,
+                });
+            }
+        };
+        linhas.push(linha_aviso_pronto(id, &equipamento));
+        reservas.push((id, pronto));
+    }
+
+    let primeiro = &reservas[0].1;
+    let nome = &primeiro.nome_destinatario;
+    let abertura = if linhas.len() == 1 {
+        "Seu equipamento está *PRONTO* para retirada:".to_string()
+    } else {
+        format!("Seus {} equipamentos estão *PRONTOS* para retirada:", linhas.len())
+    };
+    let texto = format!("Olá, {nome}!\n\n{abertura}\n{}\n\nTraga documento com foto para retirada.", linhas.join("\n"));
+    tx.commit().await.map_err(map)?;
+    let (estado, id_externo, erro) = match despachar_evolution(&primeiro.config, &telefone, &texto).await {
+        Ok(id) => ("ENVIADA", id, None),
+        Err(ErroProvedor::Falhou(erro)) => ("FALHOU", None, Some(sanear_erro(&erro, &[]))),
+        Err(ErroProvedor::Incerto(erro)) => ("INCERTA", None, Some(sanear_erro(&erro, &[]))),
+    };
+    let tentativas: Vec<i64> = reservas.iter().map(|(_, preparo)| preparo.tentativa_id).collect();
+    let atualizado = sqlx::query(
+        "UPDATE envios_whatsapp_tentativas
+         SET estado = $2, finalizado_em = NOW(), mensagem_externa_id = $3, erro_resumo = $4
+         WHERE id = ANY($1) AND empresa_id = $5 AND estado = 'PREPARANDO'",
+    )
+    .bind(&tentativas)
+    .bind(estado)
+    .bind(&id_externo)
+    .bind(&erro)
+    .bind(empresa_id)
+    .execute(&pool)
+    .await;
+    if !matches!(atualizado, Ok(ref contagem) if contagem.rows_affected() == tentativas.len() as u64) {
+        return Err("Não foi possível confirmar o envio do lote. Confira o WhatsApp antes de reenviar.".to_string());
+    }
+    for (id, preparo) in &reservas {
+        registrar_historico(
+            &pool, empresa_id, *id, tipo, nome, &telefone, &texto, estado == "ENVIADA", erro.as_deref(),
+        ).await;
+        auditar(&actor, tipo, &ResultadoEnvioWhatsapp {
+            pedido_id: Some(preparo.pedido_id), tentativa_id: Some(preparo.tentativa_id),
+            estado: estado.to_owned(), ultimo_estado: None, mensagem: None, senha_retida: false,
+        }, *id).await;
+    }
+    Ok(ResultadoEnvioWhatsapp {
+        pedido_id: None, tentativa_id: None, estado: estado.to_owned(),
+        ultimo_estado: None, mensagem: erro, senha_retida: false,
+    })
+}
+
 async fn auditar(
     actor: &crate::commands::auth::SecurityProfileSummary,
     tipo: TipoEnvio,
@@ -965,6 +1100,14 @@ async fn auditar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ids_do_lote_sao_ordenados_e_sem_repeticoes() {
+        assert_eq!(ids_aviso_pronto(vec![3, 1, 3, 2]).unwrap(), vec![1, 2, 3]);
+        assert!(ids_aviso_pronto(vec![]).is_err());
+        assert!(ids_aviso_pronto(vec![0]).is_err());
+        assert!(ids_aviso_pronto((1..=31).collect()).is_err());
+    }
 
     #[test]
     fn money_uses_brazilian_format() {

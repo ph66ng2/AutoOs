@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { db } from "@/lib/db";
 import { CheckCircle2, Download, FileDown, MessageCircle, MessagesSquare, MoveRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -50,7 +51,7 @@ export function AcoesEmLote({
   const { success, error: showError } = useNotification();
   const setOcupado = onOcupadoChange;
   const [pendente, setPendente] = useState<Pendente | null>(null);
-  const [agrupadosAberto, setAgrupadosAberto] = useState(false);
+  const [avisosSelecionados, setAvisosSelecionados] = useState<Equipamento[] | null>(null);
   const total = selecionados.length;
   const prontas = selecionados.filter((eq) => eq.status === "PRONTO").length;
   const emManutencao = selecionados.filter(podeMarcarPronto).length;
@@ -94,6 +95,20 @@ export function AcoesEmLote({
       success("Equipamentos", `Planilha salva: ${nome}`, "Exportar selecionadas");
     } catch (erro) {
       showError("Equipamentos", "Exportar selecionadas", erro);
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function abrirAvisosAgrupados() {
+    if (ocupado) return;
+    setOcupado(true);
+    try {
+      const ids = selecionados.flatMap((eq) => eq.id == null ? [] : [eq.id]);
+      const atuais = await Promise.all(ids.map((id) => db.buscarEquipamento(id, true)));
+      setAvisosSelecionados(atuais);
+    } catch (erro) {
+      showError("Equipamentos", "Atualizar OS para os avisos", erro);
     } finally {
       setOcupado(false);
     }
@@ -149,7 +164,7 @@ export function AcoesEmLote({
       <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Um WhatsApp por OS, pela integração"} onClick={() => setPendente({ tipo: "avisar", prontas })}>
         <MessageCircle className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisar pronto{prontas > 0 ? ` (${prontas})` : ""}
       </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Uma mensagem por cliente e destinatário, enviada por você no WhatsApp"} onClick={() => setAgrupadosAberto(true)}>
+      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Uma mensagem por cliente e destinatário"} onClick={() => void abrirAvisosAgrupados()}>
         <MessagesSquare className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisos por cliente
       </Button>
       <Select value="" onValueChange={(etapa) => setPendente({ tipo: "mover", etapa: etapa as EtapaEmLote, aptas: selecionados.filter((eq) => podeIrPara(eq, etapa as EtapaEmLote)).length })} disabled={ocupado}>
@@ -189,10 +204,14 @@ export function AcoesEmLote({
         onConfirm={() => { if (pendente) void confirmar(pendente); }}
       />
       <AvisosProntoAgrupadosDialog
-        aberto={agrupadosAberto}
-        onAbertoChange={setAgrupadosAberto}
-        selecionados={selecionados}
+        aberto={avisosSelecionados !== null}
+        onAbertoChange={(aberto) => { if (!aberto) setAvisosSelecionados(null); }}
+        selecionados={avisosSelecionados ?? []}
         onErro={(erro) => showError("Equipamentos", "Abrir o WhatsApp", erro)}
+        onAutorizar={() => ensureSensitiveAccess({
+          title: "Enviar aviso por cliente",
+          description: "Informe o PIN para enviar uma mensagem com as OS selecionadas deste cliente.",
+        })}
       />
     </div>
     )}

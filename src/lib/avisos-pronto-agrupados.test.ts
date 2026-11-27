@@ -60,6 +60,10 @@ describe("agruparAvisosPronto", () => {
     expect(avisos.map((a) => a.equipamentos.map((e) => e.id))).toEqual([[101], [999]]);
   });
 
+  it("mantém o valor final explícito de zero", () => {
+    expect(textoAvisoAgrupado("Ana", [{ ...x2, valor_final: 0 }])).not.toContain("R$");
+  });
+
   it("texto no singular e no plural", () => {
     expect(textoAvisoAgrupado("Ana", [x1])).toContain("Seu equipamento está *PRONTO*");
     const plural = textoAvisoAgrupado("Ana", [x1, x2]);
