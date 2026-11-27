@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Download, FileDown, MessageCircle, MoveRight, X } from "lucide-react";
+import { CheckCircle2, Download, FileDown, MessageCircle, MessagesSquare, MoveRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { useAcoesEmLote, ETAPAS_EM_LOTE, podeIrPara, type EtapaEmLote, type ResultadoLote } from "@/hooks/useAcoesEmLote";
+import { useAcoesEmLote, ETAPAS_EM_LOTE, podeIrPara, podeMarcarPronto, type EtapaEmLote, type ResultadoLote } from "@/hooks/useAcoesEmLote";
+import { AvisosProntoAgrupadosDialog } from "@/components/equipamentos/AvisosProntoAgrupadosDialog";
 import { useNotification } from "@/hooks/useNotification";
 import { BotaoCopiar } from "@/components/ui/botao-copiar";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
@@ -11,7 +12,8 @@ import { STATUS_LABELS, type Equipamento } from "@/types";
 
 type Pendente =
   | { tipo: "avisar"; prontas: number }
-  | { tipo: "mover"; etapa: EtapaEmLote; aptas: number };
+  | { tipo: "mover"; etapa: EtapaEmLote; aptas: number }
+  | { tipo: "pronto"; aptas: number };
 
 /**
  * Barra que aparece quando há OS marcadas na lista: exportar, baixar as ordens em PDF, avisar
@@ -48,8 +50,10 @@ export function AcoesEmLote({
   const { success, error: showError } = useNotification();
   const setOcupado = onOcupadoChange;
   const [pendente, setPendente] = useState<Pendente | null>(null);
+  const [agrupadosAberto, setAgrupadosAberto] = useState(false);
   const total = selecionados.length;
   const prontas = selecionados.filter((eq) => eq.status === "PRONTO").length;
+  const emManutencao = selecionados.filter(podeMarcarPronto).length;
   const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 
   function relatar(acao: string, resultado: ResultadoLote, feito: (n: number) => string) {
@@ -106,6 +110,11 @@ export function AcoesEmLote({
       await executar("Avisar pronto", () => lote.avisarPronto(selecionados), (n) => plural(n, "aviso aceito pelo provedor", "avisos aceitos pelo provedor"), false);
       return;
     }
+    if (atual.tipo === "pronto") {
+      // Só muda a etapa: o aviso é outro passo, então funciona com o WhatsApp desligado.
+      await executar("Marcar como Pronto", () => lote.marcarPronto(selecionados), (n) => plural(n, "OS marcada como Pronto", "OS marcadas como Pronto"), true);
+      return;
+    }
     await executar(`Mover para ${STATUS_LABELS[atual.etapa]}`, () => lote.moverEtapa(selecionados, atual.etapa), (n) => plural(n, "OS movida", "OS movidas"), true);
   }
 
@@ -134,8 +143,14 @@ export function AcoesEmLote({
       <Button type="button" size="sm" variant="outline" disabled={ocupado} onClick={() => void executar("Baixar ordens de serviço", () => lote.baixarOrdens(selecionados), (n) => `${plural(n, "PDF salvo", "PDFs salvos")} em Documentos › AutoOS › Ordens de Servico`, false)}>
         <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" /> Baixar OS (PDF)
       </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : undefined} onClick={() => setPendente({ tipo: "avisar", prontas })}>
+      <Button type="button" size="sm" variant="outline" disabled={ocupado || emManutencao === 0} title={emManutencao === 0 ? "Nenhuma das selecionadas está Em Manutenção" : "Só muda a etapa; nenhum aviso é enviado"} onClick={() => setPendente({ tipo: "pronto", aptas: emManutencao })}>
+        <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" /> Marcar Pronto{emManutencao > 0 ? ` (${emManutencao})` : ""}
+      </Button>
+      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Um WhatsApp por OS, pela integração"} onClick={() => setPendente({ tipo: "avisar", prontas })}>
         <MessageCircle className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisar pronto{prontas > 0 ? ` (${prontas})` : ""}
+      </Button>
+      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Uma mensagem por cliente e destinatário, enviada por você no WhatsApp"} onClick={() => setAgrupadosAberto(true)}>
+        <MessagesSquare className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisos por cliente
       </Button>
       <Select value="" onValueChange={(etapa) => setPendente({ tipo: "mover", etapa: etapa as EtapaEmLote, aptas: selecionados.filter((eq) => podeIrPara(eq, etapa as EtapaEmLote)).length })} disabled={ocupado}>
         <SelectTrigger aria-label="Mover as selecionadas para a etapa" className="h-9 w-auto gap-1.5 bg-card text-sm">
@@ -159,17 +174,25 @@ export function AcoesEmLote({
       <ConfirmDialog
         open={pendente !== null}
         onOpenChange={(aberto) => { if (!aberto) setPendente(null); }}
-        title={pendente?.tipo === "avisar" ? "Avisar os clientes?" : `Mover para ${pendente?.tipo === "mover" ? STATUS_LABELS[pendente.etapa] : ""}?`}
+        title={pendente?.tipo === "avisar" ? "Avisar os clientes?" : pendente?.tipo === "pronto" ? "Marcar como Pronto?" : `Mover para ${pendente?.tipo === "mover" ? STATUS_LABELS[pendente.etapa] : ""}?`}
         description={
           pendente?.tipo === "avisar"
             ? `${plural(pendente.prontas, "cliente recebe", "clientes recebem")} o WhatsApp de equipamento pronto para retirada.${total > pendente.prontas ? ` ${plural(total - pendente.prontas, "OS selecionada não está", "OS selecionadas não estão")} em Pronto e fica${total - pendente.prontas === 1 ? "" : "m"} de fora.` : ""}`
+            : pendente?.tipo === "pronto"
+              ? `${plural(pendente.aptas, "OS Em Manutenção vai", "OS Em Manutenção vão")} para Pronto. Nenhum aviso é enviado agora: avise depois por "Avisar pronto" ou "Avisos por cliente".${total > pendente.aptas ? ` ${plural(total - pendente.aptas, "OS não está", "OS não estão")} Em Manutenção e fica${total - pendente.aptas === 1 ? "" : "m"} como está.` : ""}`
             : pendente?.tipo === "mover"
               ? `${plural(pendente.aptas, "OS muda", "OS mudam")} de etapa.${total > pendente.aptas ? ` ${plural(total - pendente.aptas, "não pode", "não podem")} ir para essa etapa agora e fica${total - pendente.aptas === 1 ? "" : "m"} como está.` : ""}`
               : ""
         }
-        confirmLabel={pendente?.tipo === "avisar" ? "Enviar avisos" : "Mover"}
+        confirmLabel={pendente?.tipo === "avisar" ? "Enviar avisos" : pendente?.tipo === "pronto" ? "Marcar Pronto" : "Mover"}
         cancelLabel="Cancelar"
         onConfirm={() => { if (pendente) void confirmar(pendente); }}
+      />
+      <AvisosProntoAgrupadosDialog
+        aberto={agrupadosAberto}
+        onAbertoChange={setAgrupadosAberto}
+        selecionados={selecionados}
+        onErro={(erro) => showError("Equipamentos", "Abrir o WhatsApp", erro)}
       />
     </div>
     )}

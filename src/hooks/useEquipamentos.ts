@@ -25,6 +25,10 @@ interface UseEquipamentosParams {
   status?: string;
   /** Técnico da verificação mais recente. */
   tecnico?: string;
+  /** Data de entrada a partir de (YYYY-MM-DD, inclusive). */
+  entradaDe?: string;
+  /** Data de entrada até (YYYY-MM-DD, inclusive). */
+  entradaAte?: string;
   ordenacao?: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE";
   /** Página apresentada pela interface, iniciando em 1. */
   page?: number;
@@ -76,7 +80,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
     // Invalidate the previous filter request as soon as the new params commit,
     // before a resolved promise can publish its stale result.
     requestIdRef.current += 1;
-  }, [params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico]);
+  }, [params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
 
   /**
    * Carrega a lista de equipamentos do banco de dados.
@@ -104,17 +108,18 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
     try {
       const params = paramsRef.current;
       const tecnico = params?.tecnico || undefined;
+      const periodo = params?.entradaDe || params?.entradaAte ? { de: params.entradaDe, ate: params.entradaAte } : undefined;
       // A contagem é só enfeite das pílulas: se falhar, a lista continua.
-      const contagem = Promise.resolve().then(() => db.contarEquipamentosPorStatus(params?.busca, tecnico, ...argSegundoPlano(silencioso))).catch(() => null);
-      const data = await db.listarEquipamentosPaginados(
-        params?.busca,
-        params?.status === "TODOS" ? undefined : params?.status,
-        Math.max((params?.page ?? 1) - 1, 0),
-        params?.ordenacao ?? "ATUALIZACAO_RECENTE",
-        tecnico,
-        // Recarga silenciosa (ao vivo, foco) não renova a sessão: estação abandonada ainda bloqueia.
-        ...argSegundoPlano(silencioso),
-      );
+      const contagem = Promise.resolve().then(() => (periodo
+        ? db.contarEquipamentosPorStatus(params?.busca, tecnico, silencioso, periodo)
+        : db.contarEquipamentosPorStatus(params?.busca, tecnico, ...argSegundoPlano(silencioso)))).catch(() => null);
+      const statusLista = params?.status === "TODOS" ? undefined : params?.status;
+      const pagina = Math.max((params?.page ?? 1) - 1, 0);
+      const ordem = params?.ordenacao ?? "ATUALIZACAO_RECENTE";
+      // Recarga silenciosa (ao vivo, foco) não renova a sessão: estação abandonada ainda bloqueia.
+      const data = periodo
+        ? await db.listarEquipamentosPaginados(params?.busca, statusLista, pagina, ordem, tecnico, silencioso, periodo)
+        : await db.listarEquipamentosPaginados(params?.busca, statusLista, pagina, ordem, tecnico, ...argSegundoPlano(silencioso));
       const numeros = await contagem;
       if (!atual()) return { status: "obsoleto" };
       carregouUmaVez.current = true;
@@ -150,7 +155,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
       cargaVisivelPendente.current = false;
       recargaPendente.current = false;
     };
-  }, [carregar, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico]);
+  }, [carregar, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
 
   const recarregar = useCallback(() => carregar(), [carregar]);
   const atualizarEmSegundoPlano = useCallback(() => carregar({ silencioso: true }), [carregar]);

@@ -157,6 +157,19 @@ function clientePersistenciaParaInput(cliente: Omit<Cliente, "id">) {
 }
 
 /** Só leva o sinal de leitura em segundo plano quando ele vale (não renovar a sessão). */
+/** Período pela data de entrada da OS (YYYY-MM-DD, as duas pontas inclusive). */
+export interface PeriodoEntrada {
+  de?: string;
+  ate?: string;
+}
+
+/** Só manda as pontas preenchidas: chamadas sem período continuam com os mesmos argumentos. */
+function argsPeriodoEntrada(periodo?: PeriodoEntrada): { entradaDe?: string; entradaAte?: string } {
+  const de = periodo?.de?.trim();
+  const ate = periodo?.ate?.trim();
+  return { ...(de ? { entradaDe: de } : {}), ...(ate ? { entradaAte: ate } : {}) };
+}
+
 function seSegundoPlano(segundoPlano: boolean): { segundoPlano?: true } {
   return segundoPlano ? { segundoPlano: true } : {};
 }
@@ -187,8 +200,9 @@ export const db = {
     return invoke<Equipamento[]>("listar_equipamentos_cliente", { clienteId, nomes, completo: true, ...seSegundoPlano(segundoPlano) });
   },
 
-  async listarEquipamentosPaginados(busca: string | undefined, status: string | undefined, page: number, ordenacao: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE" = "ATUALIZACAO_RECENTE", tecnico?: string, segundoPlano = false): Promise<PaginatedResult<Equipamento>> {
-    return invoke<PaginatedResult<Equipamento>>("listar_equipamentos_paginados", { busca: busca ?? null, status: status ?? null, page, ordenacao, tecnico: tecnico ?? null, ...seSegundoPlano(segundoPlano) });
+  /** `periodo`: data de entrada entre `de` e `ate` (YYYY-MM-DD, inclusive); só vai ao backend quando há alguma ponta. */
+  async listarEquipamentosPaginados(busca: string | undefined, status: string | undefined, page: number, ordenacao: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE" = "ATUALIZACAO_RECENTE", tecnico?: string, segundoPlano = false, periodo?: PeriodoEntrada): Promise<PaginatedResult<Equipamento>> {
+    return invoke<PaginatedResult<Equipamento>>("listar_equipamentos_paginados", { busca: busca ?? null, status: status ?? null, page, ordenacao, tecnico: tecnico ?? null, ...argsPeriodoEntrada(periodo), ...seSegundoPlano(segundoPlano) });
   },
 
   /** Nome da empresa da sessão (topo do menu) → Rust: obter_empresa_ativa */
@@ -197,8 +211,8 @@ export const db = {
   },
 
   /** Total por status com a mesma busca/técnico da lista (números das pílulas) → Rust: contar_equipamentos_por_status */
-  async contarEquipamentosPorStatus(busca?: string, tecnico?: string, segundoPlano = false): Promise<Record<string, number>> {
-    const linhas = await invoke<Array<{ status: string; total: number }>>("contar_equipamentos_por_status", { busca: busca ?? null, tecnico: tecnico ?? null, ...seSegundoPlano(segundoPlano) });
+  async contarEquipamentosPorStatus(busca?: string, tecnico?: string, segundoPlano = false, periodo?: PeriodoEntrada): Promise<Record<string, number>> {
+    const linhas = await invoke<Array<{ status: string; total: number }>>("contar_equipamentos_por_status", { busca: busca ?? null, tecnico: tecnico ?? null, ...argsPeriodoEntrada(periodo), ...seSegundoPlano(segundoPlano) });
     return Object.fromEntries(linhas.map((linha) => [linha.status, Number(linha.total)]));
   },
 

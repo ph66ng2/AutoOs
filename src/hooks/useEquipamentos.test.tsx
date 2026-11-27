@@ -127,6 +127,23 @@ describe("useEquipamentos — registro", () => {
     expect(String(out?.erro)).toContain("duplicado");
   });
 
+  it("período de entrada vai à lista e à contagem junto com status, técnico e página", async () => {
+    const { rerender } = renderHook(
+      ({ entradaDe }: { entradaDe?: string }) =>
+        useEquipamentos({ status: "PRONTO,EM_MANUTENCAO", tecnico: "Ivan", page: 2, entradaDe, entradaAte: "2026-11-30" }),
+      { initialProps: { entradaDe: "2026-11-01" as string | undefined } },
+    );
+    const periodo = { de: "2026-11-01", ate: "2026-11-30" };
+    await waitFor(() => {
+      expect(mockListarPaginados).toHaveBeenCalledWith(undefined, "PRONTO,EM_MANUTENCAO", 1, "ATUALIZACAO_RECENTE", "Ivan", false, periodo);
+    });
+    expect(mockContarPorStatus).toHaveBeenCalledWith(undefined, "Ivan", false, periodo);
+    rerender({ entradaDe: undefined });
+    await waitFor(() => {
+      expect(mockListarPaginados).toHaveBeenLastCalledWith(undefined, "PRONTO,EM_MANUTENCAO", 1, "ATUALIZACAO_RECENTE", "Ivan", false, { de: undefined, ate: "2026-11-30" });
+    });
+  });
+
   it("envia a ordenação escolhida ao banco ao trocar a visualização", async () => {
     const { rerender } = renderHook(
       ({ ordenacao }: { ordenacao: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE" }) =>
