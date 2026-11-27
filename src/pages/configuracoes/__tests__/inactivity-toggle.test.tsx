@@ -59,14 +59,14 @@ describe("ConfiguracoesTabSeguranca — inactivity lock toggle", () => {
   it("toggle inicia desmarcado quando inactivityLockEnabled=false", () => {
     renderWithTabs(<ConfiguracoesTabSeguranca {...baseProps} inactivityLockEnabled={false} />);
 
-    const checkbox = screen.getByRole("checkbox", { name: /bloqueio por inatividade/i });
+    const checkbox = screen.getByRole("switch", { name: /bloqueio por inatividade/i });
     expect(checkbox).not.toBeChecked();
   });
 
   it("toggle inicia marcado quando inactivityLockEnabled=true", () => {
     renderWithTabs(<ConfiguracoesTabSeguranca {...baseProps} inactivityLockEnabled={true} />);
 
-    const checkbox = screen.getByRole("checkbox", { name: /bloqueio por inatividade/i });
+    const checkbox = screen.getByRole("switch", { name: /bloqueio por inatividade/i });
     expect(checkbox).toBeChecked();
   });
 
@@ -82,7 +82,7 @@ describe("ConfiguracoesTabSeguranca — inactivity lock toggle", () => {
       />,
     );
 
-    const checkbox = screen.getByRole("checkbox", { name: /bloqueio por inatividade/i });
+    const checkbox = screen.getByRole("switch", { name: /bloqueio por inatividade/i });
     await user.click(checkbox);
 
     expect(onToggle).toHaveBeenCalledTimes(1);
@@ -97,7 +97,7 @@ describe("ConfiguracoesTabSeguranca — inactivity lock toggle", () => {
       />,
     );
 
-    const checkbox = screen.getByRole("checkbox", { name: /bloqueio por inatividade/i });
+    const checkbox = screen.getByRole("switch", { name: /bloqueio por inatividade/i });
     expect(checkbox).toBeDisabled();
   });
 
@@ -110,7 +110,7 @@ describe("ConfiguracoesTabSeguranca — inactivity lock toggle", () => {
       />,
     );
 
-    const checkbox = screen.getByRole("checkbox", { name: /bloqueio por inatividade/i });
+    const checkbox = screen.getByRole("switch", { name: /bloqueio por inatividade/i });
     expect(checkbox).toBeEnabled();
   });
 

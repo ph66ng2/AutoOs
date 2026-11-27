@@ -49,6 +49,21 @@ beforeEach(() => {
 });
 
 describe("Início", () => {
+  it("mostra os indicadores antes de concluir a leitura de estoque", async () => {
+    let concluirEstoque: (valor: []) => void = () => undefined;
+    mocks.db.listarProdutos.mockImplementationOnce(() => new Promise((resolve) => {
+      concluirEstoque = resolve;
+    }));
+    render(<Dashboard />);
+
+    expect(await screen.findByRole("button", { name: /Aguardando aprovação/ })).toHaveTextContent("12");
+    expect(screen.getByLabelText("Carregando o estoque")).toBeInTheDocument();
+    expect(screen.queryByText("Nenhum item com estoque baixo.")).not.toBeInTheDocument();
+
+    await act(async () => { concluirEstoque([]); });
+    expect(screen.getByText("Nenhum item com estoque baixo.")).toBeInTheDocument();
+  });
+
   it("conta pelas mesmas contagens por status das pílulas, não pela lista de 50", async () => {
     render(<Dashboard />);
     const aprovacao = await screen.findByRole("button", { name: /Aguardando aprovação/ });

@@ -3822,8 +3822,7 @@ export default function Equipamentos() {
           ) : equipamentos.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <Printer className="h-16 w-16 mx-auto mb-4 opacity-20" />
-              <p className="text-lg font-medium mb-1">Nenhum equipamento encontrado</p>
-              <p className="text-sm">{busca || statusFiltro !== "TODOS" || comPeriodo ? "Tente ajustar os filtros" : "Clique em 'Nova entrada' para cadastrar"}</p>
+              <p className="text-lg font-medium mb-1">{busca || statusFiltro !== "TODOS" || comPeriodo ? "Nenhum equipamento encontrado" : "Nenhum equipamento cadastrado"}</p>
             </div>
           ) : (
             <>
@@ -4511,8 +4510,8 @@ export default function Equipamentos() {
                             <GaleriaImagensEquipamento
                               imagens={filtrarImagensPorCategoria(imagensDetalhes, categoria)}
                               mensagemVazia={categoria === "ENTRADA"
-                                ? "Nenhuma foto da entrada. Clique aqui e use Ctrl+V para colar uma imagem."
-                                : "Nenhuma foto da saída. Clique aqui e use Ctrl+V para colar uma imagem."}
+                                ? "Sem foto da entrada. Cole com Ctrl+V."
+                                : "Sem foto da saída. Cole com Ctrl+V."}
                               onVisualizar={setImagemExpandida}
                               onExportar={(imagem) => void exportarImagemEquipamento(imagem)}
                               onRemover={(imagem) => void removerImagemDetalhes(imagem)}

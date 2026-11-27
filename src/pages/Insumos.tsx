@@ -465,12 +465,7 @@ export default function Insumos() {
           ) : produtos.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <Package className="h-16 w-16 mx-auto mb-4 opacity-20" />
-              <p className="text-lg font-medium mb-1">Nenhum insumo/peça encontrado</p>
-              <p className="text-sm">
-                {busca || categoriaFiltro !== "TODOS" || apenasEstoqueBaixo
-                  ? "Tente ajustar os filtros"
-                  : "Clique em 'Novo item' para cadastrar"}
-              </p>
+              <p className="text-lg font-medium mb-1">{busca || categoriaFiltro !== "TODOS" || apenasEstoqueBaixo ? "Nenhum item encontrado" : "Nenhum item cadastrado"}</p>
             </div>
           ) : (
             <>

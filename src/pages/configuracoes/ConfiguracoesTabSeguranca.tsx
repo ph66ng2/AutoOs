@@ -2,7 +2,7 @@ import { PROFILE_PRESETS } from "@/lib/profile-presets";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { ErrorAlert } from "@/components/ui/error-alert";
 import { Label } from "@/components/ui/label";
 import {
@@ -115,10 +115,11 @@ export function ConfiguracoesTabSeguranca({
             </div>
 
             <div className="flex items-center gap-3 rounded-lg border p-3">
-              <Checkbox
+              <Switch
                 id="inactivity-lock-toggle"
+                label="Bloqueio por inatividade"
                 checked={inactivityLockEnabled}
-                onCheckedChange={(value) => void onToggleInactivityLock(!!value)}
+                onCheckedChange={(value) => void onToggleInactivityLock(value)}
                 disabled={securityBusy}
               />
               <Label htmlFor="inactivity-lock-toggle" className="cursor-pointer">
@@ -137,10 +138,11 @@ export function ConfiguracoesTabSeguranca({
               </p>
 
               <div className="flex items-center gap-3 rounded-lg border p-3">
-                <Checkbox
+                <Switch
                   id="delete-unlock-toggle"
+                  label="Liberar exclusão de perfis"
                   checked={securityAdminUnlocked}
-                  onCheckedChange={(value) => void handleSecurityAdminToggle(!!value)}
+                  onCheckedChange={(value) => void handleSecurityAdminToggle(value)}
                   disabled={securityBusy}
                 />
                 <Label htmlFor="delete-unlock-toggle" className="cursor-pointer">
