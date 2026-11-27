@@ -124,7 +124,7 @@ export function ConfiguracoesTabIntegracoes({
       <Card>
         <TopoIntegracao
           titulo="E-mail (SMTP)"
-          descricao="Envio de orçamentos e avisos. A senha fica no cofre do sistema, nunca no banco."
+          descricao="Envio de orçamentos e avisos."
           situacao={<Situacao ok={hasPassword} />}
         />
         <CardContent>
@@ -175,7 +175,7 @@ export function ConfiguracoesTabIntegracoes({
                   <Label htmlFor="password">Senha / App Password</Label>
                   <Input id="password" type="password" placeholder={hasPassword ? "Senha já configurada" : "Digite a senha"} {...register("password")} disabled={!smtpEditUnlocked || saving} />
                   {hasPassword && (
-                    <p className="text-xs text-muted-foreground">Deixe em branco para manter a senha atual.</p>
+                    <p className="text-xs text-muted-foreground">Deixe em branco para manter a senha salva neste PC.</p>
                   )}
                   {!hasPassword && (
                     <p className="text-xs text-status-wait">⚠️ Para Gmail, use uma Senha de App (não sua senha normal). Gere em: myaccount.google.com/apppasswords</p>
