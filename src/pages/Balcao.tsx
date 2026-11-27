@@ -541,16 +541,19 @@ function CounterStock({ onBack }: { onBack: () => void }) {
           {produtos.map((produto) => {
             const estoqueBaixo = produto.quantidade_estoque < produto.quantidade_minima;
             return (
-              <Card key={produto.id ?? produto.codigo} className="border-2">
-                <CardContent className="space-y-4 p-5">
+              <Card key={produto.id ?? produto.codigo} className="h-full border-2">
+                <CardContent className="flex h-full flex-col space-y-4 p-5">
+                  {/* Altura e largura do cabeçalho fixas: o selo "Estoque baixo" não muda o tamanho do cartão. */}
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h2 className="text-xl font-semibold">{produto.nome}</h2>
-                      <p className="mt-1 text-sm text-muted-foreground">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="min-h-[3.5rem] text-xl font-semibold [overflow-wrap:anywhere] line-clamp-2">{produto.nome}</h2>
+                      <p className="mt-1 truncate text-sm text-muted-foreground">
                         Código: {produto.codigo} · {categoriaProdutoLabel(produto.categoria)}
                       </p>
                     </div>
-                    {estoqueBaixo && <Badge variant="destructive">Estoque baixo</Badge>}
+                    <div className="flex w-32 shrink-0 justify-end pt-1">
+                      {estoqueBaixo && <Badge variant="destructive" className="whitespace-nowrap">Estoque baixo</Badge>}
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-base">
                     <div className="rounded-lg bg-muted p-3">
