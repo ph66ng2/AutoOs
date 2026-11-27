@@ -132,6 +132,8 @@ describe("AcoesEmLote", () => {
     await user.click(await screen.findByRole("button", { name: "Enviar pelo AutoOS" }));
     expect(await screen.findByText("Evolution recusou")).toBeInTheDocument();
     expect(m.solicitarAvisoProntoGrupo.mock.calls[0][0]).not.toHaveProperty("retentar");
+    await user.click(screen.getByRole("button", { name: "Copiar texto" }));
+    expect(await screen.findByText("Texto copiado.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Tentar novamente" }));
     expect(await screen.findByText("Aviso aceito pelo WhatsApp.")).toBeInTheDocument();
     expect(m.solicitarAvisoProntoGrupo.mock.calls[1][0]).toMatchObject({ retentar: true });

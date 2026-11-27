@@ -212,9 +212,7 @@ fn data_iso_valida(valor: &str) -> bool {
     if !valor.chars().enumerate().all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit()) {
         return false;
     }
-    let mes: u32 = valor[5..7].parse().unwrap_or(0);
-    let dia: u32 = valor[8..10].parse().unwrap_or(0);
-    (1..=12).contains(&mes) && (1..=31).contains(&dia)
+    chrono::NaiveDate::parse_from_str(valor, "%Y-%m-%d").is_ok()
 }
 
 impl PeriodoEntrada {
@@ -1775,6 +1773,9 @@ mod tests {
         assert!(PeriodoEntrada::de_entrada(Some("2026-11-30".into()), Some("2026-11-01".into())).is_err());
         assert!(PeriodoEntrada::de_entrada(Some("01/11/2026".into()), None).is_err());
         assert!(PeriodoEntrada::de_entrada(Some("2026-13-01".into()), None).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("2026-02-31".into()), None).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("2026-02-29".into()), None).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("2028-02-29".into()), None).is_ok());
         assert!(PeriodoEntrada::de_entrada(Some("2026-11-01'; --".into()), None).is_err());
     }
 

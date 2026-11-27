@@ -46,7 +46,7 @@ export function AvisosProntoAgrupadosDialog({
       const atual = await validarPrevia(aviso);
       if (copiar) {
         await navigator.clipboard.writeText(atual.texto);
-        setResultados((anterior) => ({ ...anterior, [chave]: { mensagem: "Texto copiado.", bloquear: false } }));
+        setResultados((anterior) => ({ ...anterior, [chave]: { ...anterior[chave], mensagem: "Texto copiado.", bloquear: anterior[chave]?.bloquear ?? false } }));
       } else {
         await db.abrirUrl(atual.link);
       }

@@ -210,6 +210,5 @@ async fn main() -> Result<()> {
     let pedidos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_pedidos WHERE equipamento_id = ANY($1)").bind(vec![m, n]).fetch_one(&pool).await?;
     assert_eq!((pedidos, tentativas(m).await?, tentativas(n).await?), (0, 0, 0));
 
-    println!("OK: aviso agrupado — lote 1 chamada, repetido, concorrente, sobreposto, falha→retentativa única, conjunto misto e CENTRAL sem envio.");
     Ok(())
 }
