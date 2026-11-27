@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     listarGastosFixos: vi.fn(),
     listarGastosVariaveis: vi.fn(),
     resumoMensal: vi.fn(),
+    totalVariavelPorMes: vi.fn(),
     listarReceitaAprovada: vi.fn(),
     salvarExportacaoCsv: vi.fn(),
   },
@@ -46,6 +47,7 @@ beforeEach(() => {
   mocks.db.listarGastosVariaveis.mockResolvedValue(variaveis);
   // O resumo pode vir zerado: os totais do mês saem das listas.
   mocks.db.resumoMensal.mockImplementation(async (mes: number) => ({ total_fixo: 0, total_variavel: mes === 10 ? 1000 : 0, total_geral: 0, por_categoria: [] }));
+  mocks.db.totalVariavelPorMes.mockResolvedValue([{ ano: 2026, mes: 10, total_variavel: 1000 }]);
   mocks.db.listarReceitaAprovada.mockResolvedValue([
     { id: 1, serial_number: "A", marca: "Z", modelo: "Z", tipo: "Impressora", status: "ENTREGUE", data_entrada: "2026-11-01", data_aprovacao: "2026-11-10", valor_orcamento: 12000 },
     { id: 2, serial_number: "B", marca: "Z", modelo: "Z", tipo: "Impressora", status: "ENTREGUE", data_entrada: "2026-10-01", data_aprovacao: "2026-10-10", valor_orcamento: 9000 },

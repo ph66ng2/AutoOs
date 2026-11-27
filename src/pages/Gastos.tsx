@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback } from "react";
 import { CalendarDays, ChevronRight, DollarSign, Download, Eye, EyeOff, Plus, RefreshCw } from "lucide-react";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { COR_ENTRA, COR_FIXO, CartaoNumero, CartaoVariaveis, ComposicaoGastos, GraficoFaturamento, LancamentosDoMes, MedidorTracos, PesoNoFaturamento, PorCategoria } from "@/components/financas/PainelFinancas";
@@ -79,10 +79,6 @@ export default function Gastos() {
     recarregarResumo();
     recarregarAno();
   }, [recarregarFixos, recarregarVariaveis, recarregarResumo, recarregarAno]);
-
-  useEffect(() => {
-    void recarregarTudo();
-  }, [mes, ano, recarregarTudo]);
 
   async function abrirNovoFixo() {
     const liberado = await ensureSensitiveAccess({

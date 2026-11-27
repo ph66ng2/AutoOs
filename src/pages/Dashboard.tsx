@@ -38,7 +38,7 @@ import {
   Pie,
   Cell,
 } from "recharts";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { movimentoDaBancada, saudacao, variacaoPercentual } from "@/lib/inicio";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -213,10 +213,13 @@ export default function Dashboard() {
   ];
   const TRACOS = 30;
   const primeiroNome = (sessao?.active_profile_name ?? "").trim().split(/\s+/)[0] ?? "";
-  const ultimosMeses = Array.from({ length: 12 }, (_, i) => {
-    const data = new Date(agora.getFullYear(), agora.getMonth() - i, 1);
-    return { ano: data.getFullYear(), mes: data.getMonth() + 1 };
-  });
+  // Anos que o painel carrega (ano atual e os dois anteriores), do mais novo ao mais antigo; dentro
+  // do ano, do mês mais novo ao mais antigo. O ano corrente para no mês de hoje: sem meses futuros.
+  const anoAtual = agora.getFullYear();
+  const mesAtual = agora.getMonth() + 1;
+  const anosDisponiveis = [anoAtual, anoAtual - 1, anoAtual - 2];
+  const mesesDoAno = (ano: number) => Array.from({ length: ano === anoAtual ? mesAtual : 12 }, (_, i) => (ano === anoAtual ? mesAtual : 12) - i);
+  const movimentoVisivel = movimento.filter((m) => mesSel.ano < anoAtual || m.mes <= mesAtual);
   const doMes = movimento[mesSel.mes - 1];
   const doMesAnterior = mesSel.mes === 1 ? movimentoAnoAnterior[11] : movimento[mesSel.mes - 2];
   const naFila = filaPorEtapa.reduce((soma, etapa) => soma + etapa.valor, 0);
@@ -236,8 +239,13 @@ export default function Dashboard() {
             <span>{nomeMes(mesSel.mes)}, {mesSel.ano}</span>
           </SelectTrigger>
           <SelectContent>
-            {ultimosMeses.map(({ ano, mes }) => (
-              <SelectItem key={`${ano}-${mes}`} value={`${ano}-${mes}`}>{nomeMes(mes)}, {ano}</SelectItem>
+            {anosDisponiveis.map((ano) => (
+              <SelectGroup key={ano}>
+                <SelectLabel>{ano}</SelectLabel>
+                {mesesDoAno(ano).map((mes) => (
+                  <SelectItem key={`${ano}-${mes}`} value={`${ano}-${mes}`}>{nomeMes(mes)}, {ano}</SelectItem>
+                ))}
+              </SelectGroup>
             ))}
           </SelectContent>
         </Select>
@@ -279,7 +287,7 @@ export default function Dashboard() {
         {/* Movimento da bancada: entraram, entregues e reprovados por mês do ano escolhido. */}
         <Card className="rounded-2xl">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-2">
-            <CardTitle className="text-lg">Movimento da bancada</CardTitle>
+            <CardTitle className="text-lg">Movimento da bancada em {mesSel.ano}</CardTitle>
             <span className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground" aria-hidden="true">
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-primary" />Entraram</span>
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-status-ok" />Entregues</span>
@@ -302,9 +310,9 @@ export default function Dashboard() {
                 </div>
               ))}
             </dl>
-            <div className="h-60">
+            <div className="h-60" role="img" aria-label={`Movimento da bancada, ${movimentoVisivel[0].rotulo} a ${movimentoVisivel[movimentoVisivel.length - 1].rotulo} de ${mesSel.ano}`}>
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={movimento} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                <BarChart data={movimentoVisivel} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                   <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
                   <XAxis
                     dataKey="rotulo"

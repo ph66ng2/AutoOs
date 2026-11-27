@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listarReceitaAprovada: vi.fn(),
-  resumoMensal: vi.fn(),
+  totalVariavelPorMes: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({ db: mocks }));
 
@@ -21,7 +21,7 @@ function deferred<T>() {
 describe("useFinancasAno", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.resumoMensal.mockResolvedValue({ total_fixo: 0, total_variavel: 0, total_geral: 0, por_categoria: [] });
+    mocks.totalVariavelPorMes.mockResolvedValue([]);
   });
 
   it("ignora a resposta do ano anterior se o ano já mudou", async () => {
@@ -65,13 +65,14 @@ describe("useFinancasAno", () => {
       .mockReturnValueOnce(atrasada.promise).mockReturnValueOnce(atual.promise);
     const { result } = renderHook(() => useFinancasAno(2026, 40, new Date("2026-11-18T12:00:00")));
     await waitFor(() => expect(result.current.loading).toBe(false));
-    mocks.resumoMensal.mockClear();
+    mocks.totalVariavelPorMes.mockClear();
 
     act(() => distribuirMudancas([{ tabela: "equipamentos", id: 10, referencia: null, operacao: "U" }]));
     act(() => distribuirMudancas([{ tabela: "verificacoes", id: 20, referencia: 10, operacao: "U" }]));
     expect(mocks.listarReceitaAprovada).toHaveBeenCalledTimes(3);
     expect(mocks.listarReceitaAprovada).toHaveBeenLastCalledWith(2024, 2027, true);
-    expect(mocks.resumoMensal.mock.calls.every((args) => args[2] === true)).toBe(true);
+    expect(mocks.totalVariavelPorMes).toHaveBeenCalledTimes(2);
+    expect(mocks.totalVariavelPorMes.mock.calls.every((args) => args[2] === true)).toBe(true);
     expect(result.current.loading).toBe(false);
     expect(result.current.meses[2]?.faturado).toBe(100);
 
@@ -94,7 +95,7 @@ describe("useFinancasAno", () => {
     expect(result.current.error).toBe("Não foi possível carregar o faturado.");
 
     mocks.listarReceitaAprovada.mockResolvedValue([]);
-    const leitura = origem === "faturado" ? mocks.listarReceitaAprovada : mocks.resumoMensal;
+    const leitura = origem === "faturado" ? mocks.listarReceitaAprovada : mocks.totalVariavelPorMes;
     leitura.mockRejectedValueOnce(new Error("Falha em segundo plano"));
     await act(async () => distribuirMudancas([{ tabela: "equipamentos", id: 10, referencia: null, operacao: "U" }]));
     expect(result.current.loading).toBe(false);
@@ -102,17 +103,30 @@ describe("useFinancasAno", () => {
 
   });
 
-  it("avisa quando um resumo mensal falha em vez de tratar o mês como zero", async () => {
+  it("avisa quando a leitura dos gastos falha em vez de tratar os meses como zero", async () => {
     mocks.listarReceitaAprovada.mockResolvedValue([]);
-    mocks.resumoMensal.mockImplementation(async (mes: number, ano: number) => {
-      if (ano === 2026 && mes === 3) throw new Error("falha no resumo");
-      return { total_fixo: 0, total_variavel: 250, total_geral: 0, por_categoria: [] };
-    });
+    mocks.totalVariavelPorMes.mockRejectedValue(new Error("falha nos gastos"));
     const { result } = renderHook(() => useFinancasAno(2026, 1000, new Date("2026-11-18T12:00:00")));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.error).toBe("Não foi possível carregar os gastos de alguns meses.");
     expect(result.current.meses).toEqual([]);
     expect(result.current.anterior).toEqual([]);
+  });
+
+  it("lê os gastos variáveis dos dois anos numa só chamada e ignora meses futuros", async () => {
+    mocks.listarReceitaAprovada.mockResolvedValue([]);
+    mocks.totalVariavelPorMes.mockResolvedValue([
+      { ano: 2025, mes: 12, total_variavel: 70 },
+      { ano: 2026, mes: 3, total_variavel: 250 },
+      { ano: 2026, mes: 12, total_variavel: 999 },
+    ]);
+    const { result } = renderHook(() => useFinancasAno(2026, 0, new Date("2026-11-18T12:00:00")));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(mocks.totalVariavelPorMes).toHaveBeenCalledTimes(1);
+    expect(mocks.totalVariavelPorMes).toHaveBeenCalledWith(2025, 2026);
+    expect(result.current.meses[2]?.variavel).toBe(250);
+    expect(result.current.anterior[11]?.variavel).toBe(70);
+    expect(result.current.meses[11]).toMatchObject({ futuro: true, variavel: 0 });
   });
   it("soma todas as OS aprovadas do ano (mais de 50), pedindo o período inteiro ao backend", async () => {
     // 60 OS aprovadas em março: a lista antiga (LIMIT 50) perderia 10 delas.

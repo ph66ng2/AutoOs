@@ -24,6 +24,8 @@ vi.mock("recharts", async (original) => {
 import Dashboard from "./Dashboard";
 
 beforeAll(() => {
+  HTMLElement.prototype.hasPointerCapture = () => false;
+  HTMLElement.prototype.scrollIntoView = () => undefined;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-22T12:00:00"));
 });
@@ -132,5 +134,42 @@ describe("Início", () => {
     expect(mocks.db.contarEquipamentosPorStatus).toHaveBeenCalledTimes(2);
     expect(mocks.db.contarEquipamentosPorStatus).toHaveBeenLastCalledWith(undefined, undefined, true);
     expect(await screen.findByRole("button", { name: /Aguardando aprovação/ })).toHaveTextContent("9");
+  });
+
+  it("em novembro de 2026 o gráfico para em novembro e o ano está no título do painel", async () => {
+    render(<Dashboard />);
+    expect(await screen.findByText("Movimento da bancada em 2026")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Movimento da bancada, Jan a Nov de 2026" })).toBeInTheDocument();
+  });
+
+  it("o seletor lista os anos do mais novo ao mais antigo, sem dezembro de 2026", async () => {
+    render(<Dashboard />);
+    await userEvent.click(await screen.findByRole("combobox", { name: "Mês" }));
+    const opcoes = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(opcoes[0]).toBe("Novembro, 2026");
+    expect(opcoes).not.toContain("Dezembro, 2026");
+    expect(opcoes.indexOf("Janeiro, 2026")).toBe(10);
+    expect(opcoes[11]).toBe("Dezembro, 2025");
+    expect(opcoes.at(-1)).toBe("Janeiro, 2024");
+    await userEvent.click(screen.getByRole("option", { name: "Dezembro, 2025" }));
+    expect(await screen.findByText("Movimento da bancada em 2025")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Movimento da bancada, Jan a Dez de 2025" })).toBeInTheDocument();
+  });
+
+  it("em janeiro o painel mostra só janeiro e compara com dezembro do ano anterior", async () => {
+    vi.setSystemTime(new Date("2026-01-05T03:00:00"));
+    mocks.db.listarMovimentoBancada.mockResolvedValue([
+      { status: "RECEBIDO", data_entrada: "2025-12-20", data_saida: null, data_reprovacao: null },
+      { status: "RECEBIDO", data_entrada: "2026-01-02", data_saida: null, data_reprovacao: null },
+      { status: "RECEBIDO", data_entrada: "2026-01-03", data_saida: null, data_reprovacao: null },
+    ]);
+    try {
+      render(<Dashboard />);
+      expect(await screen.findByText("Movimento da bancada em 2026")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Movimento da bancada, Jan a Jan de 2026" })).toBeInTheDocument();
+      expect(screen.getByText("Entraram em janeiro").parentElement).toHaveTextContent("2+100%");
+    } finally {
+      vi.setSystemTime(new Date("2026-11-22T12:00:00"));
+    }
   });
 });

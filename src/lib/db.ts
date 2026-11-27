@@ -859,6 +859,11 @@ export const db = {
     return invoke<GastoResumoMensal>("resumo_mensal", { mes, ano, ...seSegundoPlano(segundoPlano) });
   },
 
+  /** Total de gastos variáveis por mês entre os anos (inclusive), numa só leitura → Rust: total_variavel_por_mes */
+  async totalVariavelPorMes(anoInicio: number, anoFim: number, segundoPlano = false): Promise<{ ano: number; mes: number; total_variavel: number }[]> {
+    return invoke("total_variavel_por_mes", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
+  },
+
   /** Consulta a versão do schema e as migrações conhecidas/aplicadas → Rust: obter_status_schema_banco */
   async obterStatusSchemaBanco(): Promise<DatabaseSchemaStatus> {
     return invoke<DatabaseSchemaStatus>("obter_status_schema_banco");
