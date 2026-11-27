@@ -110,12 +110,7 @@ function AppContent() {
   );
   const sessionReady = Boolean(status?.active_profile_id && status.unlocked);
 
-  useEffect(() => {
-    if (splashVisible && splashCanFadeOut) {
-      const t = window.setTimeout(() => setSplashVisible(false), 540);
-      return () => window.clearTimeout(t);
-    }
-  }, [splashVisible, splashCanFadeOut]);
+  const handleBootFinished = useCallback(() => setSplashVisible(false), []);
 
   return (
     <>
@@ -185,6 +180,7 @@ function AppContent() {
           progress={loading ? bootProgress : 100}
           fadeOut={splashCanFadeOut}
           onAnimationComplete={handleBootAnimationComplete}
+          onFinished={handleBootFinished}
         />
       )}
     </>
