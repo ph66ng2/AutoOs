@@ -143,7 +143,11 @@ async fn main() -> Result<()> {
     fake.modo.store(3, Ordering::SeqCst);
     let (d, e) = (novo("D").await?, novo("E").await?);
     let antes = requisicoes();
-    let (x, y) = tokio::join!(lote(&pool, cliente, &[d, e], false), lote(&pool, cliente, &[d, e], false));
+    let concorrente = [d, e];
+    let (x, y) = tokio::join!(
+        lote(&pool, cliente, &concorrente, false),
+        lote(&pool, cliente, &concorrente, false)
+    );
     let mut estados = [x.map_err(|e| anyhow!(e))?.estado, y.map_err(|e| anyhow!(e))?.estado];
     estados.sort();
     assert_eq!(estados, ["ENVIADA".to_string(), "FALHOU".to_string()]);
@@ -152,7 +156,12 @@ async fn main() -> Result<()> {
     // 4. Lotes sobrepostos {f,g} e {g,h}: sem deadlock e a OS g sai uma única vez.
     let (f, g, h) = (novo("F").await?, novo("G").await?, novo("H").await?);
     let antes = requisicoes();
-    let (x, y) = tokio::join!(lote(&pool, cliente, &[f, g], false), lote(&pool, cliente, &[g, h], false));
+    let primeiro_lote = [f, g];
+    let segundo_lote = [g, h];
+    let (x, y) = tokio::join!(
+        lote(&pool, cliente, &primeiro_lote, false),
+        lote(&pool, cliente, &segundo_lote, false)
+    );
     let (x, y) = (x.map_err(|e| anyhow!(e))?, y.map_err(|e| anyhow!(e))?);
     assert_eq!(requisicoes() - antes, 1, "{x:?} {y:?}");
     assert_eq!(tentativas(g).await?, 1);
