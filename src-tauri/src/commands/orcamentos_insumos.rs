@@ -99,6 +99,9 @@ pub struct FiltrosOrcamentosInsumos {
     pub page: Option<i32>,
     /// "Minhas": só os orçamentos criados por este perfil.
     pub criado_por_profile_id: Option<i32>,
+    /// Período pela data de registro (`criado_em`, dia de Brasília), YYYY-MM-DD, incluso nos dois limites.
+    pub criado_de: Option<String>,
+    pub criado_ate: Option<String>,
 }
 
 /// Enviar, reprovar e entregar só precisam identificar o orçamento e a versão vista pela tela.
@@ -648,6 +651,14 @@ fn add_filtros(consulta: &mut QueryBuilder<Postgres>, empresa_id: i32, filtros: 
     }
     if let Some(perfil) = filtros.criado_por_profile_id.filter(|id| *id > 0) {
         consulta.push(" AND o.criado_por_profile_id = ").push_bind(perfil);
+    }
+    // Data inválida no período não filtra: a tela só envia datas de calendário.
+    let dia = |texto: &Option<String>| texto.as_deref().and_then(|t| NaiveDate::parse_from_str(t.trim(), "%Y-%m-%d").ok());
+    if let Some(de) = dia(&filtros.criado_de) {
+        consulta.push(" AND (o.criado_em AT TIME ZONE 'America/Sao_Paulo')::date >= ").push_bind(de);
+    }
+    if let Some(ate) = dia(&filtros.criado_ate) {
+        consulta.push(" AND (o.criado_em AT TIME ZONE 'America/Sao_Paulo')::date <= ").push_bind(ate);
     }
     if let Some(busca) = filtros.busca.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         let padrao = format!("%{busca}%");

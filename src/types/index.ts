@@ -1350,6 +1350,9 @@ export interface FiltrosOrcamentosInsumos {
   page?: number;
   /** "Minhas": só os orçamentos criados por este perfil. */
   criado_por_profile_id?: number | null;
+  /** Período pela data de registro (YYYY-MM-DD), incluso nos dois limites. */
+  criado_de?: string | null;
+  criado_ate?: string | null;
 }
 
 /** Onde uma peça ainda é usada antes de ser excluída (inativada). */

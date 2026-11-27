@@ -108,3 +108,26 @@ describe("precisaRecarregar", () => {
     expect(precisaRecarregar([{ tabela: "cliente_contatos", id: 77, referencia: 99, operacao: "I" }], undefined, exibidos)).toBe(false);
   });
 });
+
+describe("useOrcamentosInsumos — período de registro", () => {
+  beforeEach(() => {
+    mockListar.mockReset();
+    mockContar.mockReset();
+    mockListar.mockResolvedValue({ items: [], total: 0 });
+    mockContar.mockResolvedValue({});
+  });
+
+  it("envia o período para a lista e para as pílulas quando há datas", async () => {
+    const { result } = renderHook(() => useOrcamentosInsumos({ criadoDe: "2026-11-01", criadoAte: "2026-11-27" }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(mockListar.mock.calls[0][0]).toMatchObject({ criado_de: "2026-11-01", criado_ate: "2026-11-27" });
+    expect(mockContar.mock.calls[0][3]).toEqual({ criado_de: "2026-11-01", criado_ate: "2026-11-27" });
+  });
+
+  it("sem datas, não manda o período (chamada igual à de antes)", async () => {
+    const { result } = renderHook(() => useOrcamentosInsumos({ criadoDe: null, criadoAte: null }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(mockListar.mock.calls[0][0]).not.toHaveProperty("criado_de");
+    expect(mockContar.mock.calls[0]).toEqual([undefined]);
+  });
+});

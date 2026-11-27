@@ -77,7 +77,7 @@ const navGroups: { titulo?: string; itens: NavItem[] }[] = [
     itens: [
       { label: "Equipamentos", path: "/equipamentos", icon: EquipamentosIcon },
       { label: "Clientes", path: "/clientes", icon: ClientesIcon },
-      { label: "Vendas de insumos", path: "/vendas", icon: VendasIcon },
+      { label: "Venda de consumíveis", path: "/vendas", icon: VendasIcon },
     ],
   },
   {
@@ -205,7 +205,7 @@ export function Layout() {
     novaVenda: () => {
       void ensureSensitiveAccess({
         title: "Novo orçamento de insumos",
-        description: "Informe o PIN para criar um orçamento de venda de insumos.",
+        description: "Informe o PIN para criar o orçamento.",
         permission: SENSITIVE_PERMISSIONS.FINANCIAL_ACTIONS,
       }).then((liberado) => { if (liberado) navigate("/vendas/novo", { state: { viaAtalho: true } }); });
     },

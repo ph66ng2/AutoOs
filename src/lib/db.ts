@@ -701,15 +701,30 @@ export const db = {
         busca: filtros.busca?.trim() || null,
         page: filtros.page ?? 0,
         criado_por_profile_id: filtros.criado_por_profile_id ?? null,
+        criado_de: filtros.criado_de || null,
+        criado_ate: filtros.criado_ate || null,
       },
       ...seSegundoPlano(segundoPlano),
     });
   },
 
-  /** Total por situação com a mesma busca da lista (números das pílulas) → Rust: contar_orcamentos_insumos_por_status */
-  async contarOrcamentosInsumosPorStatus(busca?: string, segundoPlano = false, criadoPor: number | null = null): Promise<Record<string, number>> {
+  /** Total por situação com a mesma busca e período da lista (números das pílulas) → Rust: contar_orcamentos_insumos_por_status */
+  async contarOrcamentosInsumosPorStatus(
+    busca?: string,
+    segundoPlano = false,
+    criadoPor: number | null = null,
+    periodo: { criado_de?: string | null; criado_ate?: string | null } = {},
+  ): Promise<Record<string, number>> {
     const linhas = await invoke<Array<{ status: string; total: number }>>("contar_orcamentos_insumos_por_status", {
-      filtros: { status: null, cliente_id: null, busca: busca?.trim() || null, page: 0, criado_por_profile_id: criadoPor },
+      filtros: {
+        status: null,
+        cliente_id: null,
+        busca: busca?.trim() || null,
+        page: 0,
+        criado_por_profile_id: criadoPor,
+        criado_de: periodo.criado_de || null,
+        criado_ate: periodo.criado_ate || null,
+      },
       ...seSegundoPlano(segundoPlano),
     });
     return Object.fromEntries(linhas.map((linha) => [linha.status, Number(linha.total)]));
