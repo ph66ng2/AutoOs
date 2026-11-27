@@ -61,36 +61,6 @@ fn load_stored_smtp_config() -> Result<Option<SmtpConfigStored>, String> {
     Ok(Some(stored))
 }
 
-fn smtp_embutido(password: Option<&str>) -> Option<SmtpConfigStored> {
-    let password = password.map(str::trim).filter(|value| !value.is_empty())?;
-    let email = "bmi.tag.ssa@gmail.com";
-    Some(SmtpConfigStored {
-        host: "smtp.gmail.com".to_owned(),
-        port: SMTPS_IMPLICIT_PORT,
-        username: email.to_owned(),
-        from_name: "BMI Tag".to_owned(),
-        from_email: email.to_owned(),
-        use_tls: true,
-        password: password.to_owned(),
-    })
-}
-
-async fn carregar_smtp_efetivo() -> Result<Option<SmtpConfigStored>, String> {
-    let local = load_stored_smtp_config();
-    if matches!(local, Ok(Some(_))) {
-        return local;
-    }
-
-    // Mesmo escopo da cópia da gerência: instalação de empresa única ou empresa vinculada ao suporte.
-    if let Some(config) = smtp_embutido(option_env!("SMTP_BMITAG")) {
-        if copia_gerencia_da_empresa().await? {
-            return Ok(Some(config));
-        }
-    }
-
-    local
-}
-
 fn validate_smtp_config(config: &SmtpConfigInput) -> Result<(), String> {
     if config.host.trim().is_empty() {
         return Err("Host SMTP é obrigatório".to_string());
@@ -204,8 +174,7 @@ pub async fn salvar_config_smtp(config: SmtpConfigInput) -> Result<bool, String>
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
-        .or_else(|| (!existing_password.is_empty()).then_some(existing_password))
-        .ok_or_else(|| "Informe a senha para salvar a configuração SMTP deste computador.".to_string())?;
+        .unwrap_or(existing_password);
 
     let stored = SmtpConfigStored {
         host: config.host.trim().to_string(),
@@ -247,14 +216,14 @@ pub async fn salvar_config_smtp(config: SmtpConfigInput) -> Result<bool, String>
     Ok(true)
 }
 
-/// Carregar configuração SMTP efetiva (sem senha).
+/// Carregar configuração SMTP do keyring (sem senha).
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn carregar_config_smtp() -> Result<SmtpConfigResponse, String> {
     require_permission(PERMISSION_COMMUNICATION_SETTINGS)?;
     debug!("Carregando configuração SMTP");
 
-    let stored = match carregar_smtp_efetivo().await? {
+    let stored = match load_stored_smtp_config()? {
         Some(config) => config,
         None => {
             warn!("Configuração SMTP não encontrada");
@@ -317,7 +286,7 @@ pub async fn enviar_email(input: EmailSendInput) -> Result<bool, String> {
 }
 
 async fn enviar_email_smtp(input: &EmailSendInput) -> Result<(), String> {
-    let config = carregar_smtp_efetivo().await?.ok_or_else(|| "Configure o SMTP primeiro".to_string())?;
+    let config = load_stored_smtp_config()?.ok_or_else(|| "Configure o SMTP primeiro".to_string())?;
 
     let mut message_builder = Message::builder()
         .from(montar_mailbox(&config.from_name, &config.from_email).map_err(|e| {
@@ -561,21 +530,7 @@ mod copia_gerencia_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{montar_mailbox, smtp_embutido};
-
-    #[test]
-    fn smtp_do_instalador_usa_o_padrao_da_bmi_com_tls() {
-        assert!(smtp_embutido(None).is_none());
-        assert!(smtp_embutido(Some("   ")).is_none());
-
-        let config = smtp_embutido(Some("senha-sintetica")).unwrap();
-        assert_eq!(config.host, "smtp.gmail.com");
-        assert_eq!(config.port, 465);
-        assert!(config.use_tls);
-        assert_eq!(config.username, config.from_email);
-        assert_eq!(config.password, "senha-sintetica");
-    }
-
+    use super::montar_mailbox;
 
     #[test]
     fn monta_caixas_postais_com_endereco_validado() {
