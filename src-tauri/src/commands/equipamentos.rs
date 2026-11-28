@@ -673,17 +673,17 @@ pub(crate) async fn listar_equipamentos_on_connection(
     Ok(rows)
 }
 
-/// Aprovação de uma OS para o faturado de Finanças: só os campos que o cálculo usa.
+/// Uma OS entregue para o faturado de Finanças: a data de saída e o valor que conta.
 #[derive(Debug, serde::Serialize, sqlx::FromRow)]
-pub struct ReceitaAprovadaRow {
-    pub data_aprovacao: Option<String>,
-    pub valor_orcamento: Option<f64>,
-    pub valor_final: Option<f64>,
+pub struct ReceitaOsEntregueRow {
+    pub data_saida: Option<String>,
+    /// `COALESCE(valor_final, valor_orcamento)`, a mesma regra da ficha do cliente.
+    pub valor: Option<f64>,
 }
 
-/// Faixa de anos (texto de 4 dígitos) para filtrar `data_aprovacao`, que é TEXT em formatos
-/// variados: a comparação por prefixo não converte nada, então um valor legado estranho não
-/// derruba a consulta (o frontend descarta o que não for data).
+/// Faixa de anos (texto de 4 dígitos) para filtrar datas TEXT em formatos variados: a
+/// comparação por prefixo não converte nada, então um valor legado estranho não derruba a
+/// consulta (o frontend descarta o que não for data).
 pub(crate) fn faixa_de_anos_receita(ano_inicio: i32, ano_fim: i32) -> Result<(String, String), String> {
     if !(1900..=9999).contains(&ano_inicio) || !(1900..=9999).contains(&ano_fim) || ano_inicio > ano_fim {
         return Err("Período inválido para o faturado.".to_string());
@@ -691,43 +691,40 @@ pub(crate) fn faixa_de_anos_receita(ano_inicio: i32, ano_fim: i32) -> Result<(St
     Ok((format!("{ano_inicio:04}"), format!("{ano_fim:04}")))
 }
 
-/// Todas as OS aprovadas da empresa da sessão com aprovação entre `ano_inicio` e `ano_fim`
-/// (inclusive), sem paginação: o saldo de Finanças não pode depender das últimas 50 OS.
-/// O valor segue o de `EQUIPAMENTO_SELECT` (orçamento, ou o custo da última verificação).
+/// Consulta do faturado de Finanças por OS: só `ENTREGUE` com `data_saida` no período. Aprovada,
+/// pronta, reprovada ou abandonada não entra. O valor é `valor_final` e, só se ele for nulo, o
+/// `valor_orcamento`; zero explícito continua zero. Sem fallback para o custo de verificação.
+pub(crate) const SQL_RECEITA_OS_ENTREGUE: &str = "SELECT data_saida,
+        COALESCE(valor_final, valor_orcamento)::FLOAT8 AS valor
+   FROM equipamentos
+  WHERE empresa_id = $1
+    AND status = 'ENTREGUE'
+    AND data_saida IS NOT NULL
+    AND LEFT(BTRIM(data_saida), 4) BETWEEN $2 AND $3";
+
+/// OS entregues da empresa da sessão com saída entre `ano_inicio` e `ano_fim` (inclusive), sem
+/// paginação: o faturado de Finanças não pode depender das últimas 50 OS.
 #[tauri::command]
 #[instrument(skip_all, fields(ano_inicio = ano_inicio, ano_fim = ano_fim))]
-pub async fn listar_receita_aprovada(
+pub async fn listar_receita_os_entregue(
     ano_inicio: i32,
     ano_fim: i32,
     segundo_plano: Option<bool>,
-) -> Result<Vec<ReceitaAprovadaRow>, String> {
+) -> Result<Vec<ReceitaOsEntregueRow>, String> {
     super::auth::require_permission_para_leitura(super::auth::PERMISSION_VIEW_EXPENSES, segundo_plano)?;
     let (inicio, fim) = faixa_de_anos_receita(ano_inicio, ano_fim)?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
-    sqlx::query_as::<_, ReceitaAprovadaRow>(
-        "SELECT data_aprovacao,
-                COALESCE(
-                    valor_orcamento,
-                    (SELECT v.custo_total FROM verificacoes v
-                      WHERE v.equipamento_id = equipamentos.id
-                      ORDER BY v.id DESC LIMIT 1)
-                )::FLOAT8 AS valor_orcamento,
-                valor_final::FLOAT8 AS valor_final
-           FROM equipamentos
-          WHERE empresa_id = $1
-            AND data_aprovacao IS NOT NULL
-            AND LEFT(BTRIM(data_aprovacao), 4) BETWEEN $2 AND $3",
-    )
-    .bind(empresa_id)
-    .bind(inicio)
-    .bind(fim)
-    .fetch_all(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao listar o faturado: {}", e);
-        super::operator_errors::mapear_erro_sql(e)
-    })
+    sqlx::query_as::<_, ReceitaOsEntregueRow>(SQL_RECEITA_OS_ENTREGUE)
+        .bind(empresa_id)
+        .bind(inicio)
+        .bind(fim)
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| {
+            error!("Erro ao listar o faturado das OS: {}", e);
+            super::operator_errors::mapear_erro_sql(e)
+        })
 }
 
 /// Datas de uma OS para o "Movimento da bancada" do Início: só o que a contagem usa.
@@ -1797,6 +1794,16 @@ mod tests {
         assert!(faixa_de_anos_receita(2027, 2024).is_err());
         assert!(faixa_de_anos_receita(99, 2024).is_err());
         assert!(faixa_de_anos_receita(2024, 10_000).is_err());
+    }
+
+    #[test]
+    fn receita_das_os_so_entregues_pela_saida_com_valor_final_primeiro() {
+        let sql = SQL_RECEITA_OS_ENTREGUE;
+        assert!(sql.contains("status = 'ENTREGUE'"), "{sql}");
+        assert!(sql.contains("data_saida IS NOT NULL"), "{sql}");
+        assert!(sql.contains("COALESCE(valor_final, valor_orcamento)"), "{sql}");
+        assert!(!sql.contains("data_aprovacao"), "aprovada não entra no faturado: {sql}");
+        assert!(!sql.contains("verificacoes"), "sem fallback para o custo de verificação: {sql}");
     }
 
     #[test]

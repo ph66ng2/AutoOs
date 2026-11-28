@@ -30,6 +30,8 @@ import { reportarFalhaDeComando } from "@/lib/database-health";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
+  ReceitaConsumivelEntregue,
+  ReceitaOsEntregue,
   DatabaseInitError,
   AjusteOrcamentoInput,
   AlertaPortal,
@@ -232,9 +234,14 @@ export const db = {
     return invoke<boolean>("copia_gerencia_da_empresa");
   },
 
-  /** Todas as OS aprovadas da empresa entre os anos (inclusive), sem paginação: faturado de Finanças. */
-  async listarReceitaAprovada(anoInicio: number, anoFim: number, segundoPlano = false): Promise<Pick<Equipamento, "data_aprovacao" | "valor_orcamento" | "valor_final">[]> {
-    return invoke("listar_receita_aprovada", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
+  /** OS entregues com saída entre os anos (inclusive), sem paginação: faturado de Finanças → Rust: listar_receita_os_entregue */
+  async listarReceitaOsEntregue(anoInicio: number, anoFim: number, segundoPlano = false): Promise<ReceitaOsEntregue[]> {
+    return invoke("listar_receita_os_entregue", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
+  },
+
+  /** Vendas de consumíveis entregues com entrega entre os anos (inclusive): faturado de Finanças → Rust: listar_receita_consumiveis_entregues */
+  async listarReceitaConsumiveisEntregues(anoInicio: number, anoFim: number, segundoPlano = false): Promise<ReceitaConsumivelEntregue[]> {
+    return invoke("listar_receita_consumiveis_entregues", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Datas de entrada/entrega/reprovação de todas as OS com movimento nos anos pedidos (Início, sem paginação) → Rust: listar_movimento_bancada */

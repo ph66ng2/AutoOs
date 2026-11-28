@@ -743,6 +743,50 @@ pub async fn contar_orcamentos_insumos_por_status(
         .map_err(super::operator_errors::mapear_erro_sql)
 }
 
+/// Venda entregue para o faturado de Finanças: a data local da entrega e o total da venda.
+#[derive(Debug, Serialize, FromRow)]
+pub struct ReceitaConsumivelRow {
+    /// Dia local da entrega (`entregue_em` em America/Sao_Paulo), YYYY-MM-DD.
+    pub data: String,
+    pub valor_total: f64,
+}
+
+/// Faturado de Finanças das vendas de consumíveis: só `ENTREGUE` com `entregue_em` preenchido.
+/// `CANCELADO` nunca chega a ser ENTREGUE (a transição não existe, ver `transicao_permitida`), e
+/// o total já desconta o desconto. Compara o ano no fuso de Brasília, como a data exibida.
+pub(crate) const SQL_RECEITA_CONSUMIVEIS_ENTREGUES: &str = "SELECT to_char(o.entregue_em AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS data,
+        o.valor_total::FLOAT8 AS valor_total
+   FROM orcamentos_insumos o
+  WHERE o.empresa_id = $1
+    AND o.status = 'ENTREGUE'
+    AND o.entregue_em IS NOT NULL
+    AND EXTRACT(YEAR FROM o.entregue_em AT TIME ZONE 'America/Sao_Paulo')::INT BETWEEN $2 AND $3";
+
+/// Vendas de consumíveis entregues da empresa da sessão com entrega entre `ano_inicio` e
+/// `ano_fim` (inclusive), sem paginação. Mesmo período de validação das OS.
+#[tauri::command]
+#[instrument(skip_all, fields(ano_inicio = ano_inicio, ano_fim = ano_fim))]
+pub async fn listar_receita_consumiveis_entregues(
+    ano_inicio: i32,
+    ano_fim: i32,
+    segundo_plano: Option<bool>,
+) -> Result<Vec<ReceitaConsumivelRow>, String> {
+    super::auth::require_permission_para_leitura(super::auth::PERMISSION_VIEW_EXPENSES, segundo_plano)?;
+    super::equipamentos::faixa_de_anos_receita(ano_inicio, ano_fim)?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
+    sqlx::query_as::<_, ReceitaConsumivelRow>(SQL_RECEITA_CONSUMIVEIS_ENTREGUES)
+        .bind(empresa_id)
+        .bind(ano_inicio)
+        .bind(ano_fim)
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| {
+            error!("Erro ao listar o faturado das vendas de consumíveis: {}", e);
+            super::operator_errors::mapear_erro_sql(e)
+        })
+}
+
 #[tauri::command]
 #[instrument(skip_all, fields(id = id))]
 pub async fn obter_orcamento_insumos(id: i32, segundo_plano: Option<bool>) -> Result<OrcamentoInsumosDetalhe, String> {
@@ -1393,5 +1437,28 @@ mod tests {
         assert_eq!(validar_observacoes(Some("  ")).unwrap(), None);
         assert_eq!(validar_observacoes(Some(" ok ")).unwrap(), Some("ok".to_string()));
         assert!(validar_observacoes(Some(&"a".repeat(MAX_OBSERVACOES + 1))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod receita_tests {
+    use super::*;
+
+    #[test]
+    fn consumiveis_so_entregues_com_entrega_datada_e_escopo_da_empresa() {
+        let sql = SQL_RECEITA_CONSUMIVEIS_ENTREGUES;
+        assert!(sql.contains("o.status = 'ENTREGUE'"), "{sql}");
+        assert!(sql.contains("o.entregue_em IS NOT NULL"), "{sql}");
+        assert!(sql.contains("o.empresa_id = $1"), "{sql}");
+        assert!(sql.contains("AT TIME ZONE 'America/Sao_Paulo'"), "{sql}");
+        assert!(!sql.contains("criado_em"), "a venda só aprovada não conta: {sql}");
+        assert!(!sql.contains("decidido_em"), "aprovação não é entrega: {sql}");
+        assert!(!sql.contains("CANCELADO"), "cancelada nunca entra: {sql}");
+    }
+
+    #[test]
+    fn cancelada_nao_chega_a_entregue() {
+        assert!(!transicao_permitida(STATUS_ENTREGUE, STATUS_CANCELADO));
+        assert!(!transicao_permitida(STATUS_ENTREGUE, STATUS_APROVADO));
     }
 }
