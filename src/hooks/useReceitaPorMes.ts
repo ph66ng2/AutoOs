@@ -6,13 +6,15 @@ export interface ReceitaMes {
   valor: number;
 }
 
+const formatoMes = new Intl.DateTimeFormat("pt-BR", { month: "short", year: "2-digit" });
+
 /** Mês de uma data (YYYY-MM-DD ou timestamp). Data ausente ou inválida não tem mês e fica de fora. */
 function mesDaData(texto: string | null | undefined): Omit<ReceitaMes, "valor"> | null {
   if (!texto) return null;
   const data = new Date(texto.length === 10 ? `${texto}T12:00:00` : texto);
   if (Number.isNaN(data.getTime())) return null;
   const chave = `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, "0")}`;
-  const rotulo = new Intl.DateTimeFormat("pt-BR", { month: "short", year: "2-digit" }).format(data).replace(".", "");
+  const rotulo = formatoMes.format(data).replace(".", "");
   return { chave, rotulo };
 }
 
