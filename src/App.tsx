@@ -17,7 +17,7 @@
  * ║  USADO POR: main.tsx (ponto de entrada)                    ║
  * ╚══════════════════════════════════════════════════════════════╝
  */
-import { createContext, lazy, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, lazy, memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createBrowserRouter, RouterProvider, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { useTheme } from "next-themes";
@@ -133,46 +133,7 @@ function AppContent() {
         />
         {/* Fora dos layouts: vale para o modo padrão e para o Modo Balcão. */}
         <UpdateNotice />
-        <Routes>
-          <Route element={<Layout />}>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/perfil" element={<Perfil />} />
-            <Route path="/equipe" element={<Equipe />} />
-            {/* Mesmo elemento com e sem :id: filtros e página da lista sobrevivem aos Detalhes da OS. */}
-            <Route path="/equipamentos/:id?" element={<Equipamentos />} />
-            <Route path="/equipamentos/:id/orcamento" element={<Equipamentos />} />
-            <Route path="/equipamentos/:id/verificacao" element={<Equipamentos />} />
-            <Route path="/equipamentos/:id/editar" element={<Equipamentos />} />
-            <Route path="/clientes" element={<Clientes />} />
-            <Route path="/clientes/:id/equipamentos" element={<ClienteEquipamentos />} />
-            <Route path="/insumos" element={<Insumos />} />
-            <Route path="/vendas" element={<VendasInsumos />} />
-            <Route path="/vendas/novo" element={<VendaFormulario />} />
-            <Route path="/vendas/:id" element={<VendaDetalhe />} />
-            <Route path="/vendas/:id/editar" element={<VendaFormulario />} />
-            <Route path="/servicos" element={<Servicos />} />
-            <Route path="/suporte" element={<Suporte />} />
-            <Route path="/poc" element={<PowerSyncPOC />} />
-            <Route
-              path="/gastos"
-              element={
-                <SensitiveRoute
-                  title="Gastos e despesas protegidos"
-                  description="Desbloqueie o acesso sensível para visualizar gastos e despesas do sistema."
-                  permission={SENSITIVE_PERMISSIONS.VIEW_EXPENSES}
-                >
-                  <Gastos />
-                </SensitiveRoute>
-              }
-            />
-            {/* Aberta a todos: a aba Geral é deste computador; as abas da empresa checam permissão. */}
-            <Route path="/configuracoes" element={<Configuracoes />} />
-          </Route>
-          <Route element={<CounterSessionGate><CounterLayout onChangeMode={setCurrentAppMode} /></CounterSessionGate>}>
-            <Route path="/balcao" element={<Balcao />} />
-            <Route path="/balcao/painel" element={<Balcao />} />
-          </Route>
-        </Routes>
+        <RotasDoApp onChangeMode={setCurrentAppMode} />
       </RoteadorDoApp>
       )}
       {splashVisible && (
@@ -186,6 +147,57 @@ function AppContent() {
     </>
   );
 }
+
+/**
+ * Árvore de rotas, memoizada: o estado do splash, do PIN e do modo re-renderiza `AppContent`,
+ * mas as telas (Início, Finanças…) só re-renderizam pelo próprio estado. Antes, o fim do splash
+ * (2 a 6 s depois de abrir) recriava esta árvore e renderizava o Dashboard inteiro de novo.
+ * `onChangeMode` é o setter do `useState`, estável entre renders.
+ */
+const RotasDoApp = memo(function RotasDoApp({ onChangeMode }: { onChangeMode: (mode: AppMode) => void }) {
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/perfil" element={<Perfil />} />
+        <Route path="/equipe" element={<Equipe />} />
+        {/* Mesmo elemento com e sem :id: filtros e página da lista sobrevivem aos Detalhes da OS. */}
+        <Route path="/equipamentos/:id?" element={<Equipamentos />} />
+        <Route path="/equipamentos/:id/orcamento" element={<Equipamentos />} />
+        <Route path="/equipamentos/:id/verificacao" element={<Equipamentos />} />
+        <Route path="/equipamentos/:id/editar" element={<Equipamentos />} />
+        <Route path="/clientes" element={<Clientes />} />
+        <Route path="/clientes/:id/equipamentos" element={<ClienteEquipamentos />} />
+        <Route path="/insumos" element={<Insumos />} />
+        <Route path="/vendas" element={<VendasInsumos />} />
+        <Route path="/vendas/novo" element={<VendaFormulario />} />
+        <Route path="/vendas/:id" element={<VendaDetalhe />} />
+        <Route path="/vendas/:id/editar" element={<VendaFormulario />} />
+        <Route path="/servicos" element={<Servicos />} />
+        <Route path="/suporte" element={<Suporte />} />
+        <Route path="/poc" element={<PowerSyncPOC />} />
+        <Route
+          path="/gastos"
+          element={
+            <SensitiveRoute
+              title="Gastos e despesas protegidos"
+              description="Desbloqueie o acesso sensível para visualizar gastos e despesas do sistema."
+              permission={SENSITIVE_PERMISSIONS.VIEW_EXPENSES}
+            >
+              <Gastos />
+            </SensitiveRoute>
+          }
+        />
+        {/* Aberta a todos: a aba Geral é deste computador; as abas da empresa checam permissão. */}
+        <Route path="/configuracoes" element={<Configuracoes />} />
+      </Route>
+      <Route element={<CounterSessionGate><CounterLayout onChangeMode={onChangeMode} /></CounterSessionGate>}>
+        <Route path="/balcao" element={<Balcao />} />
+        <Route path="/balcao/painel" element={<Balcao />} />
+      </Route>
+    </Routes>
+  );
+});
 
 /**
  * Roteador com dados (createBrowserRouter): é o que permite `useBlocker`, usado para avisar
