@@ -83,7 +83,7 @@ describe("Finanças (fase 8)", () => {
     mocks.db.listarGastosFixos.mockResolvedValueOnce([{ ...fixos[0], valor: 8500 }]);
     await act(async () => distribuirMudancas([{ tabela: "gastos_fixos", id: null, referencia: null, operacao: "U" }]));
     expect(mocks.db.listarGastosFixos).toHaveBeenLastCalledWith(true);
-    expect(mocks.db.resumoMensal).toHaveBeenLastCalledWith(11, 2026, true);
+    expect(mocks.db.resumoMensal).not.toHaveBeenCalled();
     expect(mocks.db.listarReceitaOsEntregue).not.toHaveBeenCalled();
     expect(saldo).toHaveTextContent(/\+R\$\s*1\.500,00/);
 
