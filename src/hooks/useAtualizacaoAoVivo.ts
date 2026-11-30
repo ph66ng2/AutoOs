@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { assinarMudancas, calcularDestaques, type Destaque, type MudancaAoVivo } from "@/lib/ao-vivo";
 
 /**
@@ -29,21 +29,24 @@ export function useDestaquesAoVivo<T>(
   const antes = useRef<readonly T[] | null>(null);
   const atual = useRef(itens);
   atual.current = itens;
-  const chaveRef = useRef(chave);
-  chaveRef.current = chave;
-  const versaoRef = useRef(versao);
-  versaoRef.current = versao;
 
   const lembrar = useCallback(() => { antes.current = atual.current; }, []);
 
-  // Layout effect: o destaque entra antes da pintura, junto com a lista nova (o deslize da lista
-  // em useDeslizeDaLista anima a partir do primeiro quadro, sem a lista pular antes).
-  useLayoutEffect(() => {
+  // O destaque é calculado no próprio render em que a lista nova chega (ajuste de estado durante o
+  // render): entra na mesma pintura, sem o segundo commit síncrono da tela inteira que um
+  // useLayoutEffect com setState causava a cada atualização ao vivo.
+  const [listaVista, setListaVista] = useState(itens);
+  if (listaVista !== itens) {
+    setListaVista(itens);
     const anterior = antes.current;
-    if (!anterior || anterior === itens) return;
-    antes.current = null;
-    const novos = calcularDestaques(anterior, itens, chaveRef.current, versaoRef.current);
-    if (novos.size > 0) setDestaques(novos);
+    if (anterior && anterior !== itens) {
+      const novos = calcularDestaques(anterior, itens, chave, versao);
+      if (novos.size > 0) setDestaques(novos);
+    }
+  }
+  // A lista anterior vale para uma comparação só; esquece depois do commit (sem novo render).
+  useEffect(() => {
+    if (antes.current && antes.current !== itens) antes.current = null;
   }, [itens]);
 
   // O destaque some sozinho; outra lista chegando no meio não cancela isso (o prazo é do destaque).
