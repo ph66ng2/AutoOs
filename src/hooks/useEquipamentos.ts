@@ -55,7 +55,14 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [avisoAtualizacao, setAvisoAtualizacao] = useState<string | null>(null);
+  const [avisoAtualizacao, setAvisoAtualizacaoEstado] = useState<string | null>(null);
+  // Zerar um aviso que já está zerado re-renderizava a página inteira a cada recarga ao vivo.
+  const avisoRef = useRef<string | null>(null);
+  const setAvisoAtualizacao = useCallback((aviso: string | null) => {
+    if (avisoRef.current === aviso) return;
+    avisoRef.current = aviso;
+    setAvisoAtualizacaoEstado(aviso);
+  }, []);
   /** Total por status (pílulas do filtro); null enquanto não chega ou se a contagem falhar. */
   const [contagens, setContagens] = useState<Record<string, number> | null>(null);
   const requestIdRef = useRef(0);

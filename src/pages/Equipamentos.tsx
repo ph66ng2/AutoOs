@@ -478,7 +478,12 @@ export default function Equipamentos() {
   const totalPaginasEquipamentos = totalPages(totalEquipamentos);
   const paginaEquipamentosExibida = Math.min(paginaEquipamentos, totalPaginasEquipamentos);
   const equipamentosExibidos = equipamentos;
+  // Sem nada selecionado não há o que atualizar: o setState com a mesma seleção ainda
+  // reexecutava a página inteira a cada lista nova (atualização ao vivo).
+  const selecaoLoteRef = useRef(selecaoLote);
+  selecaoLoteRef.current = selecaoLote;
   useEffect(() => {
+    if (selecaoLoteRef.current.size === 0) return;
     setSelecaoLote((atual) => {
       if (atual.size === 0) return atual;
       let mudou = false;
