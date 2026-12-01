@@ -18,6 +18,8 @@ function useLeituraGastos<T>(
   // Mudança chegou durante a carga visível: o SELECT dela pode ter rodado antes do COMMIT remoto.
   const recargaPendente = useRef(false);
   const pedido = useRef(0);
+  // Texto da última resposta aplicada: recarga ao vivo com o mesmo conteúdo não muda estado.
+  const ultimaResposta = useRef<string | null>(null);
   const buscarAtual = useRef<typeof buscar | null>(null);
 
   useLayoutEffect(() => {
@@ -47,7 +49,12 @@ function useLeituraGastos<T>(
       const dados = await leitura(silencioso);
       if (meu !== pedido.current) return;
       carregouUmaVez.current = true;
-      setDados(dados);
+      // O IPC entrega JSON; comparar o texto é barato para as listas de um mês.
+      const texto = JSON.stringify(dados);
+      if (texto !== ultimaResposta.current) {
+        ultimaResposta.current = texto;
+        setDados(dados);
+      }
       setError(null);
     } catch (err) {
       if (meu !== pedido.current || (silencioso && carregouUmaVez.current)) return;
