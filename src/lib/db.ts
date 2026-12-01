@@ -875,8 +875,8 @@ export const db = {
   },
 
   /** Restaura um backup PostgreSQL .dump ou .sql */
-  async restaurarBackupPostgres(filePath: string): Promise<PostgresRestoreResult> {
-    return invoke<PostgresRestoreResult>("restaurar_backup_postgres", { filePath });
+  async restaurarBackupPostgres(filePath: string, confirmacao: string, adminPin: string): Promise<PostgresRestoreResult> {
+    return invoke<PostgresRestoreResult>("restaurar_backup_postgres", { filePath, confirmacao, adminPin });
   },
 
   /** Consulta o snapshot local mínimo de suporte/observabilidade */

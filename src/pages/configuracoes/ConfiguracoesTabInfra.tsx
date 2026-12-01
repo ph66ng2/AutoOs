@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ErrorAlert } from "@/components/ui/error-alert";
@@ -30,7 +31,7 @@ export type ConfiguracoesTabInfraProps = {
   restoreReady: boolean;
   loadBackupToolsStatus: () => void | Promise<void>;
   gerarBackupBanco: () => void | Promise<void>;
-  restaurarBackupBanco: () => void | Promise<void>;
+  restaurarBackupBanco: (adminPin: string) => void | Promise<void>;
 };
 
 export function ConfiguracoesTabInfra({
@@ -57,6 +58,8 @@ export function ConfiguracoesTabInfra({
   gerarBackupBanco,
   restaurarBackupBanco,
 }: ConfiguracoesTabInfraProps) {
+  const [adminPin, setAdminPin] = useState("");
+
   return (
     <TabsContent value="infra" className="mt-0 space-y-4 p-5 md:p-6">
       <h2 className="text-xl font-bold">Banco de dados</h2>
@@ -233,6 +236,19 @@ export function ConfiguracoesTabInfra({
                   </div>
 
                   <div className="space-y-2">
+                    <Label htmlFor="restore-admin-pin">PIN do administrador</Label>
+                    <Input
+                      id="restore-admin-pin"
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={8}
+                      value={adminPin}
+                      onChange={(event) => setAdminPin(event.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
                     <Label>Ferramenta detectada</Label>
                     <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm">
                       {restoreMode === "pg_restore"
@@ -256,7 +272,10 @@ export function ConfiguracoesTabInfra({
                   <Button
                     type="button"
                     variant="destructive"
-                    onClick={() => void restaurarBackupBanco()}
+                    onClick={() => {
+                      setAdminPin("");
+                      void restaurarBackupBanco(adminPin);
+                    }}
                     disabled={
                       restoreBusy
                       || backupBusy
@@ -264,6 +283,7 @@ export function ConfiguracoesTabInfra({
                       || !restoreMode
                       || !restoreReady
                       || !restoreFilePath.trim()
+                      || !adminPin.trim()
                       || restoreConfirmText.trim().toUpperCase() !== "RESTAURAR"
                     }
                   >
