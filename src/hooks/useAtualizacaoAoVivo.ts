@@ -58,3 +58,34 @@ export function useDestaquesAoVivo<T>(
 
   return { destaques, lembrar };
 }
+
+/**
+ * Destaques calculados pela própria carga (sem render extra): quem recarrega chama
+ * `destacar(anterior, nova)` no mesmo lote de setState que publica a lista nova, então o
+ * destaque entra no mesmo commit. Só a recarga ao vivo destaca; página, filtro e busca não chamam.
+ */
+export function useDestaquesDaCarga<T>(
+  chave: (item: T) => number | string | null | undefined,
+  versao: (item: T) => unknown,
+) {
+  const [destaques, setDestaques] = useState<Map<number | string, Destaque>>(() => new Map());
+  const chaveRef = useRef(chave);
+  chaveRef.current = chave;
+  const versaoRef = useRef(versao);
+  versaoRef.current = versao;
+
+  const destacar = useCallback((anterior: readonly T[], nova: readonly T[]) => {
+    if (anterior === nova) return;
+    const novos = calcularDestaques(anterior, nova, chaveRef.current, versaoRef.current);
+    if (novos.size > 0) setDestaques(novos);
+  }, []);
+
+  // O destaque some sozinho; outra lista chegando no meio não cancela isso (o prazo é do destaque).
+  useEffect(() => {
+    if (destaques.size === 0) return;
+    const timer = window.setTimeout(() => setDestaques(new Map()), DURACAO_DESTAQUE_MS);
+    return () => window.clearTimeout(timer);
+  }, [destaques]);
+
+  return { destaques, destacar };
+}

@@ -10,8 +10,8 @@
  * @usedBy pages/Equipamentos.tsx - página principal de equipamentos
  */
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
-import { argSegundoPlano } from "@/lib/ao-vivo";
-import { useAtualizacaoAoVivo, useDestaquesAoVivo } from "@/hooks/useAtualizacaoAoVivo";
+import { argSegundoPlano, reaproveitarContagens, reaproveitarIguais } from "@/lib/ao-vivo";
+import { useAtualizacaoAoVivo, useDestaquesDaCarga } from "@/hooks/useAtualizacaoAoVivo";
 import { db } from "@/lib/db";
 import type { Equipamento } from "@/types";
 
@@ -39,6 +39,24 @@ type ResultadoCarregamento =
   | { status: "obsoleto" }
   | { status: "falhou"; erro: string };
 
+/**
+ * useState que ignora o mesmo valor: a recarga ao vivo publica tudo de uma vez e o que não mudou
+ * nem entra no lote (sem render da página só para confirmar o mesmo estado).
+ */
+function useEstadoSemRepetir<T>(inicial: T) {
+  const [valor, setValor] = useState(inicial);
+  const ref = useRef(valor);
+  const definir = useCallback((novo: T) => {
+    if (Object.is(ref.current, novo)) return;
+    ref.current = novo;
+    setValor(novo);
+  }, []);
+  return [valor, definir, ref] as const;
+}
+
+const chaveEquipamento = (eq: Equipamento) => eq.id;
+const versaoEquipamento = (eq: Equipamento) => eq.atualizado_em;
+
 function mensagemErro(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : String(error || fallback);
 }
@@ -51,20 +69,18 @@ function mensagemErro(error: unknown, fallback: string): string {
  * @returns Objeto com a lista de equipamentos, estados de loading/error e funções de mutação
  */
 export function useEquipamentos(params?: UseEquipamentosParams) {
-  const [equipamentos, setEquipamentos] = useState<Equipamento[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [avisoAtualizacao, setAvisoAtualizacaoEstado] = useState<string | null>(null);
-  // Zerar um aviso que já está zerado re-renderizava a página inteira a cada recarga ao vivo.
-  const avisoRef = useRef<string | null>(null);
-  const setAvisoAtualizacao = useCallback((aviso: string | null) => {
-    if (avisoRef.current === aviso) return;
-    avisoRef.current = aviso;
-    setAvisoAtualizacaoEstado(aviso);
-  }, []);
+  // Cada estado só é publicado quando muda: zerar um aviso já zerado ou gravar a mesma lista
+  // re-renderizava a página inteira a cada recarga ao vivo. Os sets da recarga correm no mesmo
+  // trecho síncrono (depois dos awaits), então o React junta tudo em um commit só.
+  const [equipamentos, setEquipamentos, equipamentosRef] = useEstadoSemRepetir<Equipamento[]>([]);
+  const [total, setTotal] = useEstadoSemRepetir(0);
+  const [loading, setLoading] = useEstadoSemRepetir(true);
+  const [error, setError] = useEstadoSemRepetir<string | null>(null);
+  const [avisoAtualizacao, setAvisoAtualizacao] = useEstadoSemRepetir<string | null>(null);
   /** Total por status (pílulas do filtro); null enquanto não chega ou se a contagem falhar. */
-  const [contagens, setContagens] = useState<Record<string, number> | null>(null);
+  const [contagens, setContagens, contagensRef] = useEstadoSemRepetir<Record<string, number> | null>(null);
+  // Destaque da recarga ao vivo: calculado junto com a lista nova, no mesmo commit.
+  const { destaques, destacar } = useDestaquesDaCarga(chaveEquipamento, versaoEquipamento);
   const requestIdRef = useRef(0);
   const cargaVisivelPendente = useRef(false);
   // Mudança chegou durante a carga visível: o SELECT dela pode ter rodado antes do COMMIT remoto.
@@ -94,7 +110,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
    * Disparado automaticamente quando os parâmetros de busca/status mudam.
    * Atualiza os estados loading e error durante a execução.
    */
-  const carregar = useCallback(async (opcoes?: { silencioso?: boolean; aposGravacao?: boolean }): Promise<ResultadoCarregamento> => {
+  const carregar = useCallback(async (opcoes?: { silencioso?: boolean; aposGravacao?: boolean; destacar?: boolean }): Promise<ResultadoCarregamento> => {
     if (!mountedRef.current) return { status: "obsoleto" };
 
     // Silencioso: atualização em segundo plano (ex.: cliente respondeu no portal) sem trocar a
@@ -130,9 +146,14 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
       const numeros = await contagem;
       if (!atual()) return { status: "obsoleto" };
       carregouUmaVez.current = true;
+      // Linhas que não mudaram mantêm o mesmo objeto (as linhas memoizadas nem renderizam) e,
+      // se nada mudou, a lista é a mesma: sem render nenhum.
+      const anterior = equipamentosRef.current;
+      const lista = reaproveitarIguais(anterior, data.items, chaveEquipamento) as Equipamento[];
+      if (opcoes?.destacar) destacar(anterior, lista);
       setError(null);
-      setContagens(numeros);
-      setEquipamentos(data.items);
+      setContagens(reaproveitarContagens(contagensRef.current, numeros));
+      setEquipamentos(lista);
       setTotal(data.total);
       return { status: "atualizado" };
     } catch (err: any) {
@@ -153,7 +174,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
         }
       }
     }
-  }, []);
+  }, [contagensRef, destacar, equipamentosRef, setAvisoAtualizacao, setContagens, setEquipamentos, setError, setLoading, setTotal]);
 
   useEffect(() => {
     void carregar();
@@ -169,7 +190,6 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
 
   // Outro computador mudou uma OS, a verificação dela ou um contato de cliente (a busca também
   // acha a OS pelo nome, telefone ou e-mail dos contatos): recarrega em silêncio e destaca o que mudou.
-  const { destaques, lembrar } = useDestaquesAoVivo(equipamentos, (eq) => eq.id, (eq) => eq.atualizado_em);
   useAtualizacaoAoVivo(["equipamentos", "verificacoes", "cliente_contatos"], (mudancas) => {
     // Contato mudou e não há busca: nem a lista nem as pílulas dependem dos contatos.
     const soContatos = mudancas.length > 0 && mudancas.every((m) => m.tabela === "cliente_contatos");
@@ -178,8 +198,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
       recargaPendente.current = true;
       return;
     }
-    lembrar();
-    void carregar({ silencioso: true });
+    void carregar({ silencioso: true, destacar: true });
   });
 
   const recarregarAposGravacao = async () => {

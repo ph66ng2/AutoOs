@@ -340,6 +340,56 @@ describe("useEquipamentos — registro", () => {
     expect(mockListarPaginados.mock.calls[0]).toHaveLength(5);
   });
 
+  it("recarga ao vivo publica lista, total, contagens e destaque em um render só", async () => {
+    const outra: Equipamento = { ...equipamentoBase, id: 3, serial_number: "SN-3" };
+    mockListarPaginados.mockResolvedValueOnce({ items: [equipamentoBase, outra], total: 2 });
+    mockContarPorStatus.mockResolvedValue({ RECEBIDO: 2 });
+    let renders = 0;
+    const { result } = renderHook(() => { renders += 1; return useEquipamentos(); });
+    await waitFor(() => expect(result.current.contagens).toEqual({ RECEBIDO: 2 }));
+    const antes = result.current.equipamentos;
+
+    const alterado = { ...equipamentoBase, status: "EM_VERIFICACAO", atualizado_em: "2026-11-30T10:00:00Z" };
+    mockContarPorStatus.mockResolvedValueOnce({ RECEBIDO: 1, EM_VERIFICACAO: 1 });
+    mockListarPaginados.mockResolvedValueOnce({ items: [alterado, { ...outra }], total: 2 });
+    const rendersAntes = renders;
+    await act(async () => { distribuirMudancas([{ tabela: "equipamentos", id: 1, referencia: null, operacao: "U" }]); });
+    await waitFor(() => expect(result.current.equipamentos[0].status).toBe("EM_VERIFICACAO"));
+    expect(renders - rendersAntes).toBe(1);
+    expect(result.current.contagens).toEqual({ RECEBIDO: 1, EM_VERIFICACAO: 1 });
+    expect(result.current.destaques.get(1)).toBe("alterado");
+    expect(result.current.destaques.has(3)).toBe(false);
+    // A OS que não mudou continua sendo o mesmo objeto (a linha memoizada não renderiza).
+    expect(result.current.equipamentos[1]).toBe(antes[1]);
+  });
+
+  it("recarga ao vivo sem nada novo nesta página não re-renderiza", async () => {
+    mockListarPaginados.mockResolvedValueOnce({ items: [equipamentoBase], total: 1 });
+    mockContarPorStatus.mockResolvedValue({ RECEBIDO: 1 });
+    let renders = 0;
+    const { result } = renderHook(() => { renders += 1; return useEquipamentos(); });
+    await waitFor(() => expect(result.current.contagens).toEqual({ RECEBIDO: 1 }));
+    const antes = result.current.equipamentos;
+    const rendersAntes = renders;
+    mockListarPaginados.mockResolvedValueOnce({ items: [{ ...equipamentoBase }], total: 1 });
+    await act(async () => { distribuirMudancas([{ tabela: "equipamentos", id: 99, referencia: null, operacao: "U" }]); });
+    await waitFor(() => expect(mockListarPaginados).toHaveBeenCalledTimes(2));
+    await act(async () => { await Promise.resolve(); });
+    expect(renders).toBe(rendersAntes);
+    expect(result.current.equipamentos).toBe(antes);
+    expect(result.current.destaques.size).toBe(0);
+  });
+
+  it("troca de filtro não destaca nada, mesmo com itens novos", async () => {
+    mockListarPaginados.mockResolvedValueOnce({ items: [equipamentoBase], total: 1 });
+    const { result, rerender } = renderHook(({ status }) => useEquipamentos({ status }), { initialProps: { status: "TODOS" } });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    mockListarPaginados.mockResolvedValueOnce({ items: [{ ...equipamentoBase, id: 7 }], total: 1 });
+    rerender({ status: "PRONTO" });
+    await waitFor(() => expect(result.current.equipamentos[0]?.id).toBe(7));
+    expect(result.current.destaques.size).toBe(0);
+  });
+
   it("contato alterado em outro computador recarrega em silêncio a busca (lista e pílulas), sem busca não", async () => {
     mockListarPaginados.mockResolvedValue({ items: [], total: 0 });
     const { result, rerender } = renderHook(({ busca }) => useEquipamentos({ busca }), { initialProps: { busca: "" } });
