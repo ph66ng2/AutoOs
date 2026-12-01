@@ -6,6 +6,7 @@ use argon2::{
 };
 use chrono::{DateTime, Duration, Utc};
 use keyring::Entry;
+use super::cofre_passagem::{com_passagem, PassagemCofre};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool, Row};
@@ -445,8 +446,7 @@ fn interpretar_leitura_do_cofre(leitura: Result<String, keyring::Error>) -> Resu
 }
 
 fn load_stored_pin_by_user(user: &str) -> Result<Option<StoredSensitivePin>, String> {
-    let entry = get_keyring_entry(user)?;
-    interpretar_leitura_do_cofre(entry.get_password())
+    com_passagem(KEYRING_SERVICE, |passagem| interpretar_leitura_do_cofre(passagem.ler(user)))
 }
 
 pub(crate) fn load_profile_pin(profile_id: i32) -> Result<Option<StoredSensitivePin>, String> {
@@ -457,14 +457,23 @@ pub(crate) fn load_profile_pin(profile_id: i32) -> Result<Option<StoredSensitive
 /// reinstalação. Um segredo criado antes do perfil atual pertence à instalação
 /// anterior e não pode ser usado para bloquear o novo perfil.
 fn load_profile_pin_for_record(profile: &SecurityProfileRecord) -> Result<Option<StoredSensitivePin>, String> {
-    let Some(stored) = load_profile_pin(profile.id)? else {
+    com_passagem(KEYRING_SERVICE, |passagem| ler_pin_do_perfil(passagem, profile))
+}
+
+/// Como `load_profile_pin_for_record`, dentro de uma passagem já aberta pelo cofre: lê a entrada
+/// do perfil e remove o PIN órfão (anterior à criação do perfil) na mesma conexão.
+fn ler_pin_do_perfil(
+    passagem: &mut dyn PassagemCofre,
+    profile: &SecurityProfileRecord,
+) -> Result<Option<StoredSensitivePin>, String> {
+    let usuario = profile_keyring_user(profile.id);
+    let Some(stored) = interpretar_leitura_do_cofre(passagem.ler(&usuario))? else {
         return Ok(None);
     };
 
     if pin_record_is_older_than_profile(&stored, profile) {
         warn!(profile_id = profile.id, "PIN órfão removido do keyring");
-        let entry = get_keyring_entry(&profile_keyring_user(profile.id))?;
-        interpretar_remocao_de_pin_orfao(entry.delete_password())?;
+        interpretar_remocao_de_pin_orfao(passagem.apagar(&usuario))?;
         return Ok(None);
     }
 
@@ -637,13 +646,22 @@ pub(crate) fn store_profile_pin(profile_id: i32, pin: &str) -> Result<(), String
 }
 
 async fn any_profile_has_pin() -> Result<bool, String> {
-    for profile in fetch_profile_records().await? {
-        if load_profile_pin_async(profile.id).await?.is_some() {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    let usuarios: Vec<String> = fetch_profile_records()
+        .await?
+        .iter()
+        .map(|profile| profile_keyring_user(profile.id))
+        .collect();
+    run_keyring_blocking(KEYRING_READ_TIMEOUT, move || {
+        com_passagem(KEYRING_SERVICE, |passagem| {
+            for usuario in &usuarios {
+                if interpretar_leitura_do_cofre(passagem.ler(usuario))?.is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    })
+    .await
 }
 
 /// O PIN de cada perfil vive no keyring de cada computador, então o que decide se um perfil
@@ -1294,11 +1312,21 @@ struct ConsultaCofre {
 /// Lê o cofre de uma vez só e descobre quais perfis têm PIN neste computador e se há PIN legado a
 /// migrar. Não grava nada. Para na primeira falha, sem insistir.
 fn consultar_cofre(records: &[SecurityProfileRecord], active_id: i32) -> Result<ConsultaCofre, String> {
-    let legado_pendente = load_profile_pin(active_id)?.is_none() && load_legacy_pin()?.is_some();
+    com_passagem(KEYRING_SERVICE, |passagem| consultar_cofre_na_passagem(passagem, records, active_id))
+}
+
+/// Corpo de `consultar_cofre` sobre uma passagem: no Linux, uma conexão e uma busca para todos.
+fn consultar_cofre_na_passagem(
+    passagem: &mut dyn PassagemCofre,
+    records: &[SecurityProfileRecord],
+    active_id: i32,
+) -> Result<ConsultaCofre, String> {
+    let legado_pendente = interpretar_leitura_do_cofre(passagem.ler(&profile_keyring_user(active_id)))?.is_none()
+        && interpretar_leitura_do_cofre(passagem.ler(LEGACY_KEYRING_USER))?.is_some();
 
     let mut com_pin = std::collections::HashSet::new();
     for record in records {
-        if load_profile_pin_for_record(record)?.is_some() {
+        if ler_pin_do_perfil(passagem, record)?.is_some() {
             com_pin.insert(record.id);
         }
     }
@@ -1993,13 +2021,15 @@ pub async fn list_security_profiles(include_inactive: Option<bool>) -> Result<Ve
 async fn resumos_lendo_o_cofre_uma_vez(records: Vec<SecurityProfileRecord>) -> Result<Vec<SecurityProfileSummary>, String> {
     let para_o_cofre = records.clone();
     let com_pin = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || {
-        let mut com_pin = std::collections::HashSet::new();
-        for record in &para_o_cofre {
-            if load_profile_pin_for_record(record)?.is_some() {
-                com_pin.insert(record.id);
+        com_passagem(KEYRING_SERVICE, |passagem| {
+            let mut com_pin = std::collections::HashSet::new();
+            for record in &para_o_cofre {
+                if ler_pin_do_perfil(passagem, record)?.is_some() {
+                    com_pin.insert(record.id);
+                }
             }
-        }
-        Ok(com_pin)
+            Ok(com_pin)
+        })
     })
     .await?;
     records
@@ -3344,6 +3374,105 @@ mod tests {
 
         assert!(pin_record_is_older_than_profile(&stale, &profile));
         assert!(!pin_record_is_older_than_profile(&current, &profile));
+    }
+
+    /// Cofre falso para a passagem única: conta leituras e remoções e pode simular cofre travado.
+    #[derive(Default)]
+    struct CofreFalso {
+        entradas: HashMap<String, String>,
+        travado: bool,
+        remocao_ja_feita: bool,
+        leituras: Vec<String>,
+        removidos: Vec<String>,
+    }
+
+    impl PassagemCofre for CofreFalso {
+        fn ler(&mut self, usuario: &str) -> Result<String, keyring::Error> {
+            self.leituras.push(usuario.to_string());
+            if self.travado {
+                return Err(keyring::Error::NoStorageAccess("zbus error: IsLocked".into()));
+            }
+            self.entradas.get(usuario).cloned().ok_or(keyring::Error::NoEntry)
+        }
+
+        fn apagar(&mut self, usuario: &str) -> Result<(), keyring::Error> {
+            if self.travado {
+                return Err(keyring::Error::NoStorageAccess("zbus error: IsLocked".into()));
+            }
+            if self.remocao_ja_feita {
+                // Outro status simultâneo removeu antes.
+                self.entradas.remove(usuario);
+                return Err(keyring::Error::NoEntry);
+            }
+            self.removidos.push(usuario.to_string());
+            self.entradas.remove(usuario).map(|_| ()).ok_or(keyring::Error::NoEntry)
+        }
+    }
+
+    fn pin_json(created_at: &str) -> String {
+        serde_json::to_string(&StoredSensitivePin {
+            pin_hash: "$argon2id$placeholder".to_string(),
+            created_at: created_at.to_string(),
+        })
+        .unwrap()
+    }
+
+    fn perfil_com_id(id: i32) -> SecurityProfileRecord {
+        SecurityProfileRecord { id, is_default: id == 1, ..perfil_registrado() }
+    }
+
+    #[test]
+    fn passagem_unica_acha_pins_e_remove_o_orfao_na_mesma_passagem() {
+        let mut cofre = CofreFalso::default();
+        cofre.entradas.insert(profile_keyring_user(1), pin_json("2026-08-13T12:00:01Z"));
+        // Perfil 2 reaproveitou um ID: o PIN é de antes do perfil e precisa sair.
+        cofre.entradas.insert(profile_keyring_user(2), pin_json("2026-08-12T12:00:00Z"));
+        // PIN legado sem data confiável: nunca é apagado sozinho.
+        cofre.entradas.insert(profile_keyring_user(3), "{\"pin_hash\":\"x\",\"created_at\":\"\"}".to_string());
+        cofre.entradas.insert(LEGACY_KEYRING_USER.to_string(), pin_json("2020-01-01T00:00:00Z"));
+        let perfis = vec![perfil_com_id(1), perfil_com_id(2), perfil_com_id(3), perfil_com_id(4)];
+
+        let consulta = consultar_cofre_na_passagem(&mut cofre, &perfis, 1).unwrap();
+
+        assert_eq!(consulta.com_pin, [1, 3].into_iter().collect());
+        assert!(!consulta.legado_pendente, "o ativo tem PIN próprio");
+        assert_eq!(cofre.removidos, vec![profile_keyring_user(2)]);
+        assert!(!cofre.entradas.contains_key(&profile_keyring_user(2)));
+        // Só leu o que o caminho antigo lia: ativo, legado só se o ativo não tem PIN, e cada perfil.
+        assert_eq!(cofre.leituras.len(), 1 + perfis.len());
+    }
+
+    #[test]
+    fn passagem_unica_marca_legado_pendente_so_quando_o_ativo_nao_tem_pin() {
+        let mut cofre = CofreFalso::default();
+        cofre.entradas.insert(LEGACY_KEYRING_USER.to_string(), pin_json("2020-01-01T00:00:00Z"));
+        let consulta = consultar_cofre_na_passagem(&mut cofre, &[perfil_com_id(1)], 1).unwrap();
+        assert!(consulta.legado_pendente);
+        assert!(consulta.com_pin.is_empty());
+
+        let mut sem_legado = CofreFalso::default();
+        let consulta = consultar_cofre_na_passagem(&mut sem_legado, &[perfil_com_id(1)], 1).unwrap();
+        assert!(!consulta.legado_pendente);
+    }
+
+    #[test]
+    fn passagem_unica_com_cofre_travado_falha_e_nunca_vira_sem_pin() {
+        let mut cofre = CofreFalso { travado: true, ..Default::default() };
+        cofre.entradas.insert(profile_keyring_user(1), pin_json("2026-08-13T12:00:01Z"));
+        let erro = consultar_cofre_na_passagem(&mut cofre, &[perfil_com_id(1), perfil_com_id(2)], 1)
+            .err()
+            .expect("cofre travado é erro");
+        assert_eq!(erro, KEYRING_UNAVAILABLE_MESSAGE);
+        // Para na primeira falha, sem insistir (um prompt do sistema por perfil).
+        assert_eq!(cofre.leituras.len(), 1);
+        assert!(ler_pin_do_perfil(&mut cofre, &perfil_com_id(1)).is_err());
+    }
+
+    #[test]
+    fn passagem_unica_aceita_orfao_ja_removido_por_outro_status() {
+        let mut cofre = CofreFalso { remocao_ja_feita: true, ..Default::default() };
+        cofre.entradas.insert(profile_keyring_user(2), pin_json("2026-08-12T12:00:00Z"));
+        assert!(ler_pin_do_perfil(&mut cofre, &perfil_com_id(2)).unwrap().is_none());
     }
 
     fn build_profile(role: &str, permissions: &[&str]) -> SecurityProfileSummary {
