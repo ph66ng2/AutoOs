@@ -15,6 +15,7 @@ import { db } from "@/lib/db";
  */
 
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { precarregarRota } from "@/lib/precarga-rotas";
 import {
   Menu,
   X,
@@ -222,6 +223,9 @@ export function Layout() {
         aria-label={item.label}
         title={soIcone ? item.label : undefined}
         data-tour={`nav-${item.path}`}
+        // Adianta o pedaço da tela antes do clique (no app pronto já costuma estar carregado).
+        onPointerEnter={() => void precarregarRota(item.path)}
+        onFocus={() => void precarregarRota(item.path)}
         onClick={() => {
           setMobileOpen(false);
           if (item.modo) setAppMode(item.modo);

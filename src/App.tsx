@@ -17,7 +17,7 @@
  * ║  USADO POR: main.tsx (ponto de entrada)                    ║
  * ╚══════════════════════════════════════════════════════════════╝
  */
-import { createContext, lazy, memo, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createBrowserRouter, RouterProvider, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { useTheme } from "next-themes";
@@ -37,6 +37,7 @@ import { ReleaseHighlightsDialog } from "@/components/ReleaseHighlightsDialog";
 import { UpdateNotice } from "@/components/UpdateNotice";
 import { getAppMode, modoPedidoAoNavegar, setAppMode, type AppMode } from "@/lib/app-mode";
 import { ROTA_TELA_INICIAL, telaInicial } from "@/lib/preferencias-computador";
+import { lazyComPrecarga, precarregarQuandoOcioso, registrarPrecargas } from "@/lib/precarga-rotas";
 
 /**
  * AvisoRapido do DS: fundo de cartão, borda e sombra de menu, sem cor de fundo por tipo
@@ -63,22 +64,40 @@ const AVISO_RAPIDO_OPCOES = {
   },
 };
 
-const Dashboard = lazy(() => import("@/pages/Dashboard"));
-const Equipamentos = lazy(() => import("@/pages/Equipamentos"));
-const Clientes = lazy(() => import("@/pages/Clientes"));
-const ClienteEquipamentos = lazy(() => import("@/pages/ClienteEquipamentos"));
-const Insumos = lazy(() => import("@/pages/Insumos"));
-const VendasInsumos = lazy(() => import("@/pages/VendasInsumos"));
-const VendaDetalhe = lazy(() => import("@/pages/vendas/VendaDetalhe"));
-const VendaFormulario = lazy(() => import("@/pages/vendas/VendaFormulario"));
-const Servicos = lazy(() => import("@/pages/Servicos"));
-const Gastos = lazy(() => import("@/pages/Gastos"));
-const Configuracoes = lazy(() => import("@/pages/Configuracoes"));
-const Perfil = lazy(() => import("@/pages/Perfil"));
-const Equipe = lazy(() => import("@/pages/Equipe"));
-const PowerSyncPOC = lazy(() => import("@/poc/PowerSyncPOC"));
-const Balcao = lazy(() => import("@/pages/Balcao"));
-const Suporte = lazy(() => import("@/pages/Suporte"));
+const Dashboard = lazyComPrecarga(() => import("@/pages/Dashboard"));
+const Equipamentos = lazyComPrecarga(() => import("@/pages/Equipamentos"));
+const Clientes = lazyComPrecarga(() => import("@/pages/Clientes"));
+const ClienteEquipamentos = lazyComPrecarga(() => import("@/pages/ClienteEquipamentos"));
+const Insumos = lazyComPrecarga(() => import("@/pages/Insumos"));
+const VendasInsumos = lazyComPrecarga(() => import("@/pages/VendasInsumos"));
+const VendaDetalhe = lazyComPrecarga(() => import("@/pages/vendas/VendaDetalhe"));
+const VendaFormulario = lazyComPrecarga(() => import("@/pages/vendas/VendaFormulario"));
+const Servicos = lazyComPrecarga(() => import("@/pages/Servicos"));
+const Gastos = lazyComPrecarga(() => import("@/pages/Gastos"));
+const Configuracoes = lazyComPrecarga(() => import("@/pages/Configuracoes"));
+const Perfil = lazyComPrecarga(() => import("@/pages/Perfil"));
+const Equipe = lazyComPrecarga(() => import("@/pages/Equipe"));
+const PowerSyncPOC = lazyComPrecarga(() => import("@/poc/PowerSyncPOC"));
+const Balcao = lazyComPrecarga(() => import("@/pages/Balcao"));
+const Suporte = lazyComPrecarga(() => import("@/pages/Suporte"));
+
+// Caminhos do menu → tela (hover/foco no menu adianta o pedaço da tela).
+registrarPrecargas({
+  "/": Dashboard,
+  "/equipamentos": Equipamentos,
+  "/clientes": Clientes,
+  "/vendas": VendasInsumos,
+  "/insumos": Insumos,
+  "/servicos": Servicos,
+  "/gastos": Gastos,
+  "/equipe": Equipe,
+  "/suporte": Suporte,
+  "/configuracoes": Configuracoes,
+  "/perfil": Perfil,
+  "/balcao": Balcao,
+});
+/** Baixadas sozinhas depois da entrada, em ordem de uso: a primeira abertura não espera o pedaço. */
+const TELAS_PRECARREGADAS = ["/equipamentos", "/clientes", "/", "/vendas", "/servicos"];
 
 function AppContent() {
   const { loading, bootProgress, status, pinPromptDismissed, openProfileSelector, refreshStatus, firstAccessOpen } = useSensitiveAccess();
@@ -111,6 +130,14 @@ function AppContent() {
   const sessionReady = Boolean(status?.active_profile_id && status.unlocked);
 
   const handleBootFinished = useCallback(() => setSplashVisible(false), []);
+
+  // Depois do splash e com a sessão aberta (nunca durante a abertura), nos momentos ociosos.
+  // Nos testes não: cada tela importaria o app inteiro em segundo plano.
+  const podePrecarregar = !splashVisible && sessionReady && appMode === "standard" && import.meta.env.MODE !== "test";
+  useEffect(() => {
+    if (!podePrecarregar) return;
+    return precarregarQuandoOcioso(TELAS_PRECARREGADAS);
+  }, [podePrecarregar]);
 
   return (
     <>
