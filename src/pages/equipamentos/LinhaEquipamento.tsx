@@ -5,7 +5,7 @@
  * sempre a versão atual da página. A posição na página não é prop (OS nova no topo mudaria a de
  * todas): o Shift+clique acha a posição na hora do clique.
  */
-import { memo, type MouseEvent, type ReactNode } from "react";
+import { memo, useRef, type MouseEvent, type ReactNode } from "react";
 import { BarraDeEtapas } from "@/components/equipamentos/BarraDeEtapas";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TableCell, TableRow } from "@/components/ui/table";
@@ -49,6 +49,7 @@ export interface LinhaEquipamentoProps {
 }
 
 export const CartaoEquipamento = memo(function CartaoEquipamento({ eq, selecionado, destaque, acoes }: LinhaEquipamentoProps) {
+  const intervaloNoClique = useRef(false);
   return (
     <li data-chave-ao-vivo={eq.id ?? undefined} className={cn("space-y-3 rounded-xl border p-4 transition-colors duration-lenta", classeDestaque(destaque))}>
       <div className="flex items-start justify-between gap-3">
@@ -56,8 +57,17 @@ export const CartaoEquipamento = memo(function CartaoEquipamento({ eq, seleciona
           className="mt-1"
           aria-label={`Selecionar OS #${eq.id} (${eq.marca} ${eq.modelo})`}
           checked={selecionado}
-          onClick={(event) => acoes.cliqueNoCheckbox(event, eq)}
-          onCheckedChange={(marcado) => acoes.alternarSelecao(eq, marcado)}
+          onClick={(event) => {
+            intervaloNoClique.current = event.shiftKey;
+            acoes.cliqueNoCheckbox(event, eq);
+          }}
+          onCheckedChange={(marcado) => {
+            if (intervaloNoClique.current) {
+              intervaloNoClique.current = false;
+              return;
+            }
+            acoes.alternarSelecao(eq, marcado);
+          }}
         />
         <button
           type="button"
@@ -86,6 +96,7 @@ export const CartaoEquipamento = memo(function CartaoEquipamento({ eq, seleciona
 });
 
 export const LinhaEquipamento = memo(function LinhaEquipamento({ eq, selecionado, destaque, acoes }: LinhaEquipamentoProps) {
+  const intervaloNoClique = useRef(false);
   return (
     <TableRow
       data-chave-ao-vivo={eq.id ?? undefined}
@@ -102,8 +113,17 @@ export const LinhaEquipamento = memo(function LinhaEquipamento({ eq, selecionado
         <Checkbox
           aria-label={`Selecionar OS #${eq.id} (${eq.marca} ${eq.modelo})`}
           checked={selecionado}
-          onClick={(event) => acoes.cliqueNoCheckbox(event, eq)}
-          onCheckedChange={(marcado) => acoes.alternarSelecao(eq, marcado)}
+          onClick={(event) => {
+            intervaloNoClique.current = event.shiftKey;
+            acoes.cliqueNoCheckbox(event, eq);
+          }}
+          onCheckedChange={(marcado) => {
+            if (intervaloNoClique.current) {
+              intervaloNoClique.current = false;
+              return;
+            }
+            acoes.alternarSelecao(eq, marcado);
+          }}
         />
       </TableCell>
       <TableCell className={`overflow-hidden ${EQUIPMENT_ROW_FOCUS_EDGE}`}>

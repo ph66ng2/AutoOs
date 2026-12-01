@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { LinhaEquipamento, type AcoesDaLinhaEquipamento, type LinhaEquipamentoProps } from "@/pages/equipamentos/LinhaEquipamento";
+import { CartaoEquipamento, LinhaEquipamento, type AcoesDaLinhaEquipamento, type LinhaEquipamentoProps } from "@/pages/equipamentos/LinhaEquipamento";
 import type { Equipamento } from "@/types";
 
 const eq: Equipamento = {
@@ -58,5 +58,20 @@ describe("LinhaEquipamento (memoizada)", () => {
     fireEvent.click(screen.getByText("SN-5"));
     expect(acoes.cliqueDeSelecao).toHaveBeenCalledWith(expect.anything(), eq);
     expect(acoes.abrirDetalhes).toHaveBeenCalledWith(eq);
+  });
+
+  it.each([
+    ["tabela", (props: LinhaEquipamentoProps) => <table><tbody><LinhaEquipamento {...props} /></tbody></table>],
+    ["cartão", (props: LinhaEquipamentoProps) => <ul><CartaoEquipamento {...props} /></ul>],
+  ])("Shift+clique no checkbox de %s mantém a seleção por intervalo", (_nome, elemento) => {
+    const acoes: AcoesDaLinhaEquipamento = {
+      abrirDetalhes: vi.fn(), alternarSelecao: vi.fn(), cliqueDeSelecao: vi.fn(() => false),
+      cliqueNoCheckbox: vi.fn((event) => event.preventDefault()), renderAcoes: vi.fn(() => null),
+    };
+    const props: LinhaEquipamentoProps = { eq, selecionado: true, destaque: undefined, versaoAcoes: "a", acoes };
+    render(elemento(props));
+    fireEvent.click(screen.getByRole("checkbox"), { shiftKey: true });
+    expect(acoes.cliqueNoCheckbox).toHaveBeenCalled();
+    expect(acoes.alternarSelecao).not.toHaveBeenCalled();
   });
 });
