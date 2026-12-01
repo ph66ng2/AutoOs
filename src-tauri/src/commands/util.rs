@@ -18,7 +18,8 @@ use serde_json::json;
 use sqlx::FromRow;
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -797,6 +798,167 @@ pub async fn remover_anexo_email_temp(path: String) -> Result<(), String> {
     Ok(())
 }
 
+fn recusar_link_exportacao(metadata: &fs::Metadata) -> Result<(), String> {
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+
+    let link = metadata.file_type().is_symlink();
+    // Junções e outros pontos de reanálise também podem redirecionar o caminho.
+    #[cfg(windows)]
+    let link = link || metadata.file_attributes() & 0x400 != 0;
+    if link {
+        return Err("O caminho de exportação contém um link simbólico.".to_string());
+    }
+    Ok(())
+}
+
+fn publicar_pdf_sem_sobrescrever(temp: &Path, directory: &Path, filename: &str, stem: &str) -> Result<PathBuf, String> {
+    let erro_arquivo = |e| format!("Erro ao salvar exportação: {e}");
+    let mut path = directory.join(filename);
+    let mut numero = 2u64;
+    loop {
+        // O link físico falha se o nome existe, então nada é sobrescrito.
+        let resultado = fs::hard_link(temp, &path).or_else(|e| {
+            if e.kind() == ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+            // Sistema de arquivos sem links físicos: reserva o nome e troca pelo conteúdo.
+            OpenOptions::new().write(true).create_new(true).open(&path)?;
+            fs::rename(temp, &path).inspect_err(|_| {
+                let _ = fs::remove_file(&path);
+            })
+        });
+        match resultado {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata) => recusar_link_exportacao(&metadata)?,
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(erro_arquivo(e)),
+                }
+                path.set_file_name(format!("{stem} ({numero}).pdf"));
+                numero += 1;
+            }
+            Err(e) => return Err(erro_arquivo(e)),
+        }
+    }
+}
+
+fn nome_pdf(nome: &str) -> Result<String, String> {
+    let invalido = || "Informe apenas um nome de arquivo PDF válido, sem diretórios.".to_string();
+    if nome.is_empty()
+        || nome.contains("..")
+        || nome.starts_with(' ')
+        || nome.ends_with([' ', '.'])
+        || nome.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err(invalido());
+    }
+    let base = nome.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let porta_reservada = base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    if base.is_empty() || porta_reservada
+        || matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+    {
+        return Err(invalido());
+    }
+    if Path::new(nome).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+        Ok(nome.to_string())
+    } else {
+        Ok(format!("{nome}.pdf"))
+    }
+}
+
+fn pasta_pdf_confinada(documents: &Path, directory: &Path) -> Result<PathBuf, String> {
+    let erro = |e| format!("Não foi possível acessar a pasta do PDF: {e}");
+    recusar_link_exportacao(&fs::symlink_metadata(directory).map_err(erro)?)?;
+    let root = fs::canonicalize(documents).map_err(erro)?;
+    let parent = fs::canonicalize(directory).map_err(erro)?;
+    if parent.parent() != Some(root.as_path()) || !parent.is_dir() {
+        return Err("A pasta do PDF está fora da pasta de documentos.".to_string());
+    }
+    Ok(parent)
+}
+
+fn pdf_existente(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            recusar_link_exportacao(&metadata)?;
+            Ok(metadata.is_file())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Erro ao consultar PDF: {e}")),
+    }
+}
+
+// O comentário fica após a tabela de referências, preservando os offsets e o %%EOF.
+const MARCA_EXPORTACAO_PDF: &[u8] = b"% AutoOS export\n";
+
+fn inicio_rodape_pdf(bytes: &[u8]) -> Option<usize> {
+    if !bytes.trim_ascii_end().ends_with(b"%%EOF") {
+        return None;
+    }
+    let inicio = bytes.len().saturating_sub(128);
+    bytes[inicio..].windows(b"\nstartxref".len()).rposition(|janela| janela == b"\nstartxref")
+        .map(|pos| inicio + pos + 1)
+}
+
+fn pdf_exportado_pelo_autoos(path: &Path) -> std::io::Result<bool> {
+    let mut file = fs::File::open(path)?;
+    let tamanho = file.metadata()?.len();
+    let mut header = [0; 5];
+    if tamanho < header.len() as u64 {
+        return Ok(false);
+    }
+    file.read_exact(&mut header)?;
+    if &header != b"%PDF-" {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(tamanho.saturating_sub(128)))?;
+    let mut rodape = Vec::new();
+    file.take(128).read_to_end(&mut rodape)?;
+    Ok(inicio_rodape_pdf(&rodape).is_some_and(|pos| rodape[..pos].ends_with(MARCA_EXPORTACAO_PDF)))
+}
+
+fn gravar_pdf(documents: &Path, directory: &Path, nome: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let nome = nome_pdf(nome)?;
+    let parent = pasta_pdf_confinada(documents, directory)?;
+    let path = parent.join(&nome);
+    let erro = |e| format!("Erro ao salvar PDF: {e}");
+    let rodape = inicio_rodape_pdf(bytes).filter(|_| bytes.starts_with(b"%PDF-"));
+    let substituir = pdf_existente(&path)? && rodape.is_some() && pdf_exportado_pelo_autoos(&path).map_err(erro)?;
+    let temp = parent.join(format!(".{}.pdf.tmp", uuid::Uuid::new_v4()));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(erro)?;
+    let gravado = (|| {
+        if let Some(pos) = rodape {
+            file.write_all(&bytes[..pos])?;
+            file.write_all(MARCA_EXPORTACAO_PDF)?;
+            file.write_all(&bytes[pos..])?;
+        } else {
+            file.write_all(bytes)?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    let publicado = gravado.map_err(erro).and_then(|()| {
+        if substituir {
+            fs::rename(&temp, &path).map_err(erro)?;
+            return Ok(path);
+        }
+        publicar_pdf_sem_sobrescrever(&temp, &parent, &nome, &nome[..nome.len() - 4])
+    });
+    let _ = fs::remove_file(&temp);
+    publicado.map(|path| directory.join(path.file_name().expect("PDF publicado com nome de arquivo")))
+}
+
+fn caminho_documento_pdf(nome: &str) -> Result<PathBuf, String> {
+    let nome = nome_pdf(nome)?;
+    let directory = resolve_document_directory(&nome)?;
+    pasta_pdf_confinada(&default_documents_directory()?, &directory)?;
+    // O Explorer recebe o caminho normal, sem o prefixo de caminho estendido.
+    Ok(directory.join(nome))
+}
+
 /// Salva PDF da Ordem de Serviço em Documents/Ordens de Servico
 /// e tenta abrir o gerenciador de arquivos com o arquivo selecionado.
 /// Se `nome_arquivo` for fornecido, usa esse nome em vez de gerar um timestamped.
@@ -822,12 +984,7 @@ pub async fn salvar_ordem_servico_pdf(bytes: Vec<u8>, empresa_nome: Option<Strin
         )
     };
 
-    let file_path = default_orders_directory()?.join(&file_name);
-
-    fs::write(&file_path, &bytes).map_err(|e| {
-        error!("Erro ao salvar ordem de serviço: {}", e);
-        format!("Erro ao salvar ordem de serviço: {}", e)
-    })?;
+    let file_path = gravar_pdf(&default_documents_directory()?, &default_orders_directory()?, &file_name, &bytes)?;
 
     if let Err(reveal_error) = reveal_file_in_manager(&file_path) {
         error!("{}", reveal_error);
@@ -864,12 +1021,7 @@ pub async fn salvar_orcamento_pdf(bytes: Vec<u8>, empresa_nome: Option<String>, 
         )
     };
 
-    let file_path = default_quotes_directory()?.join(&file_name);
-
-    fs::write(&file_path, &bytes).map_err(|e| {
-        error!("Erro ao salvar orçamento: {}", e);
-        format!("Erro ao salvar orçamento: {}", e)
-    })?;
+    let file_path = gravar_pdf(&default_documents_directory()?, &default_quotes_directory()?, &file_name, &bytes)?;
 
     if let Err(reveal_error) = reveal_file_in_manager(&file_path) {
         error!("{}", reveal_error);
@@ -896,17 +1048,14 @@ fn resolve_document_directory(nome_arquivo: &str) -> Result<PathBuf, String> {
 /// Check if a document exists in the appropriate Documents subdirectory.
 #[tauri::command]
 pub async fn verificar_documento_existe(nome_arquivo: String) -> Result<bool, String> {
-    let dir = resolve_document_directory(&nome_arquivo)?;
-    let path = dir.join(&nome_arquivo);
-    Ok(path.exists())
+    pdf_existente(&caminho_documento_pdf(&nome_arquivo)?)
 }
 
 /// Open an existing document in the file manager.
 #[tauri::command]
 pub async fn abrir_documento(nome_arquivo: String) -> Result<String, String> {
-    let dir = resolve_document_directory(&nome_arquivo)?;
-    let path = dir.join(&nome_arquivo);
-    if !path.exists() {
+    let path = caminho_documento_pdf(&nome_arquivo)?;
+    if !pdf_existente(&path)? {
         return Err("Documento não encontrado".to_string());
     }
     reveal_file_in_manager(&path).map_err(|e| e.to_string())?;
@@ -1177,11 +1326,7 @@ pub async fn salvar_relatorio_status_pdf(bytes: Vec<u8>, empresa_nome: Option<St
         created_at.format("%Y-%m-%d_%H-%M-%S")
     );
 
-    let file_path = default_status_reports_directory()?.join(file_name);
-    fs::write(&file_path, &bytes).map_err(|e| {
-        error!("Erro ao salvar relatório de status: {}", e);
-        format!("Erro ao salvar relatório de status: {}", e)
-    })?;
+    let file_path = gravar_pdf(&default_documents_directory()?, &default_status_reports_directory()?, &file_name, &bytes)?;
 
     if let Err(reveal_error) = reveal_file_in_manager(&file_path) {
         error!("{}", reveal_error);
@@ -1837,4 +1982,76 @@ pub async fn exportar_pacote_suporte_local() -> Result<LocalSupportBundleResult,
     )
     .await;
     Ok(result)
+}
+
+#[cfg(test)]
+mod testes_pdf {
+    use super::*;
+
+    struct PastaTeste(PathBuf);
+
+    impl PastaTeste {
+        fn nova() -> Self {
+            let path = env::temp_dir().join(format!("autoos-export-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for PastaTeste {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn nomes_pdf_confinam_unix_e_windows_e_preservam_acentos() {
+        for invalido in [
+            "", "../fora.pdf", "sub/arquivo.pdf", "/tmp/fora.pdf", "C:fora.pdf",
+            r"C:\fora.pdf", r"\\servidor\arquivo.pdf", r"sub\arquivo.pdf",
+            "arquivo.pdf:fluxo", "CON.pdf", "nul .pdf", "LPT².pdf", "arquivo.pdf.", "a\nb.pdf",
+        ] {
+            assert!(nome_pdf(invalido).is_err(), "{invalido:?}");
+        }
+        assert_eq!(nome_pdf("Orçamento São João").unwrap(), "Orçamento São João.pdf");
+        assert_eq!(nome_pdf("Orçamento São João.PDF").unwrap(), "Orçamento São João.PDF");
+        assert_eq!(nome_pdf("arquivo.txt").unwrap(), "arquivo.txt.pdf");
+    }
+
+    #[test]
+    fn exportacao_pdf_preserva_arquivos_alheios_e_atualiza_pdf_do_autoos() {
+        let documents = PastaTeste::nova();
+        let directory = documents.0.join(AUTOOS_ORDERS_DIR);
+        fs::create_dir(&directory).unwrap();
+        let nome = "OrdemServico_7_São João.pdf";
+        let fixture = b"%PDF-1.3\nxref\nstartxref\n9\n%%EOF";
+        let novo = b"%PDF-1.3\n% versao nova\nxref\nstartxref\n22\n%%EOF";
+        let path = gravar_pdf(&documents.0, &directory, nome, fixture).unwrap();
+        assert_eq!(path, directory.join(nome));
+        assert_eq!(gravar_pdf(&documents.0, &directory, nome, novo).unwrap(), path);
+        assert!(fs::read(&path).unwrap().starts_with(b"%PDF-1.3\n% vers"));
+        fs::write(&path, fixture).unwrap();
+        let renomeado = gravar_pdf(&documents.0, &directory, nome, novo).unwrap();
+        assert_eq!(renomeado, directory.join("OrdemServico_7_São João (2).pdf"));
+        assert_eq!(fs::read(&path).unwrap(), fixture);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exportacao_pdf_recusa_diretorio_e_arquivo_redirecionados() {
+        use std::os::unix::fs::symlink;
+        let documents = PastaTeste::nova();
+        let fora = PastaTeste::nova();
+        let directory = documents.0.join(AUTOOS_ORDERS_DIR);
+        let externo = fora.0.join("arquivo.pdf");
+        fs::write(&externo, b"original").unwrap();
+        symlink(&fora.0, &directory).unwrap();
+        assert!(gravar_pdf(&documents.0, &directory, "arquivo.pdf", b"novo").is_err());
+        fs::remove_file(&directory).unwrap();
+        fs::create_dir(&directory).unwrap();
+        symlink(&externo, directory.join("arquivo.pdf")).unwrap();
+        assert!(pdf_existente(&directory.join("arquivo.pdf")).is_err());
+        assert!(gravar_pdf(&documents.0, &directory, "arquivo.pdf", b"novo").is_err());
+        assert_eq!(fs::read(&externo).unwrap(), b"original");
+    }
 }
