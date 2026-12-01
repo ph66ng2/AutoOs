@@ -69,6 +69,10 @@ pub struct DatabaseInitError {
 const DATABASE_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(6);
 const DATABASE_SCHEMA_TIMEOUT: Duration = Duration::from_secs(6);
 // 7 PCs × 4 + 2 = 30, abaixo do Pool Size 35 do Supavisor Session.
+// A escuta ao vivo (`ao_vivo.rs`, `PgListener::connect_with`) segura uma destas 4 o tempo todo,
+// então sobram 3 para consultas. Não subir para 5 sem rever o Pool Size: 7 × 5 + 2 = 37 > 35, e
+// no modo Session cada conexão do pool ocupa uma conexão real do servidor (53300 nos outros PCs).
+// Para ganhar tempo de tela, prefira menos comandos por tela (ex.: `carregar_financas`).
 const DATABASE_MAX_CONNECTIONS: u32 = 4;
 const DATABASE_CAPACITY_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(2);
 const DATABASE_CAPACITY_BACKOFF: Duration = Duration::from_secs(30);
