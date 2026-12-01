@@ -177,6 +177,25 @@ describe("abertura da equipe com dados da sessão", () => {
     expect(cache?.perfis).toEqual([profiles[0]]);
   });
 
+  it("invalida o catálogo ao vivo e usa o status até o usuário pedir a lista completa", async () => {
+    service.listProfiles.mockResolvedValue(profiles);
+    const tela = render(<TeamAccessManager {...props} />);
+    await screen.findByRole("button", { name: /Novo perfil/ });
+    await userEvent.click(screen.getByLabelText("Mostrar inativos"));
+    expect(screen.getByText("Maria")).toBeInTheDocument();
+
+    await act(async () => { await invalidarEquipe(cacheDaEquipe(sessao), true); });
+    tela.rerender(<TeamAccessManager {...props} perfisIniciais={[ativos[0]]} />);
+    expect(screen.queryByText("Ivan")).not.toBeInTheDocument();
+    expect(screen.queryByText("Maria")).not.toBeInTheDocument();
+    expect(service.listProfiles).toHaveBeenCalledOnce();
+    expect(service.listAuditEvents).toHaveBeenCalledOnce();
+
+    await userEvent.click(screen.getByRole("button", { name: "Atualizar lista completa" }));
+    expect(await screen.findByText("Maria")).toBeInTheDocument();
+    expect(service.listProfiles).toHaveBeenCalledTimes(2);
+  });
+
   it("invalida o cache ao desativar um perfil e mantém a lista durante a recarga", async () => {
     const user = userEvent.setup();
     let concluir!: (lista: typeof profiles) => void;

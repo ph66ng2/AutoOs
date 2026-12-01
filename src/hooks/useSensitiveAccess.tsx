@@ -162,10 +162,6 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   const sessaoEquipe = chaveDaSessaoEquipe(status);
   useLayoutEffect(() => definirSessaoEquipe(sessaoEquipe), [sessaoEquipe]);
   useLayoutEffect(() => () => definirSessaoEquipe(null), []);
-  useEffect(() => assinarMudancas(["security_profiles"], () => {
-    void invalidarEquipe(cacheDaEquipe(sessaoEquipe));
-    setPedidoDaEquipe((n) => n + 1);
-  }), [sessaoEquipe]);
   useEffect(() => {
     definirTecnicosDaEmpresa([]);
     definirCopiaGerencia(null);
@@ -288,6 +284,28 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    let pedido = 0;
+    const cancelar = assinarMudancas(["security_profiles"], (mudancas) => {
+      setPedidoDaEquipe((n) => n + 1);
+      const cache = cacheDaEquipe(sessaoEquipe);
+      if (!cache || (mudancas.length === 0 && !cache.perfis)) return;
+      // Os IPCs da lista completa e da auditoria renovam a sessão. Ao vivo, só o status.
+      void invalidarEquipe(cache, true);
+      const atual = ++pedido;
+      void SensitiveAccessService.status().then((novoStatus) => {
+        if (atual !== pedido || cacheDaEquipe(sessaoEquipe) !== cache) return;
+        setStatus((statusAnterior) =>
+          chaveDaSessaoEquipe(statusAnterior) === sessaoEquipe ? novoStatus : statusAnterior
+        );
+      }).catch(() => undefined);
+    });
+    return () => {
+      pedido++;
+      cancelar();
+    };
+  }, [sessaoEquipe]);
 
   useEffect(() => {
     void refreshStatus();

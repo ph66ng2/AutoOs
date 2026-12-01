@@ -66,6 +66,8 @@ describe("cache de Equipe e a sessão", () => {
     const { cache } = await montarComCache();
     act(() => distribuirMudancas([{ tabela: "security_profiles", id: 2, referencia: null, operacao: "U" }]));
     expect(cache.perfis).toBeUndefined();
-    expect(cache.auditoria).toBeUndefined();
+    expect(cache.auditoria).toEqual([]);
+    await waitFor(() => expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "get_sensitive_access_status")).toHaveLength(2));
+    expect(mockInvoke).not.toHaveBeenCalledWith("list_security_profiles", expect.anything());
   });
 });

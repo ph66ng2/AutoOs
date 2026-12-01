@@ -4,7 +4,7 @@ interface CacheEquipe {
   chave: string;
   perfis?: SecurityProfile[];
   auditoria?: SecurityAuditEvent[];
-  recargas: Set<() => Promise<void>>;
+  recargas: Set<(segundoPlano: boolean) => Promise<void>>;
 }
 
 let cache: CacheEquipe | null = null;
@@ -28,9 +28,9 @@ export function cacheDaEquipe(chave: string | null): CacheEquipe | null {
   return cache?.chave === chave ? cache : null;
 }
 
-export async function invalidarEquipe(sessao: CacheEquipe | null) {
+export async function invalidarEquipe(sessao: CacheEquipe | null, segundoPlano = false) {
   if (!sessao || sessao !== cache) return;
   sessao.perfis = undefined;
-  sessao.auditoria = undefined;
-  await Promise.all([...sessao.recargas].map((recarregar) => recarregar()));
+  if (!segundoPlano) sessao.auditoria = undefined;
+  await Promise.all([...sessao.recargas].map((recarregar) => recarregar(segundoPlano)));
 }

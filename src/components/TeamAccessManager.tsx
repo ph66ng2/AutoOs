@@ -112,6 +112,7 @@ export function TeamAccessManager({
   const leitura = useRef<{ load: () => Promise<void>; atualizar: (proprioPerfil?: boolean) => Promise<void> } | null>(null);
   const profiles = catalogo ?? perfisIniciais ?? [];
   const catalogReady = catalogo !== null;
+  const [listaInvalidada, setListaInvalidada] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [includeInactive, setIncludeInactive] = useState(false);
@@ -136,24 +137,34 @@ export function TeamAccessManager({
     const cache = cacheDaEquipe(sessao);
     let ativo = true;
     let pedido = 0;
+    let pedidoAuditoria = 0;
 
-    async function load() {
+    async function load(segundoPlano = false) {
       if (!ativo || (sessao !== null && (!cache || cacheDaEquipe(sessao) !== cache))) return;
       const id = ++pedido;
-      const atual = () => ativo && id === pedido && cacheDaEquipe(sessao) === cache;
+      const mesmaSessao = () => ativo && cacheDaEquipe(sessao) === cache;
+      const atual = () => id === pedido && mesmaSessao();
       setLoadError(null);
+      if (segundoPlano) {
+        setCatalogo(null);
+        setListaInvalidada(true);
+        return;
+      }
+      setListaInvalidada(false);
+      const idAuditoria = ++pedidoAuditoria;
+      const auditoriaAtual = () => idAuditoria === pedidoAuditoria && mesmaSessao();
       setFalhouAuditoria(false);
 
       void Promise.resolve()
-        .then(() => atual() ? SensitiveAccessService.listAuditEvents(6) : undefined)
+        .then(() => auditoriaAtual() ? SensitiveAccessService.listAuditEvents(6) : undefined)
         .then((lista) => {
-          if (!atual()) return;
+          if (!auditoriaAtual()) return;
           const eventos = lista ?? [];
           if (cache) cache.auditoria = eventos;
           setEventos(eventos);
         })
         .catch(() => {
-          if (!atual()) return;
+          if (!auditoriaAtual()) return;
           if (cache) cache.auditoria = undefined;
           setEventos(null);
           setFalhouAuditoria(true);
@@ -176,6 +187,7 @@ export function TeamAccessManager({
       if (proprioPerfil) {
         // A autorização pode ter mudado. Invalida a leitura em curso antes de consultar a sessão.
         pedido++;
+        pedidoAuditoria++;
         if (cache) {
           cache.perfis = undefined;
           cache.auditoria = undefined;
@@ -322,11 +334,19 @@ export function TeamAccessManager({
           <input
             type="checkbox"
             checked={includeInactive}
-            onChange={(event) => setIncludeInactive(event.target.checked)}
+            onChange={(event) => {
+              setIncludeInactive(event.target.checked);
+              if (event.target.checked && listaInvalidada) void leitura.current?.load();
+            }}
           />{" "}
           Mostrar inativos
         </label>
         <span className="text-sm text-muted-foreground">{ativos} {ativos === 1 ? "ativo" : "ativos"}</span>
+        {listaInvalidada && (
+          <Button variant="outline" onClick={() => void leitura.current?.load()}>
+            Atualizar lista completa
+          </Button>
+        )}
         {catalogReady && (
           <Button className="ml-auto h-10" onClick={() => setCriando(true)}>
             <Plus className="mr-1.5 h-4 w-4" /> Novo perfil
