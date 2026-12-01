@@ -68,6 +68,23 @@ describe("Configurações: sair com texto não salvo", () => {
     m.obterConfigSuporte.mockResolvedValue({ canal: "C123", token_neste_computador: true, token_da_instalacao: false });
   });
 
+  it("Geral abre sem consultar integrações e fica acessível com SMTP pendente", async () => {
+    m.smtpBuscar.mockReturnValueOnce(new Promise(() => {}));
+    const user = userEvent.setup();
+    montar();
+
+    expect(await screen.findByText("Preferências deste computador")).toBeInTheDocument();
+    expect(m.smtpBuscar).not.toHaveBeenCalled();
+    expect(m.whatsappBuscar).not.toHaveBeenCalled();
+    expect(m.fotosBuscar).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("tab", { name: "Integrações" }));
+    expect(await screen.findByLabelText("Carregando integrações")).toBeInTheDocument();
+    expect(m.smtpBuscar).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("tab", { name: "Geral" }));
+    expect(await screen.findByText("Preferências deste computador")).toBeInTheDocument();
+  });
+
   it("sem alteração, trocar de aba e sair pelo menu não perguntam", async () => {
     const user = userEvent.setup();
     const router = montar();
