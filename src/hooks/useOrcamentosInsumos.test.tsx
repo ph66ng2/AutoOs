@@ -117,6 +117,29 @@ describe("useOrcamentosInsumos — período de registro", () => {
     mockContar.mockResolvedValue({});
   });
 
+  it("conta Minhas sem carregar uma segunda página de vendas nem aplicar a busca atual", async () => {
+    mockContar.mockImplementation(async (_busca, _segundoPlano, perfil) =>
+      perfil === 9 ? { RASCUNHO: 2, ENVIADO: 3 } : { ENVIADO: 1 },
+    );
+    const { result } = renderHook(() => useOrcamentosInsumos({ busca: "Ana", perfilId: 9 }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.minhasTotal).toBe(5);
+    expect(mockListar).toHaveBeenCalledTimes(1);
+    expect(mockContar).toHaveBeenCalledWith(undefined, false, 9);
+
+    await act(async () => { distribuirMudancas([{ tabela: "orcamentos_insumos", id: 20, referencia: null, operacao: "I" }]); });
+    expect(mockContar).toHaveBeenCalledWith(undefined, true, 9);
+  });
+
+  it("reaproveita a contagem das pílulas em Minhas sem busca nem período", async () => {
+    mockContar.mockResolvedValue({ RASCUNHO: 3, ENTREGUE: 4 });
+    const { result } = renderHook(() => useOrcamentosInsumos({ criadoPor: 9, perfilId: 9, status: "RASCUNHO" }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.minhasTotal).toBe(7);
+    expect(mockContar).toHaveBeenCalledTimes(1);
+    expect(mockListar).toHaveBeenCalledTimes(1);
+  });
+
   it("envia o período para a lista e para as pílulas quando há datas", async () => {
     const { result } = renderHook(() => useOrcamentosInsumos({ criadoDe: "2026-11-01", criadoAte: "2026-11-27" }));
     await waitFor(() => expect(result.current.loading).toBe(false));
