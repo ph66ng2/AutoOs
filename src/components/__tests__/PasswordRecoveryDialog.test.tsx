@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PasswordRecoveryDialog } from "../PasswordRecoveryDialog";
-import type { SecurityProfile, DatabaseConnectionConfig } from "@/types";
+import type { SecurityProfile } from "@/types";
 
 const mockInvoke = vi.hoisted(() => vi.fn());
 
@@ -42,14 +42,6 @@ const mockProfiles: SecurityProfile[] = [
   },
 ];
 
-const mockConfig: DatabaseConnectionConfig = {
-  host: "192.168.1.10",
-  port: 5432,
-  database: "autoos_prod",
-  username: "autoos_user",
-  password: "",
-};
-
 function renderDialog(props: Partial<React.ComponentProps<typeof PasswordRecoveryDialog>> = {}) {
   const defaults: React.ComponentProps<typeof PasswordRecoveryDialog> = {
     open: true,
@@ -73,7 +65,7 @@ describe("PasswordRecoveryDialog", () => {
 
   describe("Step 1 — Senha PostgreSQL apenas", () => {
     it("renderiza apenas campo de senha ao abrir com config carregada", async () => {
-      mockCmd({ "carregar_config_banco": mockConfig });
+      mockCmd({ "verificar_status_banco": true });
       renderDialog();
 
       expect(await screen.findByText(/Recuperação de PIN/i)).toBeInTheDocument();
@@ -85,51 +77,52 @@ describe("PasswordRecoveryDialog", () => {
     });
 
     it("exibe texto informativo sobre config salva", async () => {
-      mockCmd({ "carregar_config_banco": mockConfig });
+      mockCmd({ "verificar_status_banco": true });
       renderDialog();
 
       expect(
-        await screen.findByText(/As demais informações já estão salvas/i)
+        await screen.findByText(/A verificação usa o banco ao qual o AutoOS está conectado/i)
       ).toBeInTheDocument();
     });
 
-    it("exibe erro quando não há config salva", async () => {
-      mockCmd({ "carregar_config_banco": null, "obter_config_banco_atual": null });
+    it("exibe erro quando o banco ativo está indisponível", async () => {
+      mockCmd({ "verificar_status_banco": false });
       renderDialog();
 
       await waitFor(() => {
         expect(
-          screen.getByText(/Configuração de banco não encontrada/i)
+          screen.getByText(/Banco ativo indisponível/i)
         ).toBeInTheDocument();
       });
     });
 
-    it("desabilita campo de senha quando não há config", async () => {
-      mockCmd({ "carregar_config_banco": null, "obter_config_banco_atual": null });
+    it("desabilita campo de senha quando o banco ativo está indisponível", async () => {
+      mockCmd({ "verificar_status_banco": false });
       renderDialog();
 
       const passwordInput = await screen.findByLabelText(/Senha do PostgreSQL/i);
       expect(passwordInput).toBeDisabled();
     });
 
-    it("desabilita botão de verificar quando não há config", async () => {
-      mockCmd({ "carregar_config_banco": null, "obter_config_banco_atual": null });
+    it("desabilita botão de verificar quando o banco ativo está indisponível", async () => {
+      mockCmd({ "verificar_status_banco": false });
       renderDialog();
 
       const submitButton = await screen.findByRole("button", { name: /Verificar credenciais/i });
       expect(submitButton).toBeDisabled();
     });
 
-    it("usa fallback de obter_config_banco_atual quando load retorna null", async () => {
-      mockCmd({ "carregar_config_banco": null, "obter_config_banco_atual": mockConfig });
+    it("habilita a recuperação com o banco ativo sem ler a configuração salva", async () => {
+      mockCmd({ "verificar_status_banco": true });
       renderDialog();
 
       const passwordInput = await screen.findByLabelText(/Senha do PostgreSQL/i);
-      expect(passwordInput).not.toBeDisabled();
+      await waitFor(() => expect(passwordInput).toBeEnabled());
+      expect(mockInvoke.mock.calls.map(([command]) => command)).toEqual(["verificar_status_banco"]);
     });
 
     it("desabilita botão de verificar quando senha está vazia", async () => {
-      mockCmd({ "carregar_config_banco": mockConfig });
+      mockCmd({ "verificar_status_banco": true });
       renderDialog();
 
       const submitButton = await screen.findByRole("button", { name: /Verificar credenciais/i });
@@ -137,7 +130,7 @@ describe("PasswordRecoveryDialog", () => {
     });
 
     it("habilita botão de verificar quando há config e senha", async () => {
-      mockCmd({ "carregar_config_banco": mockConfig });
+      mockCmd({ "verificar_status_banco": true });
       renderDialog();
 
       const passwordInput = await screen.findByLabelText(/Senha do PostgreSQL/i);
@@ -149,7 +142,7 @@ describe("PasswordRecoveryDialog", () => {
 
     it("avanca para step 2 quando credenciais sao validas", async () => {
       mockCmd({
-        "carregar_config_banco": mockConfig,
+        "verificar_status_banco": true,
         "verificar_credenciais_banco": true,
       });
       renderDialog();
@@ -162,12 +155,14 @@ describe("PasswordRecoveryDialog", () => {
 
       await waitFor(() => {
         expect(screen.getByText(/Selecione o perfil/i)).toBeInTheDocument();
+        const chamada = mockInvoke.mock.calls.find(([command]) => command === "verificar_credenciais_banco");
+        expect(chamada?.[1]).toMatchObject({ host: "", port: 0, database: "", username: "" });
       });
     });
 
     it("exibe erro quando credenciais sao invalidas", async () => {
       mockCmd({
-        "carregar_config_banco": mockConfig,
+        "verificar_status_banco": true,
         "verificar_credenciais_banco": false,
       });
       renderDialog();
@@ -185,7 +180,7 @@ describe("PasswordRecoveryDialog", () => {
 
     it("exibe erro quando invoke rejeita na verificacao", async () => {
       mockInvoke.mockImplementation((cmd: string) => {
-        if (cmd === "carregar_config_banco") return Promise.resolve(mockConfig);
+        if (cmd === "verificar_status_banco") return Promise.resolve(true);
         return Promise.reject(new Error("Timeout"));
       });
       renderDialog();
@@ -202,7 +197,7 @@ describe("PasswordRecoveryDialog", () => {
     });
 
     it("chama onClose ao clicar em Fechar no step 1", async () => {
-      mockCmd({ "carregar_config_banco": mockConfig });
+      mockCmd({ "verificar_status_banco": true });
       const onClose = vi.fn();
       renderDialog({ onClose });
 
@@ -215,7 +210,7 @@ describe("PasswordRecoveryDialog", () => {
     });
 
     it("alterna visibilidade da senha ao clicar no botão de olho", async () => {
-      mockCmd({ "carregar_config_banco": mockConfig });
+      mockCmd({ "verificar_status_banco": true });
       renderDialog();
 
       const passwordInput = await screen.findByLabelText(/Senha do PostgreSQL/i);
@@ -232,7 +227,7 @@ describe("PasswordRecoveryDialog", () => {
   describe("Step 2 — Perfil e novo PIN", () => {
     async function reachStep2() {
       mockCmd({
-        "carregar_config_banco": mockConfig,
+        "verificar_status_banco": true,
         "verificar_credenciais_banco": true,
       });
       renderDialog();
@@ -379,7 +374,7 @@ describe("PasswordRecoveryDialog", () => {
   describe("Step 3 — Sucesso", () => {
     async function reachStep3() {
       mockCmd({
-        "carregar_config_banco": mockConfig,
+        "verificar_status_banco": true,
         "verificar_credenciais_banco": true,
         "redefinir_pin_via_db": true,
       });
@@ -412,7 +407,7 @@ describe("PasswordRecoveryDialog", () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
 
       mockCmd({
-        "carregar_config_banco": mockConfig,
+        "verificar_status_banco": true,
         "verificar_credenciais_banco": true,
         "redefinir_pin_via_db": true,
       });
@@ -451,7 +446,7 @@ describe("PasswordRecoveryDialog", () => {
 
     it("fecha imediatamente ao clicar em Entrar", async () => {
       mockCmd({
-        "carregar_config_banco": mockConfig,
+        "verificar_status_banco": true,
         "verificar_credenciais_banco": true,
         "redefinir_pin_via_db": true,
       });
@@ -488,7 +483,7 @@ describe("PasswordRecoveryDialog", () => {
   describe("limite de digitos no PIN", () => {
     it("restringe PIN a no maximo 8 digitos numericos", async () => {
       mockCmd({
-        "carregar_config_banco": mockConfig,
+        "verificar_status_banco": true,
         "verificar_credenciais_banco": true,
       });
       renderDialog();

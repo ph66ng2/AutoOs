@@ -1859,6 +1859,93 @@ async fn try_connect_pg(conn_str: &str, use_tls: bool) -> Result<tokio_postgres:
     }
 }
 
+// IDs de perfis são positivos. O limite da prova de banco é por instalação e separado do PIN.
+const TENTATIVAS_CREDENCIAIS_BANCO: i32 = 0;
+static PROVA_BANCO_EM_ANDAMENTO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn alvo_banco_confere(
+    options: &sqlx::postgres::PgConnectOptions,
+    host: &str,
+    port: u16,
+    database: &str,
+    username: &str,
+) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    let host_configurado = options.get_host().trim_end_matches('.');
+    let mesmo_host = match (host.parse::<std::net::IpAddr>(), host_configurado.parse::<std::net::IpAddr>()) {
+        (Ok(ip), Ok(ip_configurado)) => ip == ip_configurado,
+        _ => host.eq_ignore_ascii_case(host_configurado),
+    };
+    options.get_socket().is_none()
+        && mesmo_host
+        && port == options.get_port()
+        && database.trim() == options.get_database().unwrap_or(options.get_username())
+        && username.trim() == options.get_username()
+}
+
+fn alvo_da_prova_confere(
+    options: &sqlx::postgres::PgConnectOptions,
+    host: &str,
+    port: u16,
+    database: &str,
+    username: &str,
+) -> bool {
+    // O diálogo envia o destino vazio para usar as coordenadas do próprio pool.
+    if (host, port, database, username) == ("", 0, "", "") {
+        return options.get_socket().is_none();
+    }
+    alvo_banco_confere(options, host, port, database, username)
+}
+
+async fn provar_credenciais_banco(
+    pool: &PgPool,
+    host: &str,
+    port: u16,
+    database: &str,
+    username: &str,
+    password: &str,
+) -> Result<bool, String> {
+    use sqlx::Connection;
+
+    let _prova = PROVA_BANCO_EM_ANDAMENTO
+        .try_lock()
+        .map_err(|_| "Uma verificação do banco já está em andamento.".to_string())?;
+    check_unlock_lockout(TENTATIVAS_CREDENCIAIS_BANCO)?;
+
+    let options = pool.connect_options();
+    let validas = if !password.is_empty()
+        && alvo_da_prova_confere(&options, host, port, database, username)
+    {
+        let autenticacao = options.as_ref().clone().password(password);
+        let sem_senha = options.as_ref().clone().password("");
+        tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            let Ok(mut conn) = sqlx::PgConnection::connect_with(&autenticacao).await else {
+                return false;
+            };
+            if sqlx::query("SELECT 1").execute(&mut conn).await.is_err() {
+                return false;
+            }
+            drop(conn);
+            // Uma autenticação sem senha (ex.: trust) não fornece o fator de recuperação.
+            matches!(
+                sqlx::PgConnection::connect_with(&sem_senha).await,
+                Err(sqlx::Error::Database(ref err)) if err.code().as_deref() == Some("28P01")
+            )
+        })
+        .await
+        .unwrap_or(false)
+    } else {
+        false
+    };
+
+    if validas {
+        reset_unlock_attempts(TENTATIVAS_CREDENCIAIS_BANCO);
+    } else {
+        record_unlock_failure(TENTATIVAS_CREDENCIAIS_BANCO);
+    }
+    Ok(validas)
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn verificar_credenciais_banco(
@@ -1868,36 +1955,8 @@ pub async fn verificar_credenciais_banco(
     username: String,
     password: String,
 ) -> Result<bool, String> {
-    let conn_str = format!(
-        "host={} port={} dbname={} user={} password={}",
-        host, port, database, username, password
-    );
-
-    // TLS first for remote/Supabase connections, falls back to NoTls for local PostgreSQL
-    let client = match try_connect_pg(&conn_str, true).await {
-        Ok(client) => client,
-        Err(e) => {
-            warn!(
-                "TLS connection failed (expected for local PostgreSQL), falling back to NoTls: {}",
-                e
-            );
-            match try_connect_pg(&conn_str, false).await {
-                Ok(client) => client,
-                Err(e) => {
-                    warn!("Falha ao conectar com tokio-postgres para verificação: {}", e);
-                    return Ok(false);
-                }
-            }
-        }
-    };
-
-    match client.query_one("SELECT 1", &[]).await {
-        Ok(_) => Ok(true),
-        Err(e) => {
-            warn!("Erro ao executar query de teste na conexão: {}", e);
-            Ok(false)
-        }
-    }
+    let pool = get_pool().await.map_err(|_| "Banco ativo indisponível.".to_string())?;
+    provar_credenciais_banco(&pool, &host, port, &database, &username, &password).await
 }
 
 #[tauri::command]
@@ -1919,31 +1978,36 @@ pub async fn redefinir_pin_via_db(
     )
     .await;
 
-    let credenciais_validas = verificar_credenciais_banco(
-        host, port, database, username, password,
-    )
-    .await
-    .map_err(|e| format!("Erro ao verificar credenciais: {}", e))?;
-
-    if !credenciais_validas {
-        record_security_event(
-            "PIN_RECOVERY_FAILED",
-            None,
-            format!("Credenciais inválidas para recovery do perfil {}", profile_id),
-            false,
-        )
-        .await;
-        return Err("Credenciais do banco de dados inválidas".to_string());
-    }
-
     validate_new_pin(&new_pin)?;
-
-    let record = fetch_profile_record_by_id(profile_id).await?;
-    let profile = to_profile_summary(record.clone()).await?;
     if new_pin.trim().is_empty() {
         return Err("Informe um PIN de 4 a 8 dígitos.".to_string());
     }
-    let pool = get_pool().await.map_err(|e| e.to_string())?;
+
+    let pool = get_pool().await.map_err(|_| "Banco ativo indisponível.".to_string())?;
+    let prova = async {
+        let empresa_id = empresa_para_acesso_local(&pool).await?;
+        let record = fetch_scoped_profile(&pool, empresa_id, profile_id, false).await?;
+        if provar_credenciais_banco(&pool, &host, port, &database, &username, &password).await? {
+            Ok(record)
+        } else {
+            Err("Credenciais do banco de dados inválidas".to_string())
+        }
+    }
+    .await;
+    let record = match prova {
+        Ok(record) => record,
+        Err(motivo) => {
+            record_security_event(
+                "PIN_RECOVERY_FAILED",
+                None,
+                format!("Prova de recuperação negada para o perfil {}", profile_id),
+                false,
+            )
+            .await;
+            return Err(motivo);
+        }
+    };
+    let profile = to_profile_summary(record.clone()).await?;
     let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
     mark_profile_pin_required(&mut tx, record.empresa_id, profile_id, false).await?;
     store_profile_pin(profile_id, &new_pin)?;
@@ -3006,12 +3070,58 @@ pub async fn listar_minhas_acoes(limit: Option<i32>) -> Result<Vec<SecurityAudit
 mod tests {
     use super::*;
 
+    #[test]
+    fn prova_de_banco_aceita_apenas_o_alvo_do_pool() {
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("db.example.test")
+            .port(5432)
+            .database("AutoOS")
+            .username("operador");
+        assert!(alvo_banco_confere(&options, " DB.Example.Test. ", 5432, "AutoOS", "operador"));
+        for (host, port, database, user) in [
+            ("outro.example.test", 5432, "AutoOS", "operador"),
+            ("db.example.test", 6543, "AutoOS", "operador"),
+            ("db.example.test", 5432, "autoos", "operador"),
+            ("db.example.test", 5432, "AutoOS", "Operador"),
+            ("db.example.test host=outro.example.test", 5432, "AutoOS", "operador"),
+        ] {
+            assert!(!alvo_banco_confere(&options, host, port, database, user));
+        }
+    }
+
+    #[test]
+    fn prova_de_banco_permite_omitir_o_destino_mas_rejeita_destino_parcial() {
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("db.example.test")
+            .port(5432)
+            .database("autoos")
+            .username("operador");
+        assert!(alvo_da_prova_confere(&options, "", 0, "", ""));
+        assert!(!alvo_da_prova_confere(&options, "db.example.test", 0, "", ""));
+        assert!(!alvo_da_prova_confere(
+            &options, "outro.example.test", 5432, "autoos", "operador"
+        ));
+    }
+
+    #[test]
+    fn prova_de_banco_normaliza_ipv6_e_rejeita_socket() {
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("::1")
+            .port(5432)
+            .username("operador");
+        // Definir o banco também torna o caso independente de PGDATABASE no ambiente do teste.
+        let options = options.database("operador");
+        assert!(alvo_banco_confere(&options, "0:0:0:0:0:0:0:1", 5432, "operador", "operador"));
+        let socket = options.socket("/tmp");
+        assert!(!alvo_banco_confere(&socket, "::1", 5432, "operador", "operador"));
+    }
+
     #[tokio::test]
     async fn primeiro_pin_exige_empresa_aprovada_e_perfil_da_instalacao() {
         if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
             return;
         }
-        let options = sqlx::postgres::PgConnectOptions::new()
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
             .host("127.0.0.1")
             .port(5470)
             .database("qa_fixo")
