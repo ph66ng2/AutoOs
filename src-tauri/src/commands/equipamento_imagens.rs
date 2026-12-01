@@ -1,4 +1,7 @@
-use crate::commands::auth::{require_permission, PERMISSION_STOCK_CONTROL};
+use crate::commands::auth::{
+    require_active_session_company_id, require_active_session_company_id_without_touch,
+    require_permission, PERMISSION_STOCK_CONTROL,
+};
 use crate::commands::types::{
     EquipamentoImagemInput, EquipamentoImagemRow, EQUIPAMENTO_IMAGEM_SELECT,
 };
@@ -246,14 +249,29 @@ pub async fn listar_imagens_equipamento(
     debug!("Listando imagens do equipamento {}", equipamento_id);
     let pool = get_pool().await.map_err(|e| e.to_string())?;
 
+    let empresa_id = require_active_session_company_id_without_touch(&pool).await?;
+    listar_imagens_da_empresa(&pool, equipamento_id, empresa_id).await
+}
+
+// Fotos antigas podem não ter empresa gravada. Nesse caso vale a empresa da OS.
+const IMAGEM_DA_EMPRESA: &str = "(empresa_id = $2 OR empresa_id IS NULL)
+    AND EXISTS (SELECT 1 FROM equipamentos e
+                WHERE e.id = equipamento_imagens.equipamento_id AND e.empresa_id = $2)";
+
+async fn listar_imagens_da_empresa<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    equipamento_id: i32,
+    empresa_id: i32,
+) -> Result<Vec<EquipamentoImagemRow>, String> {
     let query = format!(
-        "{} WHERE equipamento_id = $1 ORDER BY categoria ASC, ordem ASC, id ASC",
+        "{} WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA} ORDER BY categoria ASC, ordem ASC, id ASC",
         EQUIPAMENTO_IMAGEM_SELECT
     );
 
     sqlx::query_as::<_, EquipamentoImagemRow>(sqlx::AssertSqlSafe(&*query))
         .bind(equipamento_id)
-        .fetch_all(&pool)
+        .bind(empresa_id)
+        .fetch_all(executor)
         .await
         .map_err(|e| {
             error!("Erro ao listar imagens do equipamento {}: {}", equipamento_id, e);
@@ -276,7 +294,7 @@ pub async fn substituir_imagens_equipamento(
     }
 
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let empresa_id = crate::commands::auth::require_active_session_company_id(&pool).await?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
     let mut tx = pool.begin().await.map_err(|e| {
         error!("Erro ao iniciar transação de imagens: {}", e);
         super::operator_errors::mapear_erro_sql(e)
@@ -284,10 +302,12 @@ pub async fn substituir_imagens_equipamento(
 
     lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
 
-    let mut current_ids: Vec<i32> = sqlx::query_scalar(
-        "SELECT id FROM equipamento_imagens WHERE equipamento_id = $1 ORDER BY id ASC",
-    )
+    let consulta = format!(
+        "SELECT id FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"
+    );
+    let mut current_ids: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(consulta))
     .bind(equipamento_id)
+    .bind(empresa_id)
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| {
@@ -304,8 +324,12 @@ pub async fn substituir_imagens_equipamento(
         );
     }
 
-    sqlx::query("DELETE FROM equipamento_imagens WHERE equipamento_id = $1")
+    let consulta = format!(
+        "DELETE FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(consulta))
         .bind(equipamento_id)
+        .bind(empresa_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -334,10 +358,9 @@ pub async fn substituir_imagens_equipamento(
             r#"
             INSERT INTO equipamento_imagens (
                 equipamento_id, categoria, filename, mime_type,
-                tamanho_bytes, largura, altura, ordem, observacao, storage_path
-            ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
-            )
+                tamanho_bytes, largura, altura, ordem, observacao, storage_path, empresa_id
+            ) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+            FROM equipamentos WHERE id = $1 AND empresa_id = $11
             "#,
         )
         .bind(equipamento_id)
@@ -350,6 +373,7 @@ pub async fn substituir_imagens_equipamento(
         .bind(ordem)
         .bind(observacao)
         .bind(imagem.storage_path)
+        .bind(empresa_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -361,13 +385,14 @@ pub async fn substituir_imagens_equipamento(
         })?;
     }
 
+    let imagens = listar_imagens_da_empresa(&mut *tx, equipamento_id, empresa_id).await?;
     tx.commit().await.map_err(|e| {
         error!("Erro ao concluir transação de imagens: {}", e);
         super::operator_errors::mapear_erro_sql(e)
     })?;
 
     info!("Imagens do equipamento {} atualizadas", equipamento_id);
-    listar_imagens_equipamento(equipamento_id).await
+    Ok(imagens)
 }
 
 pub async fn adicionar_imagem_equipamento_raw(
@@ -458,7 +483,7 @@ pub async fn adicionar_imagem_equipamento_raw(
 #[instrument(skip_all, fields(imagem_id = imagem_id))]
 pub async fn remover_imagem_equipamento(imagem_id: i32) -> Result<(), String> {
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let empresa_id = crate::commands::auth::require_active_session_company_id(&pool).await?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
     let mut tx = pool.begin().await.map_err(|e| {
         error!("Erro ao iniciar transação para remover imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
@@ -467,7 +492,7 @@ pub async fn remover_imagem_equipamento(imagem_id: i32) -> Result<(), String> {
     let equipamento_id: Option<i32> = sqlx::query_scalar(
         "SELECT i.equipamento_id FROM equipamento_imagens i
          JOIN equipamentos e ON e.id = i.equipamento_id
-         WHERE i.id = $1 AND e.empresa_id = $2",
+         WHERE i.id = $1 AND e.empresa_id = $2 AND (i.empresa_id = $2 OR i.empresa_id IS NULL)",
     )
     .bind(imagem_id)
     .bind(empresa_id)
@@ -480,8 +505,10 @@ pub async fn remover_imagem_equipamento(imagem_id: i32) -> Result<(), String> {
     let equipamento_id = equipamento_id.ok_or_else(|| "Imagem não encontrada".to_string())?;
     lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
 
-    let result = sqlx::query("DELETE FROM equipamento_imagens WHERE id = $1")
+    let consulta = format!("DELETE FROM equipamento_imagens WHERE id = $1 AND {IMAGEM_DA_EMPRESA}");
+    let result = sqlx::query(sqlx::AssertSqlSafe(consulta))
         .bind(imagem_id)
+        .bind(empresa_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -511,17 +538,19 @@ pub async fn adicionar_imagem_equipamento(
     require_permission(PERMISSION_STOCK_CONTROL)?;
 
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let empresa_id = crate::commands::auth::require_active_session_company_id(&pool).await?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
     let mut tx = pool.begin().await.map_err(|e| {
         error!("Erro ao iniciar transação para adicionar imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
     })?;
     lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
 
-    let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM equipamento_imagens WHERE equipamento_id = $1",
-    )
+    let consulta = format!(
+        "SELECT COUNT(*) FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"
+    );
+    let count: (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(consulta))
     .bind(equipamento_id)
+    .bind(empresa_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -554,16 +583,14 @@ pub async fn adicionar_imagem_equipamento(
         .ordem
         .unwrap_or(count.0 as i32);
 
-    let insert_query = format!(
+    let inserted_id: i32 = sqlx::query_scalar(
         "INSERT INTO equipamento_imagens (
             equipamento_id, categoria, filename, mime_type,
-            tamanho_bytes, largura, altura, ordem, observacao, storage_path
-        ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
-        ) RETURNING id"
-    );
-
-    let inserted_id: (i32,) = sqlx::query_as(sqlx::AssertSqlSafe(&*insert_query))
+            tamanho_bytes, largura, altura, ordem, observacao, storage_path, empresa_id
+        ) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+        FROM equipamentos WHERE id = $1 AND empresa_id = $11
+        RETURNING id"
+    )
         .bind(equipamento_id)
         .bind(&categoria)
         .bind(&filename)
@@ -574,6 +601,7 @@ pub async fn adicionar_imagem_equipamento(
         .bind(ordem)
         .bind(observacao)
         .bind(&imagem.storage_path)
+        .bind(empresa_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
@@ -584,9 +612,10 @@ pub async fn adicionar_imagem_equipamento(
             super::operator_errors::mapear_erro_sql(e)
         })?;
 
-    let select_query = format!("{} WHERE id = $1", EQUIPAMENTO_IMAGEM_SELECT);
+    let select_query = format!("{} WHERE id = $1 AND {IMAGEM_DA_EMPRESA}", EQUIPAMENTO_IMAGEM_SELECT);
     let image = sqlx::query_as::<_, EquipamentoImagemRow>(sqlx::AssertSqlSafe(&*select_query))
-        .bind(inserted_id.0)
+        .bind(inserted_id)
+        .bind(empresa_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
@@ -600,4 +629,40 @@ pub async fn adicionar_imagem_equipamento(
     })?;
 
     Ok(image)
+}
+
+#[cfg(test)]
+mod escopo_empresa_tests {
+    use super::*;
+    use sqlx::{Connection, PgConnection};
+
+    #[tokio::test]
+    async fn listar_fotos_exige_empresa_da_os_e_preserva_fotos_legadas() {
+        let Ok(url) = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL") else {
+            return;
+        };
+        let mut conn = PgConnection::connect(&url).await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE equipamentos (id int, empresa_id int);
+             CREATE TEMP TABLE equipamento_imagens (
+                 id int, equipamento_id int, empresa_id int, categoria text DEFAULT 'ENTRADA',
+                 filename text DEFAULT 'foto.jpg', mime_type text DEFAULT 'image/jpeg',
+                 tamanho_bytes int DEFAULT 1, largura int, altura int, ordem int DEFAULT 0,
+                 observacao text, storage_path text DEFAULT 'foto.jpg', criado_em timestamp DEFAULT now(),
+                 atualizado_em timestamp DEFAULT now()
+             );
+             INSERT INTO equipamentos VALUES (1, 10), (2, 20);
+             INSERT INTO equipamento_imagens (id, equipamento_id, empresa_id)
+             VALUES (1, 1, 10), (2, 1, NULL), (3, 1, 20), (4, 2, 10), (5, 2, NULL);",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let fotos = listar_imagens_da_empresa(&mut *tx, 1, 10).await.unwrap();
+        assert_eq!(fotos.into_iter().map(|foto| foto.id).collect::<Vec<_>>(), [1, 2]);
+        assert!(listar_imagens_da_empresa(&mut *tx, 2, 10).await.unwrap().is_empty());
+        tx.rollback().await.unwrap();
+    }
 }
