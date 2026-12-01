@@ -1,3 +1,4 @@
+import { preparoDoStatus } from "./preparo-desbloqueio";
 /** Mock com dados de demonstração: Contatos, Alterar Orçamento e PDF. */
 
 import { invokeLote } from "./lote-equipamentos-fixtures";
@@ -134,6 +135,8 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
   switch (command) {
     case "verificar_status_banco":
       return true as T;
+    case "preparar_desbloqueio":
+      return preparoDoStatus(status) as T;
     case "get_sensitive_access_status":
     case "set_active_security_profile":
     case "unlock_sensitive_access":

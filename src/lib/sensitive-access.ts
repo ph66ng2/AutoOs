@@ -4,6 +4,7 @@ import { reportarFalhaDeComando } from "@/lib/database-health";
 import type {
   CodigoPrimeiroAcesso,
   PersonalizacaoPerfilInput,
+  PreparoDesbloqueio,
   SecurityAuditEvent,
   SecurityProfile,
   SecurityProfileInput,
@@ -25,6 +26,11 @@ const sensitiveInvoke = <T>(command: string, args?: Record<string, unknown>): Pr
 export const SensitiveAccessService = {
   async status(): Promise<SensitiveAccessStatus> {
     return invoke<SensitiveAccessStatus>("get_sensitive_access_status");
+  },
+
+  /** Perfil ativo e PIN deste computador, lidos na hora; bem mais leve que `status()`. */
+  async prepararDesbloqueio(): Promise<PreparoDesbloqueio> {
+    return invoke<PreparoDesbloqueio>("preparar_desbloqueio");
   },
 
   async configurePin(pin: string, currentPin?: string): Promise<SensitiveAccessStatus> {
