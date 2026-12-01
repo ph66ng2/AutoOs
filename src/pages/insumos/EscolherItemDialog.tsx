@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Search } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -7,23 +7,17 @@ import type { Produto } from "@/types";
 
 /** "Movimentar estoque" do cabeçalho: escolhe o item antes de abrir a movimentação. */
 export function EscolherItemDialog({
-  open,
   onOpenChange,
   onEscolher,
 }: {
-  open: boolean;
   onOpenChange: (aberto: boolean) => void;
   onEscolher: (produto: Produto) => void;
 }) {
   const [busca, setBusca] = useState("");
-  const { produtos, loading, recarregar } = useInsumos({ busca: busca || undefined, page: 1 });
-  // O diálogo fica montado com a página; sem isto, a lista fica com o estoque da primeira carga.
-  useEffect(() => {
-    if (open) void recarregar();
-  }, [open, recarregar]);
+  const { produtos, loading } = useInsumos({ busca: busca || undefined, page: 1 });
 
   return (
-    <Dialog open={open} onOpenChange={(aberto) => { onOpenChange(aberto); if (!aberto) setBusca(""); }}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent tamanho="m">
         <DialogHeader>
           <DialogTitle>Movimentar estoque</DialogTitle>
