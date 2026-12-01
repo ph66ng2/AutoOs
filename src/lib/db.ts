@@ -31,6 +31,7 @@ import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
   MesFinancasLido,
+  CargaFinancas,
   DatabaseInitError,
   AjusteOrcamentoInput,
   AlertaPortal,
@@ -66,7 +67,6 @@ import type {
   EquipamentoImagem,
   EquipamentoImagemInput,
   GastoFixo,
-  GastoResumoMensal,
   GastoVariavel,
   GastoVariavelInput,
   ImageMigrationResult,
@@ -883,9 +883,9 @@ export const db = {
     return invoke<GastoVariavel>("criar_gasto_variavel", { input });
   },
 
-  /** Resumo mensal de gastos (fixos + variáveis + por categoria) → Rust: resumo_mensal */
-  async resumoMensal(mes: number, ano: number, segundoPlano = false): Promise<GastoResumoMensal> {
-    return invoke<GastoResumoMensal>("resumo_mensal", { mes, ano, ...seSegundoPlano(segundoPlano) });
+  /** Abertura de Finanças: fixos ativos, variáveis do mês e os 24 meses do ano, numa só leitura → Rust: carregar_financas */
+  async carregarFinancas(mes: number, ano: number, segundoPlano = false): Promise<CargaFinancas> {
+    return invoke<CargaFinancas>("carregar_financas", { mes, ano, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Finanças do ano e do anterior, mês a mês (faturado de OS e consumíveis entregues, total variável), numa só leitura → Rust: resumo_financas_ano */

@@ -274,7 +274,7 @@ fn main() {
             commands::gastos::atualizar_gasto_fixo,
             commands::gastos::listar_gastos_variaveis,
             commands::gastos::criar_gasto_variavel,
-            commands::gastos::resumo_mensal,
+            commands::gastos::carregar_financas,
             commands::gastos::resumo_financas_ano,
             // Serviços (catálogo)
             commands::servicos::listar_servicos,

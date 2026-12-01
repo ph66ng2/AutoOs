@@ -2,7 +2,8 @@ import { useState, useCallback, useMemo } from "react";
 import { CalendarDays, ChevronRight, DollarSign, Download, Eye, EyeOff, Plus, RefreshCw } from "lucide-react";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { COR_ENTRA, COR_FIXO, CartaoNumero, CartaoVariaveis, ComposicaoGastos, GraficoFaturamento, LancamentosDoMes, MedidorTracos, PesoNoFaturamento, PorCategoria } from "@/components/financas/PainelFinancas";
-import { useExportarLancamentos, useFinancasAno } from "@/hooks/useFinancasAno";
+import { comFixo, useExportarLancamentos } from "@/hooks/useFinancasAno";
+import { useFinancas } from "@/hooks/useFinancas";
 import { NOMES_MES, categoriasDoMes, dinheiro, dinheiroComSinal, maiorCategoria, mediaVariavelAnterior, totaisDoMes } from "@/lib/financas";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -20,10 +21,6 @@ import { useNotification } from "@/hooks/useNotification";
 import { ErrorAlert } from "@/components/ui/error-alert";
 import { SENSITIVE_PERMISSIONS } from "@/types";
 import type { GastoFixo, GastoVariavel, GastoVariavelInput } from "@/types";
-import {
-  useGastosFixos,
-  useGastosVariaveis,
-} from "@/hooks/useGastos";
 import { GastosTable } from "@/components/gastos/GastosTable";
 import { GastosFormFixo } from "@/components/gastos/GastosFormFixo";
 import { GastosFormVariavel } from "@/components/gastos/GastosFormVariavel";
@@ -54,38 +51,34 @@ export default function Gastos() {
   const { ensureSensitiveAccess } = useSensitiveAccess();
   const { error: showError, success } = useNotification();
 
+  // Uma leitura só na abertura e ao trocar de ano; trocar o mês lê só a lista do mês.
   const {
     gastosFixos,
-    loading: loadingFixos,
-    error: errorFixos,
+    gastosVariaveis,
+    lido,
+    loading: carregando,
+    erros,
+    recarregar: recarregarTudo,
     criarGastoFixoMutation,
     atualizarGastoFixoMutation,
-    recarregar: recarregarFixos,
-  } = useGastosFixos();
-
-  const {
-    gastosVariaveis,
-    loading: loadingVariaveis,
-    error: errorVariaveis,
     criarGastoVariavelMutation,
-    recarregar: recarregarVariaveis,
-  } = useGastosVariaveis(mes, ano);
+  } = useFinancas(mes, ano, null);
 
-  // O resumo do mês sai das listas acima e de useFinancasAno (o mês a mês do ano). A leitura
-  // `resumo_mensal` não era mostrada e custava 4 idas ao banco a cada abertura e mudança ao vivo.
+  const loadingFixos = carregando.fixos;
+  const loadingVariaveis = carregando.variaveis;
+  const errorFixos = erros.fixos;
+  const errorVariaveis = erros.variaveis;
   const loading = loadingFixos || loadingVariaveis;
   const error = errorFixos || errorVariaveis;
   const lancamentosProntos = !loadingFixos && !loadingVariaveis && !errorFixos && !errorVariaveis;
   // Derivados memoizados: abrir um diálogo ou alternar "ocultar" não refaz as contas nem
   // redesenha os painéis que não mudaram (os painéis são React.memo).
   const totais = useMemo(() => totaisDoMes(gastosFixos, gastosVariaveis), [gastosFixos, gastosVariaveis]);
-  const { meses, anterior, loading: loadingAno, error: erroAno, recarregar: recarregarAno } = useFinancasAno(ano, totais.fixo);
-
-  const recarregarTudo = useCallback(() => {
-    recarregarFixos();
-    recarregarVariaveis();
-    recarregarAno();
-  }, [recarregarFixos, recarregarVariaveis, recarregarAno]);
+  // A série anual usa o total atual dos fixos, sem nova leitura quando ele muda.
+  const meses = useMemo(() => comFixo(lido.meses, totais.fixo), [lido.meses, totais.fixo]);
+  const anterior = useMemo(() => comFixo(lido.anterior, totais.fixo), [lido.anterior, totais.fixo]);
+  const loadingAno = carregando.ano;
+  const erroAno = erros.ano;
 
   async function abrirNovoFixo() {
     const liberado = await ensureSensitiveAccess({
@@ -140,7 +133,6 @@ export default function Gastos() {
       if (!resultado.sucesso) {
         throw new Error(resultado.erro || "Não foi possível salvar o gasto fixo.");
       }
-      recarregarAno();
       setFixoDialogOpen(false);
       setEditandoFixo(null);
     } catch (err: any) {
@@ -158,7 +150,6 @@ export default function Gastos() {
       if (!resultado.sucesso) {
         throw new Error(resultado.erro || "Não foi possível salvar o gasto variável.");
       }
-      recarregarAno();
       setVariavelDialogOpen(false);
       setEditandoVariavel(null);
     } catch (err: any) {

@@ -845,11 +845,23 @@ pub struct GastoVariavelInput {
     pub referencia_id: Option<i32>,
 }
 
+/// `FLOAT8` vindo de um `json_agg` do PostgreSQL: número, ou `"NaN"`/`"Infinity"`/`"-Infinity"`
+/// (o `to_json` põe os não finitos entre aspas), ou `null`. Não finito e nulo viram NaN, que o
+/// serde devolve ao frontend como `null`, igual à leitura linha a linha.
+pub(crate) fn f64_do_json<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Number(numero) => numero.as_f64().unwrap_or(f64::NAN),
+        serde_json::Value::String(texto) => texto.parse::<f64>().unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    })
+}
+
 /// Gasto fixo completo retornado ao frontend.
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct GastoFixoRow {
     pub id: i32,
     pub nome: String,
+    #[serde(deserialize_with = "f64_do_json")]
     pub valor: f64,
     pub vencimento_dia: Option<i32>,
     pub categoria: String,
@@ -859,10 +871,11 @@ pub struct GastoFixoRow {
 }
 
 /// Gasto variável completo retornado ao frontend.
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct GastoVariavelRow {
     pub id: i32,
     pub descricao: String,
+    #[serde(deserialize_with = "f64_do_json")]
     pub valor: f64,
     pub data: String,
     pub categoria: String,
@@ -872,21 +885,6 @@ pub struct GastoVariavelRow {
     pub atualizado_em: Option<String>,
 }
 
-/// Valor agregado por categoria (usado no resumo mensal).
-#[derive(Debug, Clone, Serialize, FromRow)]
-pub struct CategoriaValor {
-    pub categoria: String,
-    pub valor: f64,
-}
-
-/// Resumo mensal de gastos (fixos + variáveis + por categoria).
-#[derive(Debug, Clone, Serialize)]
-pub struct GastoResumoMensal {
-    pub total_fixo: f64,
-    pub total_variavel: f64,
-    pub total_geral: f64,
-    pub por_categoria: Vec<CategoriaValor>,
-}
 
 pub const GASTO_FIXO_SELECT: &str = "
     SELECT id, nome,

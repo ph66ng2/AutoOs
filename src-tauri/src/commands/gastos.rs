@@ -6,14 +6,14 @@
 //! ║  - atualizar_gasto_fixo: UPDATE por ID                       ║
 //! ║  - listar_gastos_variaveis: Lista gastos variáveis do mês    ║
 //! ║  - criar_gasto_variavel: INSERT novo gasto variável          ║
-//! ║  - resumo_mensal: Resumo agregado fixo + variável + categ.   ║
 //! ║  - resumo_financas_ano: 24 meses de Finanças numa consulta   ║
+//! ║  - carregar_financas: abertura da tela numa só instrução     ║
 //! ╚══════════════════════════════════════════════════════════════╝
 
 use crate::commands::auth::{record_security_event, require_permission, PERMISSION_VIEW_EXPENSES};
 use crate::commands::types::{
-    CategoriaValor, GastoFixoInput, GastoFixoRow, GastoResumoMensal, GastoVariavelInput,
-    GastoVariavelRow, GASTO_FIXO_SELECT, GASTO_VARIAVEL_SELECT,
+    f64_do_json, GastoFixoInput, GastoFixoRow, GastoVariavelInput, GastoVariavelRow,
+    GASTO_FIXO_SELECT, GASTO_VARIAVEL_SELECT,
 };
 use crate::db::get_pool;
 use sqlx::Row;
@@ -69,10 +69,7 @@ pub async fn listar_gastos_fixos(segundo_plano: Option<bool>) -> Result<Vec<Gast
         e.to_string()
     })?;
 
-    let query = format!(
-        "{} WHERE ativo = true ORDER BY categoria ASC, nome ASC",
-        GASTO_FIXO_SELECT,
-    );
+    let query = format!("{} {} ORDER BY {}", GASTO_FIXO_SELECT, SQL_FIXOS_FILTRO, SQL_FIXOS_ORDEM);
     let rows = sqlx::query_as::<_, GastoFixoRow>(sqlx::AssertSqlSafe(&*query))
         .fetch_all(&pool)
         .await
@@ -240,9 +237,10 @@ pub async fn listar_gastos_variaveis(
     })?;
 
     let query = format!(
-        // Faixa semiaberta: usa o índice em `data` (DATE_TRUNC na coluna obrigava a ler a tabela toda).
-        "{} WHERE data >= make_date($2, $1, 1) AND data < (make_date($2, $1, 1) + INTERVAL '1 month')::DATE ORDER BY data DESC",
+        "{} {} ORDER BY {}",
         GASTO_VARIAVEL_SELECT,
+        sql_variaveis_do_mes("$1", "$2"),
+        SQL_VARIAVEIS_ORDEM,
     );
     let rows = sqlx::query_as::<_, GastoVariavelRow>(sqlx::AssertSqlSafe(&*query))
         .bind(mes)
@@ -321,11 +319,12 @@ async fn buscar_gasto_variavel(id: i32) -> Result<GastoVariavelRow, String> {
 /// Um mês do gráfico de Finanças: faturado (OS entregues + vendas de consumíveis entregues) e
 /// total dos gastos variáveis. `faturado` é nulo quando o perfil da sessão não tem empresa ativa
 /// (o faturado é da empresa; os variáveis seguem a regra de sempre da tabela).
-#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct MesFinancasRow {
     pub ano: i32,
     pub mes: i32,
     pub faturado: Option<f64>,
+    #[serde(deserialize_with = "f64_do_json")]
     pub variavel: f64,
 }
 
@@ -450,6 +449,79 @@ pub async fn resumo_financas_ano(ano: i32, segundo_plano: Option<bool>) -> Resul
         })
 }
 
+/// Filtro e ordem dos gastos fixos listados (`listar_gastos_fixos` e `carregar_financas`).
+const SQL_FIXOS_FILTRO: &str = "WHERE ativo = true";
+const SQL_FIXOS_ORDEM: &str = "categoria ASC, nome ASC";
+
+/// Filtro dos variáveis de um mês por faixa semiaberta de datas (usa o índice em `data`;
+/// DATE_TRUNC na coluna obrigava a ler a tabela toda). `mes` e `ano` são os parâmetros ($n).
+fn sql_variaveis_do_mes(mes: &str, ano: &str) -> String {
+    format!("WHERE data >= make_date({ano}, {mes}, 1) AND data < (make_date({ano}, {mes}, 1) + INTERVAL '1 month')::DATE")
+}
+const SQL_VARIAVEIS_ORDEM: &str = "data DESC";
+
+/// Tudo que a tela de Finanças mostra ao abrir (ou ao trocar de ano) numa só instrução: os fixos
+/// ativos, os variáveis do mês ($3) e os 24 meses do ano ($2) e do anterior. Cada parte usa
+/// exatamente o SQL do comando avulso dela (`listar_gastos_fixos`, `listar_gastos_variaveis`,
+/// `resumo_financas_ano`), agregado em JSON; nenhuma regra de empresa muda.
+pub(crate) fn sql_carregar_financas() -> String {
+    format!(
+        r"WITH resumo AS (
+{resumo}
+)
+SELECT
+  (SELECT COALESCE(json_agg(f ORDER BY {fixos_ordem}), '[]'::json) FROM ({fixos} {fixos_where}) f) AS fixos,
+  (SELECT COALESCE(json_agg(v ORDER BY {variaveis_ordem}), '[]'::json) FROM ({variaveis} {variaveis_where}) v) AS variaveis,
+  (SELECT COALESCE(json_agg(r ORDER BY r.ano, r.mes), '[]'::json) FROM resumo r) AS meses",
+        resumo = SQL_RESUMO_FINANCAS_ANO,
+        fixos = GASTO_FIXO_SELECT,
+        fixos_where = SQL_FIXOS_FILTRO,
+        fixos_ordem = SQL_FIXOS_ORDEM,
+        variaveis = GASTO_VARIAVEL_SELECT,
+        variaveis_where = sql_variaveis_do_mes("$3", "$2"),
+        variaveis_ordem = SQL_VARIAVEIS_ORDEM,
+    )
+}
+
+/// Resposta de `carregar_financas`.
+#[derive(Debug, serde::Serialize)]
+pub struct CargaFinancas {
+    pub fixos: Vec<GastoFixoRow>,
+    pub variaveis: Vec<GastoVariavelRow>,
+    pub meses: Vec<MesFinancasRow>,
+}
+
+/// Abertura de Finanças numa só ida ao banco: antes eram 3 comandos (fixos, variáveis do mês e o
+/// ano), cada um esperando uma conexão do pool junto com os do menu. Mesma permissão e mesma regra
+/// de `segundo_plano` (recarga automática exige a sessão sem renová-la).
+#[tauri::command]
+#[instrument(skip_all, fields(mes = mes, ano = ano))]
+pub async fn carregar_financas(mes: i32, ano: i32, segundo_plano: Option<bool>) -> Result<CargaFinancas, String> {
+    let perfil = super::auth::require_permission_para_leitura(PERMISSION_VIEW_EXPENSES, segundo_plano)?;
+    validar_ano_financas(ano)?;
+    if !(1..=12).contains(&mes) {
+        return Err("Período inválido para as finanças.".to_string());
+    }
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let sql = sql_carregar_financas();
+    let (fixos, variaveis, meses): (
+        sqlx::types::Json<Vec<GastoFixoRow>>,
+        sqlx::types::Json<Vec<GastoVariavelRow>>,
+        sqlx::types::Json<Vec<MesFinancasRow>>,
+    ) = sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+        .bind(perfil.id)
+        .bind(ano)
+        .bind(mes)
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| {
+            error!("Erro ao carregar as finanças: {}", e);
+            super::operator_errors::mapear_erro_sql(e)
+        })?;
+    debug!("Finanças carregadas: {} fixos, {} variáveis, {} meses", fixos.0.len(), variaveis.0.len(), meses.0.len());
+    Ok(CargaFinancas { fixos: fixos.0, variaveis: variaveis.0, meses: meses.0 })
+}
+
 /// O ano anterior e o seguinte também precisam ser datas válidas (o prefilter usa ano-2..ano+1).
 fn validar_ano_financas(ano: i32) -> Result<(), String> {
     if (1902..=9998).contains(&ano) {
@@ -457,89 +529,6 @@ fn validar_ano_financas(ano: i32) -> Result<(), String> {
     } else {
         Err("Período inválido para as finanças.".to_string())
     }
-}
-
-/// Resumo mensal de gastos (fixos + variáveis + por categoria).
-#[tauri::command]
-#[instrument(skip_all, fields(mes = mes, ano = ano))]
-pub async fn resumo_mensal(
-    mes: i32,
-    ano: i32,
-    segundo_plano: Option<bool>,
-) -> Result<GastoResumoMensal, String> {
-    super::auth::require_permission_para_leitura(PERMISSION_VIEW_EXPENSES, segundo_plano)?;
-    debug!("Calculando resumo mensal para {}/{}", mes, ano);
-    let pool = get_pool().await.map_err(|e| {
-        error!("Erro ao obter pool: {}", e);
-        e.to_string()
-    })?;
-
-    let total_fixo: f64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(valor), 0.0)::FLOAT8 FROM gastos_fixos WHERE ativo = true",
-    )
-    .fetch_one(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao calcular total fixo: {}", e);
-        super::operator_errors::mapear_erro_sql(e)
-    })?;
-
-    let total_variavel: f64 = sqlx::query_scalar(
-        r#"
-        SELECT COALESCE(SUM(valor), 0.0)::FLOAT8
-        FROM gastos_variaveis
-        WHERE DATE_TRUNC('month', data) = DATE_TRUNC('month', make_date($2, $1, 1))
-        "#,
-    )
-    .bind(mes)
-    .bind(ano)
-    .fetch_one(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao calcular total variável: {}", e);
-        super::operator_errors::mapear_erro_sql(e)
-    })?;
-
-    let por_categoria: Vec<CategoriaValor> = sqlx::query_as::<_, CategoriaValor>(
-        r#"
-        SELECT categoria, SUM(valor)::FLOAT8 as valor
-        FROM (
-            SELECT categoria, valor FROM gastos_fixos WHERE ativo = true
-            UNION ALL
-            SELECT categoria, valor FROM gastos_variaveis
-            WHERE DATE_TRUNC('month', data) = DATE_TRUNC('month', make_date($2, $1, 1))
-        ) combined
-        GROUP BY categoria
-        ORDER BY categoria ASC
-        "#,
-    )
-    .bind(mes)
-    .bind(ano)
-    .fetch_all(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao calcular por categoria: {}", e);
-        super::operator_errors::mapear_erro_sql(e)
-    })?;
-
-    let total_geral = total_fixo + total_variavel;
-
-    info!(
-        "Resumo mensal {}/{}: fixo={:.2}, variavel={:.2}, geral={:.2}, categorias={}",
-        mes,
-        ano,
-        total_fixo,
-        total_variavel,
-        total_geral,
-        por_categoria.len()
-    );
-
-    Ok(GastoResumoMensal {
-        total_fixo,
-        total_variavel,
-        total_geral,
-        por_categoria,
-    })
 }
 
 #[cfg(test)]
@@ -633,15 +622,9 @@ mod tests {
         assert!(sql_mes_da_saida!().contains("AT TIME ZONE 'America/Sao_Paulo'"));
     }
 
-    /// Só roda com `AUTOOS_FINANCAS_TEST_DATABASE_URL` apontando para um PostgreSQL em localhost.
-    /// A consulta não lê nem grava tabela (só avalia a expressão sobre os textos dos casos) e
-    /// roda em transação somente leitura.
-    #[tokio::test]
-    async fn mes_da_saida_no_postgres() {
-        // Sem a variável não há banco para conferir os casos; roda no PostgreSQL local de QA/CI.
-        let Ok(url) = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL") else {
-            return;
-        };
+    /// Pool somente leitura no PostgreSQL de `AUTOOS_FINANCAS_TEST_DATABASE_URL` (só localhost).
+    async fn pool_de_teste() -> Option<sqlx::PgPool> {
+        let url = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL").ok()?;
         let parsed = url::Url::parse(&url).expect("URL do banco de teste");
         let host = parsed.host_str().unwrap_or("");
         assert!(
@@ -660,7 +643,19 @@ mod tests {
             })
             .connect(&url)
             .await
-            .expect("PostgreSQL local para o teste de mês da saída");
+            .expect("PostgreSQL local para os testes de Finanças");
+        Some(pool)
+    }
+
+    /// Só roda com `AUTOOS_FINANCAS_TEST_DATABASE_URL` apontando para um PostgreSQL em localhost.
+    /// A consulta não lê nem grava tabela (só avalia a expressão sobre os textos dos casos) e
+    /// roda em transação somente leitura.
+    #[tokio::test]
+    async fn mes_da_saida_no_postgres() {
+        // Sem a variável não há banco para conferir os casos; roda no PostgreSQL local de QA/CI.
+        let Some(pool) = pool_de_teste().await else {
+            return;
+        };
         let textos: Vec<String> = CASOS_MES_DA_SAIDA.iter().map(|(t, _)| t.to_string()).collect();
         let sql = concat!(
             "SELECT to_char(",
@@ -670,6 +665,91 @@ mod tests {
         let meses: Vec<Option<String>> = sqlx::query_scalar(sql).bind(&textos).fetch_all(&pool).await.expect("consulta do mês");
         for ((texto, esperado), obtido) in CASOS_MES_DA_SAIDA.iter().zip(meses) {
             assert_eq!(obtido.as_deref(), *esperado, "data_saida {texto:?}");
+        }
+    }
+
+    #[test]
+    fn carga_das_financas_reusa_o_sql_de_cada_parte() {
+        let sql = sql_carregar_financas();
+        assert!(sql.contains(SQL_RESUMO_FINANCAS_ANO), "{sql}");
+        assert!(sql.contains(&format!("FROM ({} WHERE ativo = true) f", GASTO_FIXO_SELECT)), "{sql}");
+        assert!(sql.contains("json_agg(f ORDER BY categoria ASC, nome ASC)"), "{sql}");
+        assert!(sql.contains("make_date($2, $3, 1)"), "variáveis do mês $3 do ano $2: {sql}");
+        assert!(sql.contains("json_agg(v ORDER BY data DESC)"), "{sql}");
+        assert!(sql.contains("json_agg(r ORDER BY r.ano, r.mes)"), "{sql}");
+    }
+
+    #[test]
+    fn valores_do_json_do_postgres_viram_f64() {
+        let fixo: GastoFixoRow = serde_json::from_str(
+            r#"{"id":1,"nome":"a","valor":"NaN","vencimento_dia":null,"categoria":"Outros","ativo":true,"criado_em":null,"atualizado_em":null}"#,
+        )
+        .expect("fixo");
+        assert!(fixo.valor.is_nan());
+        // Igual à leitura linha a linha: não finito vai ao frontend como null.
+        assert_eq!(serde_json::to_value(&fixo).unwrap()["valor"], serde_json::Value::Null);
+        let mes: MesFinancasRow = serde_json::from_str(r#"{"ano":2026,"mes":1,"faturado":null,"variavel":12.5}"#).expect("mês");
+        assert_eq!((mes.faturado, mes.variavel), (None, 12.5));
+        let mes: MesFinancasRow = serde_json::from_str(r#"{"ano":2026,"mes":1,"faturado":0.30000000000000004,"variavel":"Infinity"}"#).expect("mês");
+        assert_eq!(mes.faturado, Some(0.1 + 0.2));
+        assert!(mes.variavel.is_infinite());
+    }
+
+    fn json<T: serde::Serialize>(valor: &T) -> serde_json::Value {
+        serde_json::to_value(valor).expect("json")
+    }
+
+    /// A carga única devolve exatamente o que os três comandos avulsos devolvem (somente leitura).
+    #[tokio::test]
+    async fn carga_unica_igual_aos_comandos_avulsos_no_postgres() {
+        let Some(pool) = pool_de_teste().await else {
+            return;
+        };
+        // Um perfil com empresa ativa, se houver, e um inexistente (faturado nulo).
+        let perfil: Option<i32> = sqlx::query_scalar(
+            "SELECT p.id FROM security_profiles p JOIN empresas e ON e.id = p.empresa_id AND LOWER(e.status) = 'ativo' WHERE p.ativo = true ORDER BY p.id LIMIT 1",
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("perfil");
+        let carga = sql_carregar_financas();
+        let fixos_sql = format!("{} {} ORDER BY {}", GASTO_FIXO_SELECT, SQL_FIXOS_FILTRO, SQL_FIXOS_ORDEM);
+        let variaveis_sql = format!("{} {} ORDER BY {}, id", GASTO_VARIAVEL_SELECT, sql_variaveis_do_mes("$1", "$2"), SQL_VARIAVEIS_ORDEM);
+        for perfil_id in [perfil.unwrap_or(-1), -1] {
+            for (mes, ano) in [(12, 2026), (1, 2026), (6, 2025)] {
+                let (fixos, variaveis, meses): (
+                    sqlx::types::Json<Vec<GastoFixoRow>>,
+                    sqlx::types::Json<Vec<GastoVariavelRow>>,
+                    sqlx::types::Json<Vec<MesFinancasRow>>,
+                ) = sqlx::query_as(sqlx::AssertSqlSafe(&*carga))
+                    .bind(perfil_id)
+                    .bind(ano)
+                    .bind(mes)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("carga única");
+                let fixos_avulsos: Vec<GastoFixoRow> = sqlx::query_as(sqlx::AssertSqlSafe(&*fixos_sql)).fetch_all(&pool).await.expect("fixos");
+                let mut variaveis_avulsos: Vec<GastoVariavelRow> = sqlx::query_as(sqlx::AssertSqlSafe(&*variaveis_sql))
+                    .bind(mes)
+                    .bind(ano)
+                    .fetch_all(&pool)
+                    .await
+                    .expect("variáveis");
+                let meses_avulsos: Vec<MesFinancasRow> = sqlx::query_as(SQL_RESUMO_FINANCAS_ANO)
+                    .bind(perfil_id)
+                    .bind(ano)
+                    .fetch_all(&pool)
+                    .await
+                    .expect("ano");
+                assert_eq!(json(&fixos.0), json(&fixos_avulsos), "fixos {mes}/{ano}");
+                // Mesma data pode vir em qualquer ordem nos dois lados: compara ordenado por id dentro da data.
+                let mut variaveis_unica = variaveis.0;
+                variaveis_unica.sort_by(|a, b| b.data.cmp(&a.data).then(a.id.cmp(&b.id)));
+                variaveis_avulsos.sort_by(|a, b| b.data.cmp(&a.data).then(a.id.cmp(&b.id)));
+                assert_eq!(json(&variaveis_unica), json(&variaveis_avulsos), "variáveis {mes}/{ano}");
+                assert_eq!(json(&meses.0), json(&meses_avulsos), "meses {mes}/{ano} perfil {perfil_id}");
+                assert_eq!(meses.0.len(), 24);
+            }
         }
     }
 }

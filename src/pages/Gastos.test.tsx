@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     listarGastosFixos: vi.fn(),
     listarGastosVariaveis: vi.fn(),
     resumoFinancasAno: vi.fn(),
+    carregarFinancas: vi.fn(),
     salvarExportacaoCsv: vi.fn(),
   },
   success: vi.fn(),
@@ -55,10 +56,24 @@ beforeEach(() => {
     "2026-10": { faturado: 9000, variavel: 1000 },
     "2026-11": { faturado: 12000, variavel: 2000 },
   }));
+  // A leitura única devolve o mesmo que as três avulsas.
+  mocks.db.carregarFinancas.mockImplementation(async (mes: number, ano: number) => ({
+    fixos: await mocks.db.listarGastosFixos(),
+    variaveis: await mocks.db.listarGastosVariaveis(mes, ano),
+    meses: await mocks.db.resumoFinancasAno(ano),
+  }));
   mocks.db.salvarExportacaoCsv.mockResolvedValue("/tmp/x.csv");
 });
 
 describe("Finanças (fase 8)", () => {
+  it("abre com uma leitura só (fixos, variáveis do mês e o ano)", async () => {
+    render(<Gastos />);
+    const fixosCartao = await screen.findByRole("region", { name: "Gastos fixos" });
+    await waitFor(() => expect(fixosCartao).toHaveTextContent(/R\$\s*8\.000,00/));
+    expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(1);
+    expect(mocks.db.carregarFinancas).toHaveBeenCalledWith(11, 2026);
+  });
+
   it("números do mês com dado real: fixos, variáveis da lista, saldo e maior categoria", async () => {
     render(<Gastos />);
     const fixosCartao = await screen.findByRole("region", { name: "Gastos fixos" });
@@ -81,18 +96,31 @@ describe("Finanças (fase 8)", () => {
     await waitFor(() => expect(saldo).toHaveTextContent(/\+R\$\s*2\.000,00/));
 
     mocks.db.resumoFinancasAno.mockClear();
+    mocks.db.carregarFinancas.mockClear();
+    mocks.db.listarGastosFixos.mockClear();
     mocks.db.listarGastosFixos.mockResolvedValueOnce([{ ...fixos[0], valor: 8500 }]);
     await act(async () => distribuirMudancas([{ tabela: "gastos_fixos", id: null, referencia: null, operacao: "U" }]));
+    // Só os fixos mudaram: só a lista deles, em segundo plano.
+    expect(mocks.db.listarGastosFixos).toHaveBeenCalledTimes(1);
     expect(mocks.db.listarGastosFixos).toHaveBeenLastCalledWith(true);
     expect(mocks.db.resumoFinancasAno).not.toHaveBeenCalled();
+    expect(mocks.db.carregarFinancas).not.toHaveBeenCalled();
     expect(saldo).toHaveTextContent(/\+R\$\s*1\.500,00/);
 
+    mocks.db.listarGastosFixos.mockResolvedValueOnce([{ ...fixos[0], valor: 8500 }]);
     mocks.db.listarGastosVariaveis.mockResolvedValueOnce([{ ...variaveis[0], valor: 3000 }]);
     await act(async () => distribuirMudancas([{ tabela: "gastos_variaveis", id: null, referencia: null, operacao: "I" }]));
-    expect(mocks.db.listarGastosVariaveis).toHaveBeenLastCalledWith(11, 2026, true);
+    // Variáveis mudam a lista do mês e o ano: uma leitura única em segundo plano.
+    expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(1);
+    expect(mocks.db.carregarFinancas).toHaveBeenLastCalledWith(11, 2026, true);
+    expect(saldo).toHaveTextContent(/\+R\$\s*500,00/);
+
+    mocks.db.carregarFinancas.mockClear();
+    mocks.db.resumoFinancasAno.mockClear();
+    await act(async () => distribuirMudancas([{ tabela: "equipamentos", id: 7, referencia: null, operacao: "U" }]));
     expect(mocks.db.resumoFinancasAno).toHaveBeenCalledTimes(1);
     expect(mocks.db.resumoFinancasAno).toHaveBeenLastCalledWith(2026, true);
-    expect(saldo).toHaveTextContent(/\+R\$\s*500,00/);
+    expect(mocks.db.carregarFinancas).not.toHaveBeenCalled();
   });
 
   it("identifica o mês de corte do faturamento acumulado", async () => {
@@ -100,11 +128,22 @@ describe("Finanças (fase 8)", () => {
     render(<Gastos />);
     const painel = screen.getByRole("region", { name: "Faturamento e gastos" });
     expect(within(painel).getByText("Faturado no ano (até novembro)")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(1));
+    mocks.db.listarGastosVariaveis.mockClear();
 
     await usuario.click(screen.getByRole("combobox", { name: "Mês" }));
     await usuario.click(await screen.findByRole("option", { name: "Outubro, 2026" }));
 
     expect(within(painel).getByText("Faturado no ano (até outubro)")).toBeInTheDocument();
+    // Mesmo ano: só a lista do mês.
+    await waitFor(() => expect(mocks.db.listarGastosVariaveis).toHaveBeenCalledWith(10, 2026));
+    expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(1);
+
+    await usuario.click(screen.getByRole("combobox", { name: "Mês" }));
+    await usuario.click(await screen.findByRole("option", { name: "Dezembro, 2025" }));
+    // Outro ano: a leitura única de novo.
+    await waitFor(() => expect(mocks.db.carregarFinancas).toHaveBeenLastCalledWith(12, 2025));
+    expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(2);
   });
 
   it("perfil sem empresa ativa: variáveis do ano aparecem, saldo fica indisponível", async () => {
@@ -144,18 +183,22 @@ describe("Finanças (fase 8)", () => {
     const usuario = userEvent.setup();
     render(<Gastos />);
     await screen.findByRole("region", { name: "Gastos fixos" });
-    const chamadas = mocks.db.resumoFinancasAno.mock.calls.length;
+    await waitFor(() => expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(1));
     await usuario.click(screen.getByRole("button", { name: "Recarregar" }));
-    await waitFor(() => expect(mocks.db.resumoFinancasAno.mock.calls.length).toBeGreaterThan(chamadas));
+    await waitFor(() => expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(2));
   });
 
   it("não exporta enquanto os lançamentos do mês ainda carregam", async () => {
-    let liberar!: (valor: typeof variaveis) => void;
-    mocks.db.listarGastosVariaveis.mockReturnValueOnce(new Promise((resolve) => { liberar = resolve; }));
+    let liberar!: () => void;
+    const espera = new Promise<void>((resolve) => { liberar = resolve; });
+    mocks.db.carregarFinancas.mockImplementationOnce(async (mes: number, ano: number) => {
+      await espera;
+      return { fixos, variaveis, meses: await mocks.db.resumoFinancasAno(ano) };
+    });
     render(<Gastos />);
     expect(screen.getByRole("button", { name: "Baixar lançamentos do mês (CSV)" })).toBeDisabled();
     expect(mocks.db.salvarExportacaoCsv).not.toHaveBeenCalled();
-    liberar(variaveis);
+    liberar();
     await waitFor(() => expect(screen.getByRole("button", { name: "Baixar lançamentos do mês (CSV)" })).toBeEnabled());
   });
 
