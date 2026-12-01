@@ -110,6 +110,7 @@ fn main() {
             release_highlights::mark_release_highlights_seen,
             // Auth sensível
             commands::auth::get_sensitive_access_status,
+            commands::auth::preparar_desbloqueio,
             commands::auth::configure_sensitive_pin,
             commands::auth::unlock_sensitive_access,
             commands::auth::unlock_session_without_pin,

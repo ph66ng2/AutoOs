@@ -315,6 +315,16 @@ fn hash_pin_unsalted(pin: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// `verify_pin` fora do worker async: o Argon2 leva centenas de ms e prenderia o worker.
+/// Mesma verificação, mesmos parâmetros; se a thread falhar, o PIN é recusado.
+pub(crate) async fn verify_pin_async(pin: &str, stored: &StoredSensitivePin) -> bool {
+    let pin = pin.to_string();
+    let stored = stored.clone();
+    tokio::task::spawn_blocking(move || verify_pin(&pin, &stored))
+        .await
+        .unwrap_or(false)
+}
+
 pub(crate) fn verify_pin(pin: &str, stored: &StoredSensitivePin) -> bool {
     let trimmed = pin.trim();
     if stored.pin_hash.starts_with("$argon2") {
@@ -1333,6 +1343,30 @@ fn consultar_cofre_na_passagem(
     Ok(ConsultaCofre { com_pin, legado_pendente })
 }
 
+/// Conclui a consulta ao cofre: com PIN legado pendente, marca o perfil ativo e copia o PIN.
+/// O erro de fora é do banco; o de dentro, do cofre (vira `keyring_bloqueado`).
+async fn migrar_pin_legado_se_pendente(
+    consulta: Result<ConsultaCofre, String>,
+    active_id: i32,
+) -> Result<Result<ConsultaCofre, String>, String> {
+    Ok(match consulta {
+        Ok(mut consulta) if consulta.legado_pendente => {
+            // O PIN legado vale para o perfil ativo: ele passa a exigir PIN em todos os computadores.
+            // A marcação no banco vem ANTES da cópia: se a gravação no cofre estourar o limite e
+            // terminar depois, o perfil já está marcado e nenhum computador abre sem PIN.
+            mark_profile_pin_required(active_id).await?;
+            match run_keyring_blocking(KEYRING_READ_TIMEOUT, move || copiar_pin_legado(active_id)).await {
+                Ok(()) => {
+                    consulta.com_pin.insert(active_id);
+                    Ok(consulta)
+                }
+                Err(motivo) => Err(motivo),
+            }
+        }
+        outro => outro,
+    })
+}
+
 /// Copia o PIN legado para o perfil ativo. Só deve rodar depois de `mark_profile_pin_required`.
 fn copiar_pin_legado(active_id: i32) -> Result<(), String> {
     if let Some(legacy_pin) = load_legacy_pin()? {
@@ -1345,6 +1379,16 @@ fn copiar_pin_legado(active_id: i32) -> Result<(), String> {
 async fn to_profile_summary(record: SecurityProfileRecord) -> Result<SecurityProfileSummary, String> {
     let pin_configured = load_profile_pin_for_record_async(&record).await?.is_some();
     profile_summary(record, pin_configured)
+}
+
+/// Lê o PIN do perfil uma vez só (fora do worker async) e monta o resumo com ele. Para os
+/// comandos que conferem o PIN: antes, o resumo e a conferência liam a mesma entrada duas vezes.
+async fn resumo_e_pin(
+    record: SecurityProfileRecord,
+) -> Result<(SecurityProfileSummary, Option<StoredSensitivePin>), String> {
+    let stored = load_profile_pin_for_record_async(&record).await?;
+    let summary = profile_summary(record, stored.is_some())?;
+    Ok((summary, stored))
 }
 
 /// Resumo do perfil sem consultar o cofre: `pin_configured` vem de quem já o consultou.
@@ -1457,22 +1501,7 @@ async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveA
     // Se estiver travado, o status sai marcado em vez de repetir um prompt do sistema por perfil.
     let records_para_o_cofre = records.clone();
     let consulta = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || consultar_cofre(&records_para_o_cofre, active_id)).await;
-    let consulta = match consulta {
-        Ok(mut consulta) if consulta.legado_pendente => {
-            // O PIN legado vale para o perfil ativo: ele passa a exigir PIN em todos os computadores.
-            // A marcação no banco vem ANTES da cópia: se a gravação no cofre estourar o limite e
-            // terminar depois, o perfil já está marcado e nenhum computador abre sem PIN.
-            mark_profile_pin_required(active_id).await?;
-            match run_keyring_blocking(KEYRING_READ_TIMEOUT, move || copiar_pin_legado(active_id)).await {
-                Ok(()) => {
-                    consulta.com_pin.insert(active_id);
-                    Ok(consulta)
-                }
-                Err(motivo) => Err(motivo),
-            }
-        }
-        outro => outro,
-    };
+    let consulta = migrar_pin_legado_se_pendente(consulta, active_id).await?;
     let (com_pin, keyring_bloqueado) = match consulta {
         Ok(consulta) => (consulta.com_pin, false),
         Err(motivo) => {
@@ -1568,16 +1597,57 @@ pub async fn get_sensitive_access_status() -> Result<SensitiveAccessStatus, Stri
     status_snapshot().await
 }
 
+/// O que a tela de entrar precisa saber, lido na hora, para escolher entre criar PIN, desbloquear
+/// com PIN ou entrar sem PIN: o perfil ativo e se ele tem PIN neste computador. Uma leitura do
+/// banco e uma passagem pelo cofre só com o perfil ativo (e o PIN legado), em vez do status inteiro.
+/// Com o cofre indisponível, `keyring_bloqueado` sai verdadeiro e `pin_configured` falso: a tela
+/// para no aviso e nunca trata isso como "sem PIN".
+#[derive(Debug, Serialize)]
+pub struct PreparoDesbloqueio {
+    pub active_profile_id: i32,
+    pub nome: String,
+    pub role: String,
+    pub pin_configured: bool,
+    pub pin_required: bool,
+    pub keyring_bloqueado: bool,
+}
+
+#[tauri::command]
+#[instrument(skip_all)]
+pub async fn preparar_desbloqueio() -> Result<PreparoDesbloqueio, String> {
+    let record = fetch_active_profile_record().await?;
+    let active_id = record.id;
+    let so_o_ativo = vec![record.clone()];
+    let consulta = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || consultar_cofre(&so_o_ativo, active_id)).await;
+    let legado_pendente = matches!(&consulta, Ok(consulta) if consulta.legado_pendente);
+    let consulta = migrar_pin_legado_se_pendente(consulta, active_id).await?;
+    let (pin_configured, keyring_bloqueado) = match consulta {
+        Ok(consulta) => (consulta.com_pin.contains(&active_id), false),
+        Err(motivo) => {
+            warn!("Cofre de senhas indisponível ao preparar o desbloqueio: {}", motivo);
+            (false, true)
+        }
+    };
+    Ok(PreparoDesbloqueio {
+        active_profile_id: active_id,
+        nome: record.nome,
+        role: record.role,
+        pin_configured,
+        pin_required: record.pin_required || legado_pendente,
+        keyring_bloqueado,
+    })
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn configure_sensitive_pin(pin: String, current_pin: Option<String>) -> Result<SensitiveAccessStatus, String> {
     validate_new_pin(&pin)?;
 
     let active_record = fetch_active_profile_record().await?;
-    let active_profile = to_profile_summary(active_record.clone()).await?;
-    if let Some(stored) = load_profile_pin_for_record_async(&active_record).await? {
+    let (active_profile, stored) = resumo_e_pin(active_record.clone()).await?;
+    if let Some(stored) = stored {
         let provided_pin = current_pin.ok_or_else(|| "Informe o PIN atual para alterar o acesso sensível.".to_string())?;
-        if !verify_pin(provided_pin.trim(), &stored) {
+        if !verify_pin_async(provided_pin.trim(), &stored).await {
             warn!("Tentativa de alteração de PIN com credencial inválida");
             record_security_event("PIN_CHANGE_FAILED", Some(&active_profile), "PIN atual inválido", false).await;
             return Err(format!(
@@ -1605,14 +1675,14 @@ pub async fn configure_sensitive_pin(pin: String, current_pin: Option<String>) -
 pub async fn unlock_sensitive_access(pin: String) -> Result<SensitiveAccessStatus, String> {
     validate_pin_format(&pin)?;
     let active_record = fetch_active_profile_record().await?;
-    let active_profile = to_profile_summary(active_record.clone()).await?;
+    let (active_profile, stored) = resumo_e_pin(active_record).await?;
     check_unlock_lockout(active_profile.id)?;
-    let stored = load_profile_pin_for_record_async(&active_record).await?.ok_or_else(|| format!(
+    let stored = stored.ok_or_else(|| format!(
         "O perfil \"{}\" (ID {}) não possui PIN local configurado. Esta tela está tentando desbloquear um PIN inexistente; feche e abra o AutoOS novamente para iniciar a criação do PIN.",
         active_profile.nome, active_profile.id
     ))?;
 
-    if !verify_pin(pin.trim(), &stored) {
+    if !verify_pin_async(pin.trim(), &stored).await {
         record_unlock_failure(active_profile.id);
         warn!("Tentativa de desbloqueio sensível com PIN inválido");
         record_security_event("UNLOCK_FAILED", Some(&active_profile), "PIN inválido", false).await;
@@ -1643,7 +1713,7 @@ pub(crate) async fn confirm_authenticated_profile_pin(
     let stored = load_profile_pin_for_record_async(&record).await?
         .ok_or_else(|| "O perfil administrador não possui PIN configurado.".to_string())?;
 
-    if !verify_pin(pin.trim(), &stored) {
+    if !verify_pin_async(pin.trim(), &stored).await {
         record_unlock_failure(profile.id);
         warn!("Confirmação administrativa em lote com PIN inválido");
         record_security_event(
@@ -1665,8 +1735,7 @@ pub(crate) async fn confirm_authenticated_profile_pin(
 #[instrument(skip_all)]
 pub async fn unlock_session_without_pin() -> Result<SensitiveAccessStatus, String> {
     let active_record = fetch_active_profile_record().await?;
-    let active_profile = to_profile_summary(active_record.clone()).await?;
-    let stored = load_profile_pin_for_record_async(&active_record).await?;
+    let (active_profile, stored) = resumo_e_pin(active_record).await?;
     if stored.is_some() {
         return Err(format!(
             "O perfil \"{}\" (ID {}) possui um PIN local configurado. Informe esse PIN para desbloquear ou use \"Esqueci minha senha\" para redefini-lo.",
@@ -1697,8 +1766,7 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     // session instead of issuing another profile query before the actual switch.
     let actor = current_session_profile()?.map(|(_, profile)| profile);
     let profile = fetch_profile_record_by_id(profile_id).await?;
-    let summary = to_profile_summary(profile.clone()).await?;
-    let stored = load_profile_pin_for_record_async(&profile).await?;
+    let (summary, stored) = resumo_e_pin(profile.clone()).await?;
     let provision_admin_pin = stored.is_none() && summary.role == "ADMIN" && !profile.pin_required;
     if stored.is_none() && profile.pin_required {
         return Err("Este perfil exige PIN, mas ele não está configurado neste computador. Peça a um administrador para configurar o PIN em Equipe e acessos, ou use a recuperação de acesso.".to_string());
@@ -1706,7 +1774,7 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     if let Some(ref stored_pin) = stored {
         validate_pin_format(&pin)?;
         check_unlock_lockout(profile_id)?;
-        if !verify_pin(pin.trim(), stored_pin) {
+        if !verify_pin_async(pin.trim(), stored_pin).await {
             record_unlock_failure(profile_id);
             record_security_event("PROFILE_SWITCH_FAILED", actor.as_ref(), "PIN do perfil de destino inválido", false).await;
             return Err("PIN do perfil selecionado inválido".to_string());
@@ -1814,7 +1882,7 @@ pub async fn update_security_profile(profile_id: i32, input: SecurityProfileInpu
 
     let stored = load_profile_pin_async(actor.id).await?;
     if let Some(ref stored_pin) = stored {
-        if !verify_pin(admin_pin.trim(), stored_pin) {
+        if !verify_pin_async(admin_pin.trim(), stored_pin).await {
             spawn_security_event("PROFILE_UPDATE_FAILED", Some(actor.clone()), "PIN do administrador inválido".to_string(), false);
             return Err("PIN do administrador inválido".to_string());
         }
@@ -2138,7 +2206,7 @@ pub async fn deletar_perfil(
 
     let stored = load_profile_pin_async(actor.id).await?;
     if let Some(ref stored_pin) = stored {
-        if !verify_pin(admin_pin.trim(), stored_pin) {
+        if !verify_pin_async(admin_pin.trim(), stored_pin).await {
             spawn_security_event(
                 "PROFILE_DELETE_FAILED",
                 Some(actor.clone()),
@@ -3473,6 +3541,21 @@ mod tests {
         let mut cofre = CofreFalso { remocao_ja_feita: true, ..Default::default() };
         cofre.entradas.insert(profile_keyring_user(2), pin_json("2026-08-12T12:00:00Z"));
         assert!(ler_pin_do_perfil(&mut cofre, &perfil_com_id(2)).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn verify_pin_async_confere_como_verify_pin_fora_do_worker() {
+        let argon = StoredSensitivePin { pin_hash: hash_pin("2580").unwrap(), created_at: Utc::now().to_rfc3339() };
+        assert!(verify_pin_async("2580", &argon).await);
+        assert!(verify_pin_async(" 2580 ", &argon).await);
+        assert!(!verify_pin_async("2581", &argon).await);
+        let salgado = StoredSensitivePin { pin_hash: hash_pin_salted("2580"), created_at: String::new() };
+        assert!(verify_pin_async("2580", &salgado).await);
+        assert!(!verify_pin_async("0000", &salgado).await);
+        let sem_sal = StoredSensitivePin { pin_hash: hash_pin_unsalted("2580"), created_at: String::new() };
+        assert!(verify_pin_async("2580", &sem_sal).await);
+        let invalido = StoredSensitivePin { pin_hash: "$argon2id$quebrado".to_string(), created_at: String::new() };
+        assert!(!verify_pin_async("2580", &invalido).await);
     }
 
     fn build_profile(role: &str, permissions: &[&str]) -> SecurityProfileSummary {
