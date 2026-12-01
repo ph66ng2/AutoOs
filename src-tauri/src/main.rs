@@ -245,6 +245,8 @@ fn main() {
             commands::clientes::contar_clientes_por_filtro,
             commands::clientes::resumo_cliente,
             commands::clientes::buscar_cliente,
+            commands::clientes::listar_historico_equipamentos_cliente,
+            commands::clientes::listar_passagens_historico_cliente,
             commands::clientes::criar_cliente,
             commands::clientes::atualizar_cliente,
             commands::legacy_regularization::previsualizar_vinculo_empresa_perfil,

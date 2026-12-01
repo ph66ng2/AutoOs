@@ -159,6 +159,35 @@ export interface Equipamento {
   forma_pagamento_codigo?: FormaPagamentoCodigo | null;
 }
 
+export interface AparelhoHistorico {
+  chave: string;
+  marca: string;
+  modelo: string;
+  serial: string;
+  passagens: number;
+  servicos_feitos: number;
+  ultima_movimentacao: string;
+  status_atual: string;
+}
+
+export interface PaginaHistoricoCliente {
+  nome: string;
+  total_aparelhos: number;
+  total_os: number;
+  total_servicos: number;
+  total_filtrado: number;
+  pagina: number;
+  por_pagina: number;
+  aparelhos: AparelhoHistorico[];
+}
+
+export interface PaginaPassagensCliente {
+  total: number;
+  pagina: number;
+  por_pagina: number;
+  passagens: Array<Pick<Equipamento, "data_entrada" | "data_saida" | "status" | "defeito_relatado"> & { id: number }>;
+}
+
 /** Evento cronológico exibido no histórico operacional do equipamento. */
 export interface EquipamentoHistoricoEvento {
   tipo: "ETAPA" | "MUDANCA_STATUS" | "CORRECAO_STATUS";
