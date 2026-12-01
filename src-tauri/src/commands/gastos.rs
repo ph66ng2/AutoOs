@@ -239,7 +239,8 @@ pub async fn listar_gastos_variaveis(
     })?;
 
     let query = format!(
-        "{} WHERE DATE_TRUNC('month', data) = DATE_TRUNC('month', make_date($2, $1, 1)) ORDER BY data DESC",
+        // Faixa semiaberta: usa o índice em `data` (DATE_TRUNC na coluna obrigava a ler a tabela toda).
+        "{} WHERE data >= make_date($2, $1, 1) AND data < (make_date($2, $1, 1) + INTERVAL '1 month')::DATE ORDER BY data DESC",
         GASTO_VARIAVEL_SELECT,
     );
     let rows = sqlx::query_as::<_, GastoVariavelRow>(sqlx::AssertSqlSafe(&*query))
