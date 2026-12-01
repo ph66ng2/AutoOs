@@ -683,18 +683,17 @@ pub(crate) fn faixa_de_anos_receita(ano_inicio: i32, ano_fim: i32) -> Result<(St
     Ok((format!("{ano_inicio:04}"), format!("{ano_fim:04}")))
 }
 
-/// Datas de uma OS para o "Movimento da bancada" do Início: só o que a contagem usa.
+/// Totais por data original. A data ainda precisa ser interpretada no fuso da operação.
 #[derive(Debug, serde::Serialize, sqlx::FromRow)]
 pub struct MovimentoBancadaRow {
-    pub status: String,
-    pub data_entrada: Option<String>,
-    pub data_saida: Option<String>,
-    pub data_reprovacao: Option<String>,
+    pub data: String,
+    pub entraram: i64,
+    pub entregues: i64,
+    pub reprovados: i64,
 }
 
-/// Entradas, entregas e reprovações da empresa da sessão com alguma dessas datas entre
-/// `ano_inicio` e `ano_fim` (inclusive), sem paginação: o Início não pode contar só as
-/// últimas 50 OS. O mês no fuso da operação é calculado no frontend (`movimentoDaBancada`).
+/// Entradas, entregas e reprovações da empresa da sessão, agrupadas por data antes do IPC.
+/// Mantém o mesmo recorte pela data gravada; o mês operacional é resolvido no frontend.
 #[tauri::command]
 #[instrument(skip_all, fields(ano_inicio = ano_inicio, ano_fim = ano_fim))]
 pub async fn listar_movimento_bancada(
@@ -706,12 +705,22 @@ pub async fn listar_movimento_bancada(
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
     sqlx::query_as::<_, MovimentoBancadaRow>(
-        "SELECT COALESCE(status, '') AS status, data_entrada, data_saida, data_reprovacao
+        "SELECT movimento.data,
+                COUNT(*) FILTER (WHERE movimento.tipo = 'entrada') AS entraram,
+                COUNT(*) FILTER (WHERE movimento.tipo = 'entrega') AS entregues,
+                COUNT(*) FILTER (WHERE movimento.tipo = 'reprovacao') AS reprovados
            FROM equipamentos
+           CROSS JOIN LATERAL (VALUES
+                ('entrada', data_entrada),
+                ('entrega', CASE WHEN status = 'ENTREGUE' THEN data_saida END),
+                ('reprovacao', data_reprovacao)
+           ) AS movimento(tipo, data)
           WHERE empresa_id = $1
             AND (LEFT(BTRIM(COALESCE(data_entrada, '')), 4) BETWEEN $2 AND $3
               OR LEFT(BTRIM(COALESCE(data_saida, '')), 4) BETWEEN $2 AND $3
-              OR LEFT(BTRIM(COALESCE(data_reprovacao, '')), 4) BETWEEN $2 AND $3)",
+              OR LEFT(BTRIM(COALESCE(data_reprovacao, '')), 4) BETWEEN $2 AND $3)
+            AND movimento.data IS NOT NULL AND movimento.data <> ''
+          GROUP BY movimento.data",
     )
     .bind(empresa_id)
     .bind(inicio)

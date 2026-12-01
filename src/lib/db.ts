@@ -27,6 +27,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { emitirOrcamentoPublicado, type ReferenciaPdfPortal } from "@/lib/portal-documentos";
 import { withSensitiveAccessRetry } from "@/lib/sensitive-action-retry";
 import { reportarFalhaDeComando } from "@/lib/database-health";
+import type { MovimentoBancadaData } from "@/lib/inicio";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
@@ -233,8 +234,8 @@ export const db = {
     return invoke<boolean>("copia_gerencia_da_empresa");
   },
 
-  /** Datas de entrada/entrega/reprovação de todas as OS com movimento nos anos pedidos (Início, sem paginação) → Rust: listar_movimento_bancada */
-  async listarMovimentoBancada(anoInicio: number, anoFim: number, segundoPlano = false): Promise<Pick<Equipamento, "status" | "data_entrada" | "data_saida" | "data_reprovacao">[]> {
+  /** Totais de movimento da bancada por data original nos anos pedidos → Rust: listar_movimento_bancada */
+  async listarMovimentoBancada(anoInicio: number, anoFim: number, segundoPlano = false): Promise<MovimentoBancadaData[]> {
     return invoke("listar_movimento_bancada", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
   },
 

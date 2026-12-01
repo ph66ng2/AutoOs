@@ -43,8 +43,9 @@ beforeEach(() => {
     APROVADO: 4, EM_MANUTENCAO: 2, AGUARDANDO_PECA: 3, PRONTO: 5, ENTREGUE: 40, ABANDONADO: 1,
   });
   mocks.db.listarMovimentoBancada.mockResolvedValue([
-    { status: "ENTREGUE", data_entrada: "2026-11-01", data_saida: "2026-11-22 11:36:00.123456+00", data_reprovacao: null },
-    { status: "REPROVADO", data_entrada: "2026-11-02", data_saida: null, data_reprovacao: "2026-11-10 10:00:00+00" },
+    { data: "2026-11-22", entraram: 2, entregues: 0, reprovados: 0 },
+    { data: "2026-11-22 11:36:00.123456+00", entraram: 0, entregues: 1, reprovados: 0 },
+    { data: "2026-11-10 10:00:00+00", entraram: 0, entregues: 0, reprovados: 1 },
   ]);
 });
 
@@ -72,6 +73,7 @@ describe("Início", () => {
     expect(screen.getByRole("button", { name: /Aguardando peça/ })).toHaveTextContent("3");
     // Em atendimento: tudo menos Entregue e Abandonado.
     expect(screen.getByRole("button", { name: /Em atendimento/ })).toHaveTextContent("32");
+    expect(await screen.findByText("2 entraram hoje")).toBeInTheDocument();
     expect(mocks.db.listarMovimentoBancada).toHaveBeenCalledWith(2024, 2027, false);
   });
 
@@ -174,9 +176,8 @@ describe("Início", () => {
   it("em janeiro o painel mostra só janeiro e compara com dezembro do ano anterior", async () => {
     vi.setSystemTime(new Date("2026-01-05T03:00:00"));
     mocks.db.listarMovimentoBancada.mockResolvedValue([
-      { status: "RECEBIDO", data_entrada: "2025-12-20", data_saida: null, data_reprovacao: null },
-      { status: "RECEBIDO", data_entrada: "2026-01-02", data_saida: null, data_reprovacao: null },
-      { status: "RECEBIDO", data_entrada: "2026-01-03", data_saida: null, data_reprovacao: null },
+      { data: "2025-12-20", entraram: 1, entregues: 0, reprovados: 0 },
+      { data: "2026-01-02", entraram: 2, entregues: 0, reprovados: 0 },
     ]);
     try {
       render(<Dashboard />);
