@@ -890,7 +890,7 @@ async fn connect_and_setup_pool(database_url: &str) -> Result<PgPool, sqlx::Erro
         .idle_timeout(DATABASE_IDLE_TIMEOUT)
         .max_lifetime(Duration::from_secs(30 * 60))
         // O padrão do sqlx (`test_before_acquire = true`) manda um ping a cada
-        // checkout de conexão ociosa: +1 ida e volta em TODO comando. Aqui o
+        // checkout de conexão ociosa: +1 ida e volta em cada comando. Aqui o
         // ping só acontece quando a conexão ficou ociosa mais de 30 s, que é
         // onde está o risco (rede caiu, Windows dormiu/hibernou, troca de
         // Wi-Fi, Supavisor/NAT fechou a conexão parada). Fechamento por
