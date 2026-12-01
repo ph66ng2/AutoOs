@@ -206,6 +206,7 @@ pub(crate) struct StoredSensitivePin {
 #[derive(Debug, Clone, FromRow)]
 struct SecurityProfileRecord {
     id: i32,
+    empresa_id: i32,
     nome: String,
     role: String,
     permissions: String,
@@ -226,7 +227,7 @@ struct SecurityProfileRecord {
 /// Colunas de `SecurityProfileRecord`. Macro para compor SQL estático com `concat!`.
 macro_rules! profile_columns {
     () => {
-        "id, nome, role, permissions, pin_required, ativo, is_default, criado_em, \
+        "id, empresa_id, nome, role, permissions, pin_required, ativo, is_default, criado_em, \
          avatar_icone, avatar_cor, tema, onboarding_concluido_em, tour_permissoes_vistas, \
          email_profissional, atende_tecnico, avisos_desligados"
     };
@@ -1084,66 +1085,73 @@ pub fn require_any_permission(permissions: &[&str]) -> Result<SecurityProfileSum
     Ok(profile)
 }
 
-async fn ensure_default_profile_exists() -> Result<(), String> {
-    let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let row_result = sqlx::query("SELECT COUNT(*) AS total FROM security_profiles WHERE ativo = true")
-        .fetch_one(&pool)
-        .await;
-    let row = match row_result {
-        Ok(row) => row,
-        Err(error) => {
-            error!("Erro ao contar perfis de segurança: {}", error);
-            return Err(db::database_operation_error(error).await);
-        }
-    };
+const EMPRESAS_ATIVAS_PARA_LOGIN_SQL: &str =
+    "SELECT id FROM empresas WHERE LOWER(status) = 'ativo' ORDER BY id LIMIT 2";
 
-    let total: i64 = row.try_get("total").map_err(super::operator_errors::mapear_erro_sql)?;
-    if total == 0 {
-        let permissions = serde_json::to_string(&ALL_PERMISSIONS.iter().map(|value| value.to_string()).collect::<Vec<_>>())
-            .map_err(|e| e.to_string())?;
-        let insert_result = sqlx::query(
-            "INSERT INTO security_profiles (nome, role, permissions, is_default, pin_required) VALUES ($1, $2, $3, true, false)"
-        )
-        .bind("Administrador Local")
-        .bind("ADMIN")
-        .bind(permissions)
-        .execute(&pool)
-        .await;
-        if let Err(error) = insert_result {
-            error!("Erro ao recriar perfil administrador padrão: {}", error);
-            return Err(db::database_operation_error(error).await);
-        }
+static EMPRESA_LOGIN: Mutex<Option<(std::sync::Weak<sqlx::postgres::PgConnectOptions>, i32)>> =
+    Mutex::new(None);
+
+async fn empresa_para_acesso_local(pool: &PgPool) -> Result<i32, String> {
+    if let Some((_, profile)) = current_session_profile()? {
+        return company_id_for_profile(pool, &profile).await;
     }
 
-    let default_row_result = sqlx::query("SELECT COUNT(*) AS total FROM security_profiles WHERE ativo = true AND is_default = true")
-        .fetch_one(&pool)
-        .await;
-    let default_row = match default_row_result {
-        Ok(row) => row,
-        Err(error) => return Err(db::database_operation_error(error).await),
-    };
-    let default_total: i64 = default_row.try_get("total").map_err(super::operator_errors::mapear_erro_sql)?;
-    if default_total == 0 {
-        let update_result = sqlx::query(
-            "UPDATE security_profiles SET is_default = CASE WHEN id = (
-                SELECT id FROM security_profiles WHERE ativo = true ORDER BY id ASC LIMIT 1
-            ) THEN true ELSE false END"
-        )
-        .execute(&pool)
-        .await;
-        if let Err(error) = update_result {
-            return Err(db::database_operation_error(error).await);
-        }
+    // A prova de vínculo do login da empresa vale apenas para o pool em que foi autenticada.
+    let options = pool.connect_options();
+    let empresa_login = EMPRESA_LOGIN.lock()
+        .map_err(|_| "Vínculo da empresa indisponível".to_string())?
+        .as_ref()
+        .filter(|(origem, _)| origem.ptr_eq(&std::sync::Arc::downgrade(&options)))
+        .map(|(_, id)| *id);
+    if let Some(id) = empresa_login {
+        return sqlx::query_scalar("SELECT id FROM empresas WHERE id = $1 AND LOWER(status) = 'ativo'")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(super::operator_errors::mapear_erro_sql)?
+            .ok_or_else(|| "A empresa desta instalação não está ativa.".to_string());
     }
 
-    Ok(())
+    let empresas = sqlx::query_scalar(EMPRESAS_ATIVAS_PARA_LOGIN_SQL)
+        .fetch_all(pool)
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)?;
+    match empresas.as_slice() {
+        [id] => Ok(*id),
+        [] => Err("Nenhuma empresa aprovada está disponível nesta instalação.".to_string()),
+        _ => Err("Identifique a empresa desta instalação antes de acessar os perfis.".to_string()),
+    }
 }
 
-async fn mark_profile_pin_required(profile_id: i32) -> Result<(), String> {
-    let pool = get_pool().await.map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE security_profiles SET pin_required = true WHERE id = $1")
-        .bind(profile_id).execute(&pool).await
+macro_rules! escopo_perfil_sql {
+    () => {
+        "empresa_id = $1 AND EXISTS (
+            SELECT 1 FROM empresas WHERE id = $1 AND LOWER(status) = 'ativo'
+        )"
+    };
+}
+
+const MARCAR_PIN_OBRIGATORIO_SQL: &str = "UPDATE security_profiles SET pin_required = true
+    WHERE empresa_id = $1 AND id = $2 AND ativo
+      AND (NOT $3 OR NOT pin_required)
+      AND EXISTS (SELECT 1 FROM empresas WHERE id = $1 AND LOWER(status) = 'ativo')";
+
+async fn mark_profile_pin_required(
+    conn: &mut sqlx::PgConnection,
+    empresa_id: i32,
+    profile_id: i32,
+    primeiro_pin: bool,
+) -> Result<(), String> {
+    let result = sqlx::query(MARCAR_PIN_OBRIGATORIO_SQL)
+        .bind(empresa_id)
+        .bind(profile_id)
+        .bind(primeiro_pin)
+        .execute(conn)
+        .await
         .map_err(super::operator_errors::mapear_erro_sql)?;
+    if result.rows_affected() != 1 {
+        return Err("Perfil indisponível para configurar o PIN nesta empresa.".to_string());
+    }
     Ok(())
 }
 
@@ -1177,78 +1185,65 @@ pub async fn listar_tecnicos_da_empresa() -> Result<Vec<TecnicoDaEmpresa>, Strin
 }
 
 async fn fetch_profile_records_with_scope(include_inactive: bool) -> Result<Vec<SecurityProfileRecord>, String> {
-    ensure_default_profile_exists().await?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let mut query_builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(
-        concat!("SELECT ", profile_columns!(), " FROM security_profiles"),
-    );
-
-    if !include_inactive {
-        query_builder.push(" WHERE ativo = true");
-    }
-
-    query_builder.push(" ORDER BY ativo DESC, is_default DESC, nome ASC");
-
-    let profiles_result = query_builder
-        .build_query_as::<SecurityProfileRecord>()
+    let empresa_id = empresa_para_acesso_local(&pool).await?;
+    sqlx::query_as(concat!(
+        "SELECT ", profile_columns!(), " FROM security_profiles WHERE ",
+        escopo_perfil_sql!(), " AND ($2 OR ativo) ORDER BY ativo DESC, is_default DESC, nome ASC"
+    ))
+        .bind(empresa_id)
+        .bind(include_inactive)
         .fetch_all(&pool)
-        .await;
-    match profiles_result {
-        Ok(profiles) => Ok(profiles),
-        Err(error) => {
-            error!("Erro ao listar perfis de segurança: {}", error);
-            Err(db::database_operation_error(error).await)
-        }
-    }
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)
 }
 
 async fn fetch_profile_records() -> Result<Vec<SecurityProfileRecord>, String> {
     fetch_profile_records_with_scope(false).await
 }
 
-async fn fetch_active_profile_record() -> Result<SecurityProfileRecord, String> {
-    let mut profiles = fetch_profile_records().await?;
-    profiles
-        .iter()
+fn select_active_profile(records: &[SecurityProfileRecord]) -> Result<SecurityProfileRecord, String> {
+    records.iter()
         .find(|profile| profile.id == SELECTED_PROFILE_ID.load(Ordering::Relaxed))
-        .or_else(|| profiles.iter().find(|profile| profile.is_default))
+        .or_else(|| records.iter().find(|profile| profile.is_default))
+        .or_else(|| records.first())
         .cloned()
-        .or_else(|| profiles.drain(..).next())
         .ok_or_else(|| "Nenhum perfil de segurança ativo encontrado".to_string())
+}
+
+async fn fetch_active_profile_record() -> Result<SecurityProfileRecord, String> {
+    select_active_profile(&fetch_profile_records().await?)
+}
+
+async fn fetch_scoped_profile(
+    pool: &PgPool,
+    empresa_id: i32,
+    profile_id: i32,
+    include_inactive: bool,
+) -> Result<SecurityProfileRecord, String> {
+    sqlx::query_as(concat!(
+        "SELECT ", profile_columns!(), " FROM security_profiles WHERE ",
+        escopo_perfil_sql!(), " AND id = $2 AND ($3 OR ativo)"
+    ))
+        .bind(empresa_id)
+        .bind(profile_id)
+        .bind(include_inactive)
+        .fetch_optional(pool)
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)?
+        .ok_or_else(|| "Perfil de segurança não encontrado nesta empresa".to_string())
 }
 
 async fn fetch_profile_record_by_id(profile_id: i32) -> Result<SecurityProfileRecord, String> {
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let profile = sqlx::query_as::<_, SecurityProfileRecord>(
-        concat!("SELECT ", profile_columns!(), " FROM security_profiles WHERE id = $1 AND ativo = true"),
-    )
-    .bind(profile_id)
-    .fetch_optional(&pool)
-    .await;
-    let profile = match profile {
-        Ok(profile) => profile,
-        Err(e) => {
-            error!("Erro ao buscar perfil de segurança {}: {}", profile_id, e);
-            return Err(db::database_operation_error(e).await);
-        }
-    };
-    profile
-    .ok_or_else(|| "Perfil de segurança não encontrado".to_string())
+    let empresa_id = empresa_para_acesso_local(&pool).await?;
+    fetch_scoped_profile(&pool, empresa_id, profile_id, false).await
 }
 
 async fn fetch_profile_record_by_id_any(profile_id: i32) -> Result<SecurityProfileRecord, String> {
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    sqlx::query_as::<_, SecurityProfileRecord>(
-        concat!("SELECT ", profile_columns!(), " FROM security_profiles WHERE id = $1"),
-    )
-    .bind(profile_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao buscar perfil de segurança {}: {}", profile_id, e);
-        super::operator_errors::mapear_erro_sql(e)
-    })?
-    .ok_or_else(|| "Perfil de segurança não encontrado".to_string())
+    let empresa_id = empresa_para_acesso_local(&pool).await?;
+    fetch_scoped_profile(&pool, empresa_id, profile_id, true).await
 }
 
 /// Resultado da consulta única ao cofre em cada status. Só leitura.
@@ -1390,8 +1385,8 @@ fn selection_changed_since(selected_at_start: i32) -> bool {
 async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveAccessStatus>, String> {
     refresh_inactivity_config_if_needed().await;
     let selected_at_start = SELECTED_PROFILE_ID.load(Ordering::Relaxed);
-    let active_profile = fetch_active_profile_record().await?;
     let records = fetch_profile_records().await?;
+    let active_profile = select_active_profile(&records)?;
 
     // O cofre é consultado uma única vez por status, fora do worker async e com limite de tempo.
     // Se estiver travado, o status sai marcado em vez de repetir um prompt do sistema por perfil.
@@ -1403,7 +1398,10 @@ async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveA
             // O PIN legado vale para o perfil ativo: ele passa a exigir PIN em todos os computadores.
             // A marcação no banco vem ANTES da cópia: se a gravação no cofre estourar o limite e
             // terminar depois, o perfil já está marcado e nenhum computador abre sem PIN.
-            mark_profile_pin_required(active_id).await?;
+            let pool = get_pool().await.map_err(|e| e.to_string())?;
+            let mut conn = pool.acquire().await.map_err(super::operator_errors::mapear_erro_sql)?;
+            mark_profile_pin_required(&mut conn, active_profile.empresa_id, active_id, false).await?;
+            drop(conn);
             match run_keyring_blocking(KEYRING_READ_TIMEOUT, move || copiar_pin_legado(active_id)).await {
                 Ok(()) => {
                     consulta.com_pin.insert(active_id);
@@ -1533,8 +1531,12 @@ pub async fn configure_sensitive_pin(pin: String, current_pin: Option<String>) -
     if pin.trim().is_empty() {
         return Err("Informe um PIN de 4 a 8 dígitos.".to_string());
     }
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    let primeiro_pin = !active_record.pin_required && !active_profile.pin_configured;
+    mark_profile_pin_required(&mut tx, active_record.empresa_id, active_profile.id, primeiro_pin).await?;
     store_profile_pin(active_profile.id, &pin)?;
-    mark_profile_pin_required(active_profile.id).await?;
+    tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
     reset_unlock_attempts(active_profile.id);
     unlock_session(active_profile.clone())?;
     record_security_event("PIN_CHANGED", Some(&active_profile), "PIN do perfil ativo atualizado", true).await;
@@ -1637,7 +1639,9 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     // The actor is only used for the audit event. Read it from the current
     // session instead of issuing another profile query before the actual switch.
     let actor = current_session_profile()?.map(|(_, profile)| profile);
-    let profile = fetch_profile_record_by_id(profile_id).await?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = empresa_para_acesso_local(&pool).await?;
+    let profile = fetch_scoped_profile(&pool, empresa_id, profile_id, false).await?;
     let summary = to_profile_summary(profile.clone()).await?;
     let stored = load_profile_pin_for_record_async(&profile).await?;
     let provision_admin_pin = stored.is_none() && summary.role == "ADMIN" && !profile.pin_required;
@@ -1669,8 +1673,10 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     // A troca pertence somente a esta instância do aplicativo. Nunca altera
     // is_default no banco compartilhado nem os timestamps de outros perfis.
     if provision_admin_pin {
+        let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
+        mark_profile_pin_required(&mut tx, profile.empresa_id, profile_id, true).await?;
         store_profile_pin(profile_id, &pin)?;
-        mark_profile_pin_required(profile_id).await?;
+        tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
     }
 
     reset_unlock_attempts(profile_id);
@@ -1709,15 +1715,17 @@ pub async fn create_security_profile(input: SecurityProfileInput, pin: String) -
     let permissions_json = serde_json::to_string(&permissions).map_err(|e| e.to_string())?;
 
     let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = company_id_for_profile(&pool, &actor).await?;
     let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
     let row = sqlx::query(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, email_profissional, atende_tecnico, atualizado_em)
-         VALUES ($1, $2, $3, true, false, $4, $5, $6, NOW()) RETURNING id"
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, email_profissional, atende_tecnico, atualizado_em)
+         VALUES ($1, $2, $3, true, false, $4, $5, $6, $7, NOW()) RETURNING id"
     )
     .bind(nome)
     .bind(&role)
     .bind(&permissions_json)
     .bind(!pin.trim().is_empty())
+    .bind(empresa_id)
     .bind(&email)
     .bind(input.atende_tecnico)
     .fetch_one(&mut *tx)
@@ -1930,12 +1938,16 @@ pub async fn redefinir_pin_via_db(
 
     validate_new_pin(&new_pin)?;
 
-    let profile = to_profile_summary(fetch_profile_record_by_id(profile_id).await?).await?;
+    let record = fetch_profile_record_by_id(profile_id).await?;
+    let profile = to_profile_summary(record.clone()).await?;
     if new_pin.trim().is_empty() {
         return Err("Informe um PIN de 4 a 8 dígitos.".to_string());
     }
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    mark_profile_pin_required(&mut tx, record.empresa_id, profile_id, false).await?;
     store_profile_pin(profile_id, &new_pin)?;
-    mark_profile_pin_required(profile_id).await?;
+    tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
 
     record_security_event(
         "PIN_RECOVERY_SUCCESS",
@@ -2009,8 +2021,6 @@ pub async fn deactivate_security_profile(profile_id: i32) -> Result<SensitiveAcc
         error!("Erro ao desativar perfil de segurança {}: {}", profile_id, e);
         super::operator_errors::mapear_erro_sql(e)
     })?;
-
-    ensure_default_profile_exists().await?;
 
     if actor.id == profile_id {
         clear_session()?;
@@ -2358,11 +2368,12 @@ pub async fn login_empresa(
     match status.as_str() {
         "pendente" => Err("Conta pendente de aprovação".to_string()),
         "suspenso" => Err("Conta suspensa".to_string()),
-        "ativo" => Ok(LoginEmpresaResult {
-            empresa_id,
-            nome,
-            status,
-        }),
+        "ativo" => {
+            let mut vinculo = EMPRESA_LOGIN.lock()
+                .map_err(|_| "Vínculo da empresa indisponível".to_string())?;
+            *vinculo = Some((std::sync::Arc::downgrade(&pool.connect_options()), empresa_id));
+            Ok(LoginEmpresaResult { empresa_id, nome, status })
+        }
         _ => Err("Status da conta inválido".to_string()),
     }
 }
@@ -2838,6 +2849,7 @@ pub async fn ativar_perfil_com_codigo(
         .map_err(|_| ATIVACAO_OCUPADA_MESSAGE.to_string())?;
 
     let record = fetch_profile_record_by_id(profile_id).await?;
+    let empresa_id = record.empresa_id;
     let summary = to_profile_summary(record).await?;
     let codigo = normalizar_codigo_acesso(&codigo);
     let pool = get_pool().await.map_err(|e| e.to_string())?;
@@ -2885,7 +2897,9 @@ pub async fn ativar_perfil_com_codigo(
         }
     }
 
-    mark_profile_pin_required(profile_id).await?;
+    let mut conn = pool.acquire().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    mark_profile_pin_required(&mut conn, empresa_id, profile_id, false).await?;
+    drop(conn);
     reset_unlock_attempts(profile_id);
     let summary = to_profile_summary(fetch_profile_record_by_id(profile_id).await?).await?;
     unlock_session(summary.clone())?;
@@ -2991,6 +3005,57 @@ pub async fn listar_minhas_acoes(limit: Option<i32>) -> Result<Vec<SecurityAudit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn primeiro_pin_exige_empresa_aprovada_e_perfil_da_instalacao() {
+        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+            return;
+        }
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(5470)
+            .database("qa_fixo")
+            .username("postgres");
+        let pool = PgPool::connect_with(options).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        for sql in [
+            "CREATE TEMP TABLE empresas (id integer PRIMARY KEY, status text)",
+            "CREATE TEMP TABLE security_profiles (
+                id integer PRIMARY KEY, empresa_id integer, ativo boolean, pin_required boolean
+            )",
+            "INSERT INTO empresas VALUES (1, 'ativo'), (2, 'pendente'), (3, 'suspenso')",
+            "INSERT INTO security_profiles VALUES
+                (11, 1, true, false), (22, 2, true, false), (33, 3, true, false),
+                (44, 1, false, false), (55, NULL, true, false)",
+        ] {
+            sqlx::query(sql).execute(&mut *tx).await.unwrap();
+        }
+
+        let empresas: Vec<i32> = sqlx::query_scalar(EMPRESAS_ATIVAS_PARA_LOGIN_SQL)
+            .fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(empresas, [1]);
+
+        let visiveis: Vec<i32> = sqlx::query_scalar(concat!(
+            "SELECT id FROM security_profiles WHERE ", escopo_perfil_sql!(), " AND ativo"
+        ))
+            .bind(1).fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(visiveis, [11]);
+
+        for (empresa, perfil) in [(1, 22), (2, 22), (3, 33), (1, 44), (1, 55)] {
+            assert!(mark_profile_pin_required(&mut tx, empresa, perfil, true).await.is_err());
+        }
+        assert!(mark_profile_pin_required(&mut tx, 1, 11, true).await.is_ok());
+        assert!(mark_profile_pin_required(&mut tx, 1, 11, true).await.is_err());
+
+        sqlx::query("UPDATE empresas SET status = 'ativo' WHERE id = 2")
+            .execute(&mut *tx).await.unwrap();
+        let empresas: Vec<i32> = sqlx::query_scalar(EMPRESAS_ATIVAS_PARA_LOGIN_SQL)
+            .fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(empresas, [1, 2]);
+        assert!(mark_profile_pin_required(&mut tx, 1, 22, true).await.is_err());
+        assert!(mark_profile_pin_required(&mut tx, 2, 22, true).await.is_ok());
+        tx.rollback().await.unwrap();
+    }
 
     #[test]
     fn tecnicos_da_empresa_so_da_empresa_ativos_e_que_atendem() {
@@ -3247,6 +3312,7 @@ mod tests {
     fn stale_keyring_pin_is_detected_when_profile_id_is_reused() {
         let profile = SecurityProfileRecord {
             id: 1,
+            empresa_id: 1,
             nome: "Administrador Local".to_string(),
             role: "ADMIN".to_string(),
             permissions: "[]".to_string(),
