@@ -605,7 +605,7 @@ pub struct ProdutoRow {
 }
 
 /// Quantos itens ativos há em uma categoria de estoque.
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Serialize, Deserialize, FromRow)]
 pub struct ContagemCategoriaEstoque {
     pub categoria: String,
     pub total: i64,
@@ -631,7 +631,7 @@ pub struct ResumoEstoque {
 }
 
 /// Quantos orçamentos de insumos há em cada situação.
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Serialize, Deserialize, FromRow)]
 pub struct ContagemStatusOrcamento {
     pub status: String,
     pub total: i64,
