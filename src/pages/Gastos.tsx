@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { CalendarDays, ChevronRight, DollarSign, Download, Eye, EyeOff, Plus, RefreshCw } from "lucide-react";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { COR_ENTRA, COR_FIXO, CartaoNumero, CartaoVariaveis, ComposicaoGastos, GraficoFaturamento, LancamentosDoMes, MedidorTracos, PesoNoFaturamento, PorCategoria } from "@/components/financas/PainelFinancas";
@@ -29,10 +29,21 @@ import { GastosFormFixo } from "@/components/gastos/GastosFormFixo";
 import { GastosFormVariavel } from "@/components/gastos/GastosFormVariavel";
 import { PageHeader } from "@/components/PageHeader";
 
+/** Os últimos 36 meses do seletor, do mais recente ao mais antigo. */
+function opcoesDeMes(hoje: Date) {
+  return Array.from({ length: 36 }, (_, indice) => {
+    const data = new Date(hoje.getFullYear(), hoje.getMonth() - indice, 1);
+    return { mes: data.getMonth() + 1, ano: data.getFullYear() };
+  });
+}
+
 export default function Gastos() {
-  const now = new Date();
-  const [mes, setMes] = useState(now.getMonth() + 1);
-  const [ano, setAno] = useState(now.getFullYear());
+  const hoje = new Date();
+  const mesCorrente = hoje.getFullYear() * 12 + hoje.getMonth();
+  // Recalcula só quando vira o mês.
+  const opcoesMes = useMemo(() => opcoesDeMes(hoje), [mesCorrente]);
+  const [mes, setMes] = useState(hoje.getMonth() + 1);
+  const [ano, setAno] = useState(hoje.getFullYear());
 
   const [fixoDialogOpen, setFixoDialogOpen] = useState(false);
   const [variavelDialogOpen, setVariavelDialogOpen] = useState(false);
@@ -65,7 +76,9 @@ export default function Gastos() {
   const loading = loadingFixos || loadingVariaveis;
   const error = errorFixos || errorVariaveis;
   const lancamentosProntos = !loadingFixos && !loadingVariaveis && !errorFixos && !errorVariaveis;
-  const totais = totaisDoMes(gastosFixos, gastosVariaveis);
+  // Derivados memoizados: abrir um diálogo ou alternar "ocultar" não refaz as contas nem
+  // redesenha os painéis que não mudaram (os painéis são React.memo).
+  const totais = useMemo(() => totaisDoMes(gastosFixos, gastosVariaveis), [gastosFixos, gastosVariaveis]);
   const { meses, anterior, loading: loadingAno, error: erroAno, recarregar: recarregarAno } = useFinancasAno(ano, totais.fixo);
 
   const recarregarTudo = useCallback(() => {
@@ -96,7 +109,7 @@ export default function Gastos() {
     setVariavelDialogOpen(true);
   }
 
-  async function abrirEditarFixo(gasto: GastoFixo) {
+  const abrirEditarFixo = useCallback(async (gasto: GastoFixo) => {
     const liberado = await ensureSensitiveAccess({
       title: "Editar gasto fixo",
       description: "Informe o PIN para alterar gasto fixo.",
@@ -105,9 +118,9 @@ export default function Gastos() {
     if (!liberado) return;
     setEditandoFixo(gasto);
     setFixoDialogOpen(true);
-  }
+  }, [ensureSensitiveAccess]);
 
-  async function abrirEditarVariavel(gasto: GastoVariavel) {
+  const abrirEditarVariavel = useCallback(async (gasto: GastoVariavel) => {
     const liberado = await ensureSensitiveAccess({
       title: "Editar gasto variável",
       description: "Informe o PIN para alterar gasto variável.",
@@ -116,7 +129,7 @@ export default function Gastos() {
     if (!liberado) return;
     setEditandoVariavel(gasto);
     setVariavelDialogOpen(true);
-  }
+  }, [ensureSensitiveAccess]);
 
   async function onSaveFixo(data: Omit<GastoFixo, "id">) {
     setSalvando(true);
@@ -165,15 +178,14 @@ export default function Gastos() {
   const saldo = faturadoMes - totais.total;
   const mesAnterior = mes === 1 ? anterior[11] : meses[mes - 2];
   const saldoAnterior = mesAnterior ? mesAnterior.faturado - mesAnterior.fixo - mesAnterior.variavel : null;
-  const media = mediaVariavelAnterior([...anterior, ...meses], mes, ano);
-  const maiorVariavel = Math.max(0, ...[...anterior, ...meses].filter((m) => !m.futuro).map((m) => m.variavel));
-  const categorias = categoriasDoMes(gastosFixos, gastosVariaveis);
-  const maior = maiorCategoria(categorias);
-  const opcoesMes = Array.from({ length: 36 }, (_, indice) => {
-    const data = new Date(now.getFullYear(), now.getMonth() - indice, 1);
-    return { mes: data.getMonth() + 1, ano: data.getFullYear() };
-  });
-  const anosDisponiveis = [...new Set(opcoesMes.map((opcao) => opcao.ano))];
+  const media = useMemo(() => mediaVariavelAnterior([...anterior, ...meses], mes, ano), [anterior, meses, mes, ano]);
+  const maiorVariavel = useMemo(() => Math.max(0, ...[...anterior, ...meses].filter((m) => !m.futuro).map((m) => m.variavel)), [anterior, meses]);
+  const categorias = useMemo(() => categoriasDoMes(gastosFixos, gastosVariaveis), [gastosFixos, gastosVariaveis]);
+  const maior = useMemo(() => maiorCategoria(categorias), [categorias]);
+  const onEditarFixo = useCallback((g: GastoFixo) => void abrirEditarFixo(g), [abrirEditarFixo]);
+  const onEditarVariavel = useCallback((g: GastoVariavel) => void abrirEditarVariavel(g), [abrirEditarVariavel]);
+  const abrirTodas = useCallback(() => setTodasAbertas(true), []);
+  const anosDisponiveis = useMemo(() => [...new Set(opcoesMes.map((opcao) => opcao.ano))], [opcoesMes]);
 
   async function baixarCsv() {
     if (!lancamentosProntos) {
@@ -345,9 +357,9 @@ export default function Gastos() {
             fixos={gastosFixos}
             variaveis={gastosVariaveis}
             ocultar={ocultar}
-            onEditarFixo={(g) => void abrirEditarFixo(g)}
-            onEditarVariavel={(g) => void abrirEditarVariavel(g)}
-            onVerTodas={() => setTodasAbertas(true)}
+            onEditarFixo={onEditarFixo}
+            onEditarVariavel={onEditarVariavel}
+            onVerTodas={abrirTodas}
           />
         </div>
 
