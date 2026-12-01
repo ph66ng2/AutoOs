@@ -1176,30 +1176,56 @@ pub async fn listar_tecnicos_da_empresa() -> Result<Vec<TecnicoDaEmpresa>, Strin
         .map_err(super::operator_errors::mapear_erro_sql)
 }
 
-async fn fetch_profile_records_with_scope(include_inactive: bool) -> Result<Vec<SecurityProfileRecord>, String> {
-    ensure_default_profile_exists().await?;
-    let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let mut query_builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(
-        concat!("SELECT ", profile_columns!(), " FROM security_profiles"),
-    );
-
-    if !include_inactive {
-        query_builder.push(" WHERE ativo = true");
+fn profile_records_need_default_repair(
+    profiles: &[SecurityProfileRecord],
+    include_inactive: bool,
+) -> bool {
+    let active_profiles = profiles.iter().filter(|profile| !include_inactive || profile.ativo);
+    let mut has_active = false;
+    let mut has_active_default = false;
+    for profile in active_profiles {
+        has_active = true;
+        has_active_default |= profile.is_default;
     }
+    !has_active || !has_active_default
+}
 
-    query_builder.push(" ORDER BY ativo DESC, is_default DESC, nome ASC");
-
-    let profiles_result = query_builder
-        .build_query_as::<SecurityProfileRecord>()
-        .fetch_all(&pool)
-        .await;
-    match profiles_result {
-        Ok(profiles) => Ok(profiles),
+async fn fetch_profile_records_with_scope(
+    include_inactive: bool,
+) -> Result<Vec<SecurityProfileRecord>, String> {
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let fetch_profiles = || async {
+        let mut query_builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            concat!("SELECT ", profile_columns!(), " FROM security_profiles"),
+        );
+        if !include_inactive {
+            query_builder.push(" WHERE ativo = true");
+        }
+        query_builder.push(" ORDER BY ativo DESC, is_default DESC, nome ASC");
+        query_builder
+            .build_query_as::<SecurityProfileRecord>()
+            .fetch_all(&pool)
+            .await
+    };
+    let mut profiles = match fetch_profiles().await {
+        Ok(profiles) => profiles,
         Err(error) => {
             error!("Erro ao listar perfis de segurança: {}", error);
-            Err(db::database_operation_error(error).await)
+            return Err(db::database_operation_error(error).await);
         }
+    };
+    if profile_records_need_default_repair(&profiles, include_inactive) {
+        // Reuse the existing insert/update and error handling, then return the repaired rows.
+        ensure_default_profile_exists().await?;
+        profiles = match fetch_profiles().await {
+            Ok(profiles) => profiles,
+            Err(error) => {
+                error!("Erro ao listar perfis de segurança: {}", error);
+                return Err(db::database_operation_error(error).await);
+            }
+        };
     }
+    Ok(profiles)
 }
 
 async fn fetch_profile_records() -> Result<Vec<SecurityProfileRecord>, String> {
@@ -3270,6 +3296,27 @@ mod tests {
             atende_tecnico: false,
             avisos_desligados: Vec::new(),
         }
+    }
+
+    #[test]
+    fn profile_records_repair_decision_respects_scope_and_default() {
+        let active_default = perfil_registrado();
+        let active_without_default = SecurityProfileRecord {
+            is_default: false,
+            ..perfil_registrado()
+        };
+        let inactive_default = SecurityProfileRecord {
+            ativo: false,
+            ..perfil_registrado()
+        };
+
+        assert!(profile_records_need_default_repair(&[], false));
+        assert!(profile_records_need_default_repair(&[active_without_default], false));
+        assert!(!profile_records_need_default_repair(&[active_default.clone()], false));
+        // Com include_inactive=false, a consulta já filtrou ativos; todas as linhas são ativas.
+        assert!(!profile_records_need_default_repair(&[inactive_default.clone()], false));
+        assert!(!profile_records_need_default_repair(&[inactive_default.clone(), active_default], true));
+        assert!(profile_records_need_default_repair(&[inactive_default], true));
     }
 
     #[test]
