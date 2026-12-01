@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, ChevronDown, Plus, Printer, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,13 @@ import { formatDatePtBr } from "@/lib/date-utils";
 import { cn } from "@/lib/utils";
 import { CarregandoSkeleton, SkeletonLista } from "@/components/ui/skeleton";
 
+import { PaginationControls } from "@/components/ui/pagination-controls";
+import { paginateItems, totalPages } from "@/lib/pagination";
+
+const APARELHOS_POR_PAGINA = 25;
+const PASSAGENS_POR_PAGINA = 25;
+const formatoMovimentacao = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Bahia" });
+
 const COLUNAS = "md:grid md:grid-cols-[minmax(0,1fr)_6.5rem_7.5rem_9.5rem_11rem_1.25rem] md:items-center md:gap-4";
 
 /** atualizado_em vem do PostgreSQL como texto ("2026-11-16 15:30:00.12+00"); data só, no fuso de Salvador. */
@@ -21,7 +28,7 @@ function dataDaMovimentacao(valor: string): string {
   const instante = new Date(valor.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00"));
   return Number.isNaN(instante.getTime())
     ? formatDatePtBr(valor.slice(0, 10), "—")
-    : instante.toLocaleDateString("pt-BR", { timeZone: "America/Bahia" });
+    : formatoMovimentacao.format(instante);
 }
 
 function plural(n: number, um: string, varios: string) {
@@ -30,13 +37,20 @@ function plural(n: number, um: string, varios: string) {
 
 /** Todos os aparelhos que o cliente já trouxe, com quantas vezes cada um passou pela assistência. */
 export default function ClienteEquipamentos() {
-  const navigate = useNavigate();
   const { id } = useParams();
   const clienteId = id && /^\d+$/.test(id) ? Number(id) : null;
+  return <HistoricoCliente key={clienteId} clienteId={clienteId} />;
+}
+
+function HistoricoCliente({ clienteId }: { clienteId: number | null }) {
+  const navigate = useNavigate();
   const { cliente, aparelhos, totalOs, loading, error, recarregar } = useHistoricoEquipamentosCliente(clienteId);
   const [abertos, setAbertos] = useState<Set<string>>(new Set());
 
-  const servicos = aparelhos.reduce((soma, a) => soma + a.servicosFeitos, 0);
+  const [pagina, setPagina] = useState(1);
+  const paginas = totalPages(aparelhos.length, APARELHOS_POR_PAGINA);
+  const paginaExibida = Math.min(pagina, paginas);
+  const servicos = useMemo(() => aparelhos.reduce((soma, a) => soma + a.servicosFeitos, 0), [aparelhos]);
   const nome = cliente ? nomeExibicaoCliente(cliente) : "";
 
   function alternar(chave: string) {
@@ -96,7 +110,7 @@ export default function ClienteEquipamentos() {
                 <span />
               </div>
               <ul className="divide-y">
-                {aparelhos.map((aparelho) => (
+                {paginateItems(aparelhos, paginaExibida, APARELHOS_POR_PAGINA).map((aparelho) => (
                   <LinhaAparelho
                     key={aparelho.chave}
                     aparelho={aparelho}
@@ -106,6 +120,15 @@ export default function ClienteEquipamentos() {
                   />
                 ))}
               </ul>
+              <PaginationControls
+                className="border-t px-5 pt-3"
+                label="Páginas de equipamentos"
+                page={paginaExibida}
+                totalPages={paginas}
+                totalItems={aparelhos.length}
+                pageSize={APARELHOS_POR_PAGINA}
+                onPageChange={setPagina}
+              />
             </>
           )}
         </CardContent>
@@ -125,6 +148,9 @@ function LinhaAparelho({
   onAlternar: () => void;
   onAbrirOs: (osId: number) => void;
 }) {
+  const [pagina, setPagina] = useState(1);
+  const paginas = totalPages(aparelho.passagens.length, PASSAGENS_POR_PAGINA);
+  const paginaExibida = Math.min(pagina, paginas);
   const painelId = `passagens-${aparelho.chave}`;
   return (
     <li>
@@ -157,7 +183,7 @@ function LinhaAparelho({
       {aberto && (
         <div id={painelId} className="bg-muted/40 px-5 py-3">
           <ol className="space-y-1.5">
-            {aparelho.passagens.map((os) => (
+            {paginateItems(aparelho.passagens, paginaExibida, PASSAGENS_POR_PAGINA).map((os) => (
               <li key={os.id}>
                 <button
                   type="button"
@@ -175,6 +201,15 @@ function LinhaAparelho({
               </li>
             ))}
           </ol>
+          <PaginationControls
+            className="pt-3"
+            label="Páginas de passagens"
+            page={paginaExibida}
+            totalPages={paginas}
+            totalItems={aparelho.passagens.length}
+            pageSize={PASSAGENS_POR_PAGINA}
+            onPageChange={setPagina}
+          />
         </div>
       )}
     </li>

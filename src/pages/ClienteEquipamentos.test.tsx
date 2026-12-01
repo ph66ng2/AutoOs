@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import ClienteEquipamentos from "./ClienteEquipamentos";
 
@@ -46,6 +46,27 @@ describe("ClienteEquipamentos", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /OS 12/ }));
     expect(await screen.findByText("Detalhes da OS aberta")).toBeInTheDocument();
+  });
+
+  it("pagina aparelhos e passagens sem refazer a leitura ou reduzir os totais", async () => {
+    dbMocks.listarHistoricoEquipamentosCliente.mockClear();
+    dbMocks.buscarCliente.mockResolvedValue({ id: 7, tipo_pessoa: "PF", nome: "Sônia Reis" });
+    dbMocks.listarHistoricoEquipamentosCliente.mockResolvedValue([
+      ...Array.from({ length: 25 }, (_, i) => os(i + 1, `Único-${i}`, "ENTREGUE", "2026-01-01")),
+      ...Array.from({ length: 26 }, (_, i) => os(i + 100, "Repetido", "ENTREGUE", "2026-02-01")),
+    ]);
+    renderPagina();
+    expect(await screen.findByText("26 equipamentos · 51 passagens pela assistência · 0 serviços feitos")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { expanded: false })).toHaveLength(25);
+    fireEvent.click(screen.getByRole("button", { name: /Repetido/ }));
+    expect(screen.queryByRole("button", { name: /OS 100/ })).not.toBeInTheDocument();
+    const passagens = screen.getByRole("navigation", { name: "Páginas de passagens" });
+    fireEvent.click(within(passagens).getByRole("button", { name: "Ir para página 2" }));
+    expect(screen.getByRole("button", { name: /OS 100/ })).toBeInTheDocument();
+    const equipamentos = screen.getByRole("navigation", { name: "Páginas de equipamentos" });
+    fireEvent.click(within(equipamentos).getByRole("button", { name: "Ir para página 2" }));
+    expect(screen.getAllByRole("button", { expanded: false })).toHaveLength(1);
+    expect(dbMocks.listarHistoricoEquipamentosCliente).toHaveBeenCalledTimes(1);
   });
 
   it("cliente sem equipamentos mostra o estado vazio", async () => {
