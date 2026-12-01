@@ -1,3 +1,4 @@
+import { IS_SAAS_BUILD } from "@/lib/runtime-mode";
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║  Configuracoes.tsx — Página de Configurações do Sistema      ║
@@ -201,7 +202,7 @@ export default function Configuracoes() {
   }
 
   async function loadBackupToolsStatus() {
-    if (!canManageProfiles) {
+    if (IS_SAAS_BUILD || !canManageProfiles) {
       setBackupToolsStatus(null);
       setBackupError(null);
       return;
@@ -565,7 +566,7 @@ export default function Configuracoes() {
     }
   }
 
-  async function restaurarBackupBanco() {
+  async function restaurarBackupBanco(adminPin: string) {
     if (!restoreFilePath.trim()) {
       setRestoreError("Informe o caminho completo do arquivo de backup.");
       return;
@@ -595,7 +596,7 @@ export default function Configuracoes() {
     setRestoreMessage(null);
 
     try {
-      const result = await db.restaurarBackupPostgres(restoreFilePath.trim());
+      const result = await db.restaurarBackupPostgres(restoreFilePath.trim(), restoreConfirmText, adminPin);
       setRestoreMessage(`Restore concluído via ${result.restored_with} em ${new Date(result.restored_at).toLocaleString("pt-BR")}.`);
       setRestoreConfirmText("");
       await loadSchemaStatus();
@@ -760,6 +761,7 @@ export default function Configuracoes() {
 
         {canManageProfiles && (
           <ConfiguracoesTabInfra
+            key={`${tab}:${accessStatus?.active_profile_id ?? ""}`}
             canManageProfiles={canManageProfiles}
             schemaLoading={schemaLoading}
             schemaStatus={schemaStatus}

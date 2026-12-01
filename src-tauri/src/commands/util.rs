@@ -6,7 +6,8 @@
 //! ╚══════════════════════════════════════════════════════════════╝
 
 use crate::commands::auth::{
-    record_security_event, require_permission, require_sensitive_access, PERMISSION_MANAGE_PROFILES,
+    confirm_authenticated_profile_pin, record_security_event, require_active_session_company_id,
+    require_permission, require_sensitive_access, SecurityProfileSummary, PERMISSION_MANAGE_PROFILES,
 };
 use crate::db::{get_pool, known_migrations, validate_connected_migration_history};
 use base64::Engine;
@@ -1192,10 +1193,73 @@ pub async fn salvar_relatorio_status_pdf(bytes: Vec<u8>, empresa_nome: Option<St
     Ok(path_str)
 }
 
+fn validar_administracao_backup(role: &str, empresas: i64, administrador_da_empresa: bool) -> Result<(), String> {
+    if role == "ADMIN" && empresas == 1 && administrador_da_empresa {
+        return Ok(());
+    }
+    Err("Backup e restauração completos só estão disponíveis ao Administrador em um banco com uma única empresa cadastrada.".to_string())
+}
+
+async fn autorizar_backup_integral() -> Result<(SecurityProfileSummary, String), String> {
+    use sqlx::{Connection, PgConnection};
+
+    if cfg!(feature = "saas") {
+        return Err("Backup e restauração completos são reservados à administração da plataforma no AutoOS Online.".to_string());
+    }
+
+    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
+    if actor.role != "ADMIN" {
+        return Err("Backup e restauração completos exigem um perfil Administrador.".to_string());
+    }
+    let pool = get_pool().await?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    let database_url = current_database_url()?;
+    let erro_escopo = |_| "Não foi possível confirmar o escopo do banco para backup e restauração.".to_string();
+    // Confere o mesmo destino entregue ao pg_dump/pg_restore, inclusive se o pool
+    // da sessão foi inicializado por outra configuração.
+    let mut connection = tokio::time::timeout(Duration::from_secs(6), PgConnection::connect(&database_url))
+        .await
+        .map_err(|_| "Tempo esgotado ao confirmar o escopo do banco para backup e restauração.".to_string())?
+        .map_err(erro_escopo)?;
+    let mut tx = connection.begin().await.map_err(erro_escopo)?;
+    // Uma política que oculte outras empresas deve causar erro, nunca liberar a operação.
+    sqlx::query("SET LOCAL row_security = off").execute(&mut *tx).await.map_err(erro_escopo)?;
+    let (empresas, administrador_da_empresa): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM public.empresas),
+                EXISTS (
+                    SELECT 1 FROM public.security_profiles p
+                    JOIN public.empresas e ON e.id = p.empresa_id
+                    WHERE p.id = $1 AND p.ativo AND p.role = 'ADMIN'
+                      AND e.id = $2 AND LOWER(e.status) = 'ativo'
+                )",
+    )
+    .bind(actor.id)
+    .bind(empresa_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(erro_escopo)?;
+    tx.rollback().await.map_err(erro_escopo)?;
+    validar_administracao_backup(&actor.role, empresas, administrador_da_empresa)?;
+    if require_permission(PERMISSION_MANAGE_PROFILES)?.id != actor.id {
+        return Err("O perfil ativo mudou. Inicie a operação novamente.".to_string());
+    }
+    Ok((actor, database_url))
+}
+
+#[cfg(test)]
+#[test]
+fn backup_integral_exige_admin_da_unica_empresa_cadastrada() {
+    assert!(validar_administracao_backup("ADMIN", 1, true).is_ok());
+    assert!(validar_administracao_backup("CUSTOM", 1, true).is_err());
+    assert!(validar_administracao_backup("ADMIN", 1, false).is_err());
+    assert!(validar_administracao_backup("ADMIN", 0, false).is_err());
+    assert!(validar_administracao_backup("ADMIN", 2, true).is_err());
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn obter_status_ferramentas_backup_postgres() -> Result<PostgresBackupToolsStatus, String> {
-    require_permission(PERMISSION_MANAGE_PROFILES)?;
+    autorizar_backup_integral().await?;
     build_backup_tools_status().await
 }
 
@@ -1218,8 +1282,7 @@ async fn build_backup_tools_status() -> Result<PostgresBackupToolsStatus, String
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
-    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
-    let database_url = current_database_url()?;
+    let (actor, database_url) = autorizar_backup_integral().await?;
     let parsed = parse_database_url(&database_url)?;
     let backup_directory = default_backup_directory()?;
 
@@ -1267,9 +1330,15 @@ pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
 
 #[tauri::command]
 #[instrument(skip_all)]
-pub async fn restaurar_backup_postgres(file_path: String) -> Result<PostgresRestoreResult, String> {
-    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
-    let database_url = current_database_url()?;
+pub async fn restaurar_backup_postgres(file_path: String, confirmacao: String, admin_pin: String) -> Result<PostgresRestoreResult, String> {
+    let (actor, database_url) = autorizar_backup_integral().await?;
+    if !confirmacao.trim().eq_ignore_ascii_case("RESTAURAR") {
+        return Err("Digite RESTAURAR para confirmar a substituição da base atual.".to_string());
+    }
+    confirm_authenticated_profile_pin(&actor, &admin_pin).await?;
+    if require_permission(PERMISSION_MANAGE_PROFILES)?.id != actor.id {
+        return Err("O perfil ativo mudou. Inicie a operação novamente.".to_string());
+    }
     let parsed = parse_database_url(&database_url)?;
     let restore_path = normalize_restore_file_path(&file_path)?;
     ensure_restore_path_in_backup_directory(&restore_path)?;
