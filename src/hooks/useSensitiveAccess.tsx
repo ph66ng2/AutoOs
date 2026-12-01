@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import { erroPinNovo } from "@/lib/pin-rules";
 import { ProfileSessionDialog, type FirstAccessOrigin } from "@/components/ProfileSessionDialog";
 import { definirTecnicosDaEmpresa } from "@/lib/tecnicos";
 import { definirCopiaGerencia } from "@/lib/copia-gerencia";
+import { cacheDaEquipe, chaveDaSessaoEquipe, definirSessaoEquipe, invalidarEquipe } from "@/lib/equipe-cache";
 import { assinarMudancas } from "@/lib/ao-vivo";
 import { db } from "@/lib/db";
 import { FirstAccessBridge } from "@/components/perfil/FirstAccessBridge";
@@ -157,7 +159,13 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     .map((p) => [p.id, p.nome, p.ativo, p.atende_tecnico, p.email_profissional].join("|"))
     .join(";");
   const [pedidoDaEquipe, setPedidoDaEquipe] = useState(0);
-  useEffect(() => assinarMudancas(["security_profiles"], () => setPedidoDaEquipe((n) => n + 1)), []);
+  const sessaoEquipe = chaveDaSessaoEquipe(status);
+  useLayoutEffect(() => definirSessaoEquipe(sessaoEquipe), [sessaoEquipe]);
+  useLayoutEffect(() => () => definirSessaoEquipe(null), []);
+  useEffect(() => assinarMudancas(["security_profiles"], () => {
+    void invalidarEquipe(cacheDaEquipe(sessaoEquipe));
+    setPedidoDaEquipe((n) => n + 1);
+  }), [sessaoEquipe]);
   useEffect(() => {
     definirTecnicosDaEmpresa([]);
     definirCopiaGerencia(null);
@@ -485,8 +493,10 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   }, [status]);
 
   const lockSensitiveAccess = useCallback(async () => {
-    // Bloqueou: os números de Finanças guardados somem já, sem esperar o novo status.
+    // Limpa a sessão dos caches antes de aguardar o IPC de bloqueio.
     definirSessaoFinancas(null);
+    definirSessaoEquipe(null);
+    setStatus((atual) => atual && { ...atual, unlocked: false, can_manage_profiles: false });
     try {
       await SensitiveAccessService.lock();
     } finally {
