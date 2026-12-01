@@ -638,8 +638,8 @@ mod tests {
     /// roda em transação somente leitura.
     #[tokio::test]
     async fn mes_da_saida_no_postgres() {
+        // Sem a variável não há banco para conferir os casos; roda no PostgreSQL local de QA/CI.
         let Ok(url) = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL") else {
-            eprintln!("mes_da_saida_no_postgres ignorado: defina AUTOOS_FINANCAS_TEST_DATABASE_URL (PostgreSQL em localhost)");
             return;
         };
         let parsed = url::Url::parse(&url).expect("URL do banco de teste");
