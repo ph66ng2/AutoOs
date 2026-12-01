@@ -4,6 +4,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, Dia
 import { COR_ENTRA, COR_FIXO, CartaoNumero, CartaoVariaveis, ComposicaoGastos, GraficoFaturamento, LancamentosDoMes, MedidorTracos, PesoNoFaturamento, PorCategoria } from "@/components/financas/PainelFinancas";
 import { comFixo, useExportarLancamentos } from "@/hooks/useFinancasAno";
 import { useFinancas } from "@/hooks/useFinancas";
+import { chaveDaSessaoFinancas } from "@/lib/financas-cache";
 import { NOMES_MES, categoriasDoMes, dinheiro, dinheiroComSinal, maiorCategoria, mediaVariavelAnterior, totaisDoMes } from "@/lib/financas";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -48,10 +49,11 @@ export default function Gastos() {
   const [editandoVariavel, setEditandoVariavel] = useState<GastoVariavel | null>(null);
   const [salvando, setSalvando] = useState(false);
 
-  const { ensureSensitiveAccess } = useSensitiveAccess();
+  const { ensureSensitiveAccess, status } = useSensitiveAccess();
   const { error: showError, success } = useNotification();
 
-  // Uma leitura só na abertura e ao trocar de ano; trocar o mês lê só a lista do mês.
+  // Uma leitura só na abertura e ao trocar de ano; trocar o mês lê só a lista do mês. Com a
+  // sessão liberada para gastos, a última leitura de cada mês abre na hora (cache em memória).
   const {
     gastosFixos,
     gastosVariaveis,
@@ -62,7 +64,7 @@ export default function Gastos() {
     criarGastoFixoMutation,
     atualizarGastoFixoMutation,
     criarGastoVariavelMutation,
-  } = useFinancas(mes, ano, null);
+  } = useFinancas(mes, ano, chaveDaSessaoFinancas(status));
 
   const loadingFixos = carregando.fixos;
   const loadingVariaveis = carregando.variaveis;

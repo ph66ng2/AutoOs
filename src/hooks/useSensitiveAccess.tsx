@@ -30,6 +30,7 @@ import { registerSensitiveAccessPrompt } from "@/lib/sensitive-action-retry";
 import { useRecarregarAoDesbloquear } from "@/hooks/useRecarregarAoDesbloquear";
 import { requestTour } from "@/lib/tour-request";
 import { movimentoReduzido } from "@/lib/preferencias-computador";
+import { chaveDaSessaoFinancas, definirSessaoFinancas } from "@/lib/financas-cache";
 import { CarregandoSkeleton, SkeletonPagina } from "@/components/ui/skeleton";
 import {
   SENSITIVE_PERMISSION_LABELS,
@@ -161,6 +162,10 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     definirTecnicosDaEmpresa([]);
     definirCopiaGerencia(null);
   }, [status?.active_profile_id, status?.unlocked]);
+  // Cache de Finanças (só em memória): troca de perfil ou empresa, bloqueio e perda da permissão
+  // de gastos apagam o que estava guardado, para um perfil nunca ver os números lidos por outro.
+  const sessaoFinancas = chaveDaSessaoFinancas(status);
+  useEffect(() => definirSessaoFinancas(sessaoFinancas), [sessaoFinancas]);
   useEffect(() => {
     if (!status?.active_profile_id || !status.unlocked) return;
     let vivo = true;
@@ -480,6 +485,8 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   }, [status]);
 
   const lockSensitiveAccess = useCallback(async () => {
+    // Bloqueou: os números de Finanças guardados somem já, sem esperar o novo status.
+    definirSessaoFinancas(null);
     try {
       await SensitiveAccessService.lock();
     } finally {
