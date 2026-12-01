@@ -33,10 +33,8 @@ pub fn load_storage_config() -> Result<Option<SupabaseStorageConfig>, String> {
         Err(_) => return Ok(None),
     };
 
-    let config: SupabaseStorageConfig = serde_json::from_str(&json).map_err(|e| {
-        error!("Erro ao deserializar config de storage: {}", e);
-        format!("Configuração do Supabase inválida: {}", e)
-    })?;
+    let config = serde_json::from_str(&json)
+        .map_err(|_| "Configuração do Supabase inválida.".to_string())?;
 
     Ok(Some(config))
 }
@@ -89,16 +87,10 @@ pub async fn upload_to_storage(
         .body(bytes.to_vec())
         .send()
         .await
-        .map_err(|e| {
-            error!("Erro ao enviar imagem para Storage: {}", e);
-            format!("Erro de conexão com Storage: {}", e)
-        })?;
+        .map_err(|_| "Erro de conexão com Storage.".to_string())?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        error!("Storage retornou {}: {}", status, body);
-        return Err(format!("Storage retornou {}: {}", status, body));
+        return Err(format!("Storage retornou HTTP {}.", response.status()));
     }
 
     let public_url = format!(
