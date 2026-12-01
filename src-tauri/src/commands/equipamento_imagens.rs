@@ -198,38 +198,20 @@ fn validate_dimension(value: Option<i32>, field: &str) -> Result<Option<i32>, St
 
 /// Serializa alterações nas imagens do mesmo equipamento. Todos os writers devem
 /// chamar este helper dentro da própria transação antes de ler ou gravar imagens.
-async fn lock_equipment_for_update(
-    connection: &mut PgConnection,
+async fn lock_equipment_for_update<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     equipamento_id: i32,
-    empresa_id: Option<i32>,
+    empresa_id: i32,
 ) -> Result<(), String> {
-    let exists: Option<i32> = if let Some(empresa_id) = empresa_id {
-        sqlx::query_scalar(
-            "SELECT id FROM equipamentos WHERE id = $1 AND empresa_id = $2 FOR UPDATE",
-        )
-        .bind(equipamento_id)
-        .bind(empresa_id)
-        .fetch_optional(&mut *connection)
-        .await
-    } else {
-        sqlx::query_scalar("SELECT id FROM equipamentos WHERE id = $1 FOR UPDATE")
-            .bind(equipamento_id)
-            .fetch_optional(&mut *connection)
-            .await
-    }
-    .map_err(|e| {
-        error!("Erro ao bloquear equipamento {}: {}", equipamento_id, e);
-        super::operator_errors::mapear_erro_sql(e)
-    })?;
-
-    if exists.is_none() {
-        return Err(if empresa_id.is_some() {
-            "Equipamento não encontrado ou não pertence à empresa ativa".to_string()
-        } else {
-            "Equipamento não encontrado".to_string()
-        });
-    }
-
+    sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM equipamentos WHERE id = $1 AND empresa_id = $2 FOR UPDATE",
+    )
+    .bind(equipamento_id)
+    .bind(empresa_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(super::operator_errors::mapear_erro_sql)?
+    .ok_or_else(|| "Equipamento não encontrado.".to_string())?;
     Ok(())
 }
 
@@ -292,7 +274,7 @@ pub async fn substituir_imagens_equipamento(
         super::operator_errors::mapear_erro_sql(e)
     })?;
 
-    lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
+    lock_equipment_for_update(&mut *tx, equipamento_id, empresa_id).await?;
 
     let consulta = format!(
         "SELECT id FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"
@@ -389,6 +371,7 @@ pub async fn substituir_imagens_equipamento(
 
 pub async fn adicionar_imagem_equipamento_raw(
     equipamento_id: i32,
+    empresa_id: i32,
     categoria: String,
     filename: String,
     mime_type: String,
@@ -405,12 +388,14 @@ pub async fn adicionar_imagem_equipamento_raw(
         error!("Erro ao iniciar transação para adicionar imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
     })?;
-    lock_equipment_for_update(&mut *tx, equipamento_id, None).await?;
+    lock_equipment_for_update(&mut *tx, equipamento_id, empresa_id).await?;
 
-    let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM equipamento_imagens WHERE equipamento_id = $1"
-    )
+    let consulta = format!(
+        "SELECT COUNT(*) FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"
+    );
+    let count: (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(consulta))
     .bind(equipamento_id)
+    .bind(empresa_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -435,10 +420,9 @@ pub async fn adicionar_imagem_equipamento_raw(
         r#"
         INSERT INTO equipamento_imagens (
             equipamento_id, categoria, filename, mime_type,
-            tamanho_bytes, largura, altura, ordem, observacao, storage_path
-        ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
-        )
+            tamanho_bytes, largura, altura, ordem, observacao, storage_path, empresa_id
+        ) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+        FROM equipamentos WHERE id = $1 AND empresa_id = $11
         RETURNING
             id, equipamento_id, categoria, filename, mime_type,
             tamanho_bytes, largura, altura, ordem, observacao, storage_path,
@@ -455,6 +439,7 @@ pub async fn adicionar_imagem_equipamento_raw(
     .bind(ordem)
     .bind(observacao)
     .bind(storage_path)
+    .bind(empresa_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
@@ -495,7 +480,7 @@ pub async fn remover_imagem_equipamento(imagem_id: i32) -> Result<(), String> {
         super::operator_errors::mapear_erro_sql(e)
     })?;
     let equipamento_id = equipamento_id.ok_or_else(|| "Imagem não encontrada".to_string())?;
-    lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
+    lock_equipment_for_update(&mut *tx, equipamento_id, empresa_id).await?;
 
     let consulta = format!("DELETE FROM equipamento_imagens WHERE id = $1 AND {IMAGEM_DA_EMPRESA}");
     let result = sqlx::query(sqlx::AssertSqlSafe(consulta))
@@ -535,7 +520,7 @@ pub async fn adicionar_imagem_equipamento(
         error!("Erro ao iniciar transação para adicionar imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
     })?;
-    lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
+    lock_equipment_for_update(&mut *tx, equipamento_id, empresa_id).await?;
 
     let consulta = format!(
         "SELECT COUNT(*) FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"

@@ -37,6 +37,7 @@ pub(crate) const HTML_UPLOAD_PAGE: &str = include_str!("photo_upload.html");
 #[derive(Clone)]
 struct TokenData {
     equipamento_id: i32,
+    empresa_id: i32,
     categoria: String,
     expires_at: Instant,
     used: bool,
@@ -339,6 +340,7 @@ async fn upload_handler(
 
         match adicionar_imagem_equipamento_raw(
             token_data.equipamento_id,
+            token_data.empresa_id,
             token_data.categoria.clone(),
             filename,
             final_mime,
@@ -736,6 +738,34 @@ pub async fn generate_upload_token(
     equipamento_id: i32,
     categoria: String,
 ) -> Result<String, String> {
+    // O QR local também atende a recepção e perfis operacionais sem permissão de estoque.
+    super::auth::require_sensitive_access()?;
+    let pool = crate::db::get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = super::auth::require_active_session_company_id(&pool).await?;
+    if equipamento_id != 0 {
+        validar_equipamento_do_upload(&pool, equipamento_id, empresa_id).await?;
+    }
+    Ok(emitir_token(equipamento_id, empresa_id, categoria).await)
+}
+
+async fn validar_equipamento_do_upload<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    equipamento_id: i32,
+    empresa_id: i32,
+) -> Result<(), String> {
+    sqlx::query_scalar::<_, i32>("SELECT id FROM equipamentos WHERE id = $1 AND empresa_id = $2")
+        .bind(equipamento_id)
+        .bind(empresa_id)
+        .fetch_optional(executor)
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)?
+        .ok_or_else(|| "Equipamento não encontrado.".to_string())?;
+    Ok(())
+}
+
+// A emissão IPC sempre valida sessão e empresa antes de chegar aqui.
+// O binário de teste HTTP usa este ponto para exercitar rascunhos sem banco.
+pub(crate) async fn emitir_token(equipamento_id: i32, empresa_id: i32, categoria: String) -> String {
     let token = generate_token();
     let token_store = get_token_store();
 
@@ -745,6 +775,7 @@ pub async fn generate_upload_token(
         token.clone(),
         TokenData {
             equipamento_id,
+            empresa_id,
             categoria,
             expires_at: Instant::now() + Duration::from_secs(600),
             used: false,
@@ -754,7 +785,7 @@ pub async fn generate_upload_token(
     );
 
     info!("Token de upload gerado para equipamento {}", equipamento_id);
-    Ok(token)
+    token
 }
 
 /// Status do token sem HTTP — o CSP do webview bloqueia fetch em localhost:8765.
@@ -795,6 +826,7 @@ mod tests {
     fn token_de_teste(expires_at: Instant, image_data: bool) -> TokenData {
         TokenData {
             equipamento_id: 0,
+            empresa_id: 10,
             categoria: "x".to_string(),
             expires_at,
             used: image_data,
@@ -807,6 +839,31 @@ mod tests {
                 }])
             }),
         }
+    }
+
+    #[tokio::test]
+    async fn qr_so_autoriza_equipamento_da_empresa() {
+        use sqlx::{Connection, PgConnection};
+        let Ok(url) = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL") else {
+            return;
+        };
+        let mut conn = PgConnection::connect(&url).await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE equipamentos (id int, empresa_id int);
+             INSERT INTO equipamentos VALUES (1, 10), (2, 20), (3, NULL);",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        validar_equipamento_do_upload(&mut *tx, 1, 10).await.unwrap();
+        for id in [2, 3, 4] {
+            assert_eq!(
+                validar_equipamento_do_upload(&mut *tx, id, 10).await.unwrap_err(),
+                "Equipamento não encontrado."
+            );
+        }
+        tx.rollback().await.unwrap();
     }
 
     #[test]
@@ -827,11 +884,11 @@ mod tests {
             "velho".to_string(),
             token_de_teste(Instant::now() - Duration::from_secs(5), true),
         );
-        let novo = generate_upload_token(0, "x".to_string()).await.unwrap();
+        let novo = emitir_token(0, 10, "x".to_string()).await;
         {
             let s = store.lock().await;
             assert!(!s.contains_key("velho"));
-            assert!(s.contains_key(&novo));
+            assert_eq!(s.get(&novo).map(|dados| dados.empresa_id), Some(10));
         }
         store.lock().await.insert(
             "rascunho".to_string(),

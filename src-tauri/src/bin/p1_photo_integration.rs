@@ -110,10 +110,7 @@ async fn main() -> Result<()> {
         println!("P1_PHOTO_PAGE_GET_OK");
 
         let jpeg = tiny_jpeg()?;
-        let token = tauri_result(
-            photo_server::generate_upload_token(0, "ENTRADA".to_string()).await,
-            "generate_upload_token",
-        )?;
+        let token = photo_server::emitir_token(0, 10, "ENTRADA".to_string()).await;
 
         let form = Form::new().part("photo[]", jpeg_part(jpeg.clone(), "cam.jpg")?);
         let uploaded: Value = client
@@ -153,10 +150,7 @@ async fn main() -> Result<()> {
         }
         println!("P1_PHOTO_STATUS_USED_OK");
 
-        let token_heic = tauri_result(
-            photo_server::generate_upload_token(0, "SAIDA".to_string()).await,
-            "token heic",
-        )?;
+        let token_heic = photo_server::emitir_token(0, 10, "SAIDA".to_string()).await;
         let heic_part = Part::bytes(heic_stub())
             .file_name("cam.heic")
             .mime_str("image/heic")
@@ -175,10 +169,7 @@ async fn main() -> Result<()> {
         }
         println!("P1_PHOTO_REJECT_HEIC_OK");
 
-        let token_many = tauri_result(
-            photo_server::generate_upload_token(0, "ENTRADA".to_string()).await,
-            "token many",
-        )?;
+        let token_many = photo_server::emitir_token(0, 10, "ENTRADA".to_string()).await;
         let mut many = Form::new();
         for i in 0..4 {
             many = many.part(
@@ -200,10 +191,7 @@ async fn main() -> Result<()> {
         }
         println!("P1_PHOTO_MAX3_OK");
 
-        let token_three = tauri_result(
-            photo_server::generate_upload_token(0, "SAIDA".to_string()).await,
-            "token three",
-        )?;
+        let token_three = photo_server::emitir_token(0, 10, "SAIDA".to_string()).await;
         let mut three = Form::new();
         for i in 0..3 {
             three = three.part(
