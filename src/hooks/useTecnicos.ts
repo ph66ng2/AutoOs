@@ -13,7 +13,7 @@ export function useTecnicos(): Tecnico[] {
  * Nomes para o filtro de técnico: os técnicos de hoje mais os nomes já gravados
  * nas verificações, para OS antigas (ou de quem deixou de ser técnico) continuarem filtráveis.
  */
-export function useNomesFiltroTecnico(): string[] {
+export function useNomesFiltroTecnico(habilitado = true): string[] {
   const tecnicos = useTecnicos();
   const [historicos, setHistoricos] = useState<string[]>([]);
   // A sessão atualiza os perfis ao destravar ou trocar de perfil: é a deixa para
@@ -21,6 +21,7 @@ export function useNomesFiltroTecnico(): string[] {
   const [sessao, setSessao] = useState(0);
   useEffect(() => aoMudarPerfis(() => setSessao((n) => n + 1)), []);
   useEffect(() => {
+    if (!habilitado) return;
     // Tanto a montagem quanto as notificações de perfis são leituras automáticas.
     let ativo = true;
     Promise.resolve()
@@ -28,7 +29,7 @@ export function useNomesFiltroTecnico(): string[] {
       .then((nomes) => { if (ativo) setHistoricos(Array.isArray(nomes) ? nomes : []); })
       .catch(() => undefined);
     return () => { ativo = false; };
-  }, [sessao]);
+  }, [habilitado, sessao]);
   return useMemo(
     () => [...new Set([...tecnicos.map((t) => t.nome), ...historicos])].sort((a, b) => a.localeCompare(b, "pt-BR")),
     [tecnicos, historicos],

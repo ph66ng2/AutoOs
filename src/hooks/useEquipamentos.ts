@@ -21,6 +21,8 @@ import type { Equipamento } from "@/types";
  * @property status - Filtro por status do equipamento (ex: "ABERTO", "EM_REPARO"). Use "TODOS" para ignorar o filtro.
  */
 interface UseEquipamentosParams {
+  /** Adia as leituras da lista antes da primeira visita. */
+  ativa?: boolean;
   busca?: string;
   status?: string;
   /** Técnico da verificação mais recente. */
@@ -103,7 +105,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
     // Invalidate the previous filter request as soon as the new params commit,
     // before a resolved promise can publish its stale result.
     requestIdRef.current += 1;
-  }, [params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
+  }, [params?.ativa, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
 
   /**
    * Carrega a lista de equipamentos do banco de dados.
@@ -111,7 +113,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
    * Atualiza os estados loading e error durante a execução.
    */
   const carregar = useCallback(async (opcoes?: { silencioso?: boolean; aposGravacao?: boolean; destacar?: boolean }): Promise<ResultadoCarregamento> => {
-    if (!mountedRef.current) return { status: "obsoleto" };
+    if (!mountedRef.current || paramsRef.current?.ativa === false) return { status: "obsoleto" };
 
     // Silencioso: atualização em segundo plano (ex.: cliente respondeu no portal) sem trocar a
     // lista pelo indicador de carregamento.
@@ -183,7 +185,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
       cargaVisivelPendente.current = false;
       recargaPendente.current = false;
     };
-  }, [carregar, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
+  }, [carregar, params?.ativa, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
 
   const recarregar = useCallback(() => carregar(), [carregar]);
   const atualizarEmSegundoPlano = useCallback(() => carregar({ silencioso: true }), [carregar]);

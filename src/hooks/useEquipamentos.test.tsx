@@ -53,6 +53,21 @@ describe("useEquipamentos — botão Atualizar", () => {
     mockListarPaginados.mockResolvedValue({ items: [], total: 0 });
   });
 
+  it("adia lista e contagens até a visita à lista e preserva a página pedida", async () => {
+    const { result, rerender } = renderHook(
+      ({ ativa }) => useEquipamentos({ ativa, page: 3 }),
+      { initialProps: { ativa: false } },
+    );
+    await act(async () => { await result.current.atualizarEmSegundoPlano(); });
+    expect(mockListarPaginados).not.toHaveBeenCalled();
+    expect(result.current.loading).toBe(true);
+
+    rerender({ ativa: true });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(mockListarPaginados).toHaveBeenCalledTimes(1);
+    expect(mockListarPaginados.mock.calls[0][2]).toBe(2);
+  });
+
   it("recarregar logo após uma carga busca de novo, em primeiro plano", async () => {
     mockListarPaginados.mockResolvedValueOnce({ items: [equipamentoBase], total: 1 });
     const { result } = renderHook(() => useEquipamentos({ status: "RECEBIDO" }));

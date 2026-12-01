@@ -369,7 +369,18 @@ export default function Equipamentos() {
   const [acordoExcecaoEntrega, setAcordoExcecaoEntrega] = useState(false);
   const tecnicos = useTecnicos();
   const primeiroTecnico = tecnicos[0]?.nome ?? "";
-  const nomesFiltroTecnico = useNomesFiltroTecnico();
+  const location = useLocation();
+  const idDetalhesRota = (() => {
+    const encontrado = /^\/equipamentos\/(\d+)\/?$/.exec(location.pathname);
+    return encontrado ? Number(encontrado[1]) : null;
+  })();
+  // A entrada por link direto não disputa conexões com a lista que ainda não foi visitada.
+  const listaVisitada = useRef(false);
+  const carregarLista = idDetalhesRota == null || listaVisitada.current;
+  useLayoutEffect(() => {
+    if (idDetalhesRota == null) listaVisitada.current = true;
+  }, [idDetalhesRota]);
+  const nomesFiltroTecnico = useNomesFiltroTecnico(carregarLista);
   const { status: sessaoAtual } = useSensitiveAccess();
   // Técnico já escolhido na Nova entrada: o próprio perfil (se atende) ou o único técnico.
   const tecnicoPadraoDaEntrada = tecnicoPadrao(tecnicos, sessaoAtual?.unlocked ? sessaoAtual.active_profile_id : null);
@@ -457,7 +468,7 @@ export default function Equipamentos() {
     }
   }
   const { equipamentos, total: totalEquipamentos, contagens: contagensStatus, loading, error: erroListaEquipamentos, avisoAtualizacao, criar, atualizar, deletar, atualizarStatus, recarregar, atualizarEmSegundoPlano, destaques: destaquesAoVivo } =
-    useEquipamentos({ busca: busca || undefined, status: statusFiltro, tecnico: tecnicoFiltro === "TODOS" ? undefined : tecnicoFiltro, entradaDe: entradaDe || undefined, entradaAte: entradaAte || undefined, ordenacao, page: paginaEquipamentos });
+    useEquipamentos({ ativa: carregarLista, busca: busca || undefined, status: statusFiltro, tecnico: tecnicoFiltro === "TODOS" ? undefined : tecnicoFiltro, entradaDe: entradaDe || undefined, entradaAte: entradaAte || undefined, ordenacao, page: paginaEquipamentos });
   // OS nova vinda de outra máquina: as linhas descem deslizando (cartões no celular, tabela na tela larga).
   const listaCartoesRef = useRef<HTMLUListElement>(null);
   const listaTabelaRef = useRef<HTMLTableSectionElement>(null);
@@ -529,16 +540,11 @@ export default function Equipamentos() {
   const { loading: loadingAutomacao, finalizarVerificacao, marcarComoPronto } =
     useStatusEquipamento();
   const { ensureSensitiveAccess, status: sensitiveStatus, hasPermission } = useSensitiveAccess();
-  const location = useLocation();
   const navigate = useNavigate();
   const telaLarga = useLarguraMinima(768);
   const irParaConfiguracoesPortal = useCallback(() => navigate("/configuracoes?aba=portal"), [navigate]);
   const pathnameAtualRef = useRef(location.pathname);
   pathnameAtualRef.current = location.pathname;
-  const idDetalhesRota = (() => {
-    const encontrado = /^\/equipamentos\/(\d+)\/?$/.exec(location.pathname);
-    return encontrado ? Number(encontrado[1]) : null;
-  })();
   // Voltar/avançar do navegador ou link direto: o endereço abre ou fecha os detalhes.
   useEffect(() => {
     setIdDetalhesAberto(idDetalhesRota);
@@ -745,6 +751,7 @@ export default function Equipamentos() {
   useEffect(() => {
     const aoChegar = (event: Event) => {
       const ids = (event as CustomEvent<{ equipamentoIds?: number[] }>).detail?.equipamentoIds ?? [];
+      if (ids.length === 0) return;
       void atualizarEmSegundoPlano();
       const abertoId = selecionadoIdRef.current;
       if (detalhesAbertoRef.current && abertoId && ids.includes(abertoId)) {
