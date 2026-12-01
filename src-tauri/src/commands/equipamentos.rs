@@ -738,22 +738,26 @@ const LIMITE_EQUIPAMENTOS_CLIENTE: i64 = 200;
 
 /// Lista os equipamentos de um cliente pelo `cliente_id`. Equipamentos antigos sem
 /// `cliente_id` entram apenas se o `cliente_nome` gravado for igual (sem diferenciar
-/// maiúsculas) a um dos `nomes` informados. Sem `completo`, traz só as 200 OS mais
-/// recentes (painel de Clientes, seletor da Nova entrada); com `completo = true`, traz o
-/// histórico inteiro, para a tela que soma passagens e serviços por aparelho.
+/// maiúsculas) a um dos `nomes` informados. Traz as 200 OS mais recentes para
+/// o painel de Clientes e o seletor da Nova entrada.
 #[tauri::command]
 #[instrument(skip_all, fields(cliente_id = cliente_id))]
 pub async fn listar_equipamentos_cliente(
     cliente_id: i32,
     nomes: Option<Vec<String>>,
-    completo: Option<bool>,
     segundo_plano: Option<bool>,
 ) -> Result<Vec<EquipamentoRow>, String> {
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
     let mut connection = pool.acquire().await.map_err(super::operator_errors::mapear_erro_sql)?;
-    let limite = if completo.unwrap_or(false) { None } else { Some(LIMITE_EQUIPAMENTOS_CLIENTE) };
-    listar_equipamentos_cliente_on_connection(&mut connection, empresa_id, cliente_id, nomes.unwrap_or_default(), limite).await
+    listar_equipamentos_cliente_on_connection(
+        &mut connection,
+        empresa_id,
+        cliente_id,
+        nomes.unwrap_or_default(),
+        Some(LIMITE_EQUIPAMENTOS_CLIENTE),
+    )
+    .await
 }
 
 fn consulta_equipamentos_cliente(

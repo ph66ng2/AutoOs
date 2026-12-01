@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, ChevronDown, Plus, Printer, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -6,18 +6,17 @@ import { Card, CardContent } from "@/components/ui/card";
 import { ErrorAlert } from "@/components/ui/error-alert";
 import { PageHeader } from "@/components/PageHeader";
 import { StatusBadge } from "@/pages/equipamentos/EquipamentosStatusBadge";
-import { nomeExibicaoCliente } from "@/components/clientes/cliente-display-utils";
-import { useHistoricoEquipamentosCliente } from "@/hooks/useHistoricoEquipamentosCliente";
-import type { EquipamentoHistorico } from "@/lib/historico-equipamentos";
+import { useHistoricoEquipamentosCliente, usePassagensHistoricoCliente } from "@/hooks/useHistoricoEquipamentosCliente";
+import type { AparelhoHistorico } from "@/types";
 import { formatDatePtBr } from "@/lib/date-utils";
 import { cn } from "@/lib/utils";
 import { CarregandoSkeleton, SkeletonLista } from "@/components/ui/skeleton";
-
+import { Input } from "@/components/ui/input";
 import { PaginationControls } from "@/components/ui/pagination-controls";
-import { paginateItems, totalPages } from "@/lib/pagination";
+import { useEstadoLembrado } from "@/hooks/useEstadoLembrado";
+import { SensitiveRoute, useSensitiveAccess } from "@/hooks/useSensitiveAccess";
+import { totalPages } from "@/lib/pagination";
 
-const APARELHOS_POR_PAGINA = 25;
-const PASSAGENS_POR_PAGINA = 25;
 const formatoMovimentacao = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Bahia" });
 
 const COLUNAS = "md:grid md:grid-cols-[minmax(0,1fr)_6.5rem_7.5rem_9.5rem_11rem_1.25rem] md:items-center md:gap-4";
@@ -38,20 +37,34 @@ function plural(n: number, um: string, varios: string) {
 /** Todos os aparelhos que o cliente já trouxe, com quantas vezes cada um passou pela assistência. */
 export default function ClienteEquipamentos() {
   const { id } = useParams();
-  const clienteId = id && /^\d+$/.test(id) ? Number(id) : null;
-  return <HistoricoCliente key={clienteId} clienteId={clienteId} />;
+  const numero = id && /^\d+$/.test(id) ? Number(id) : 0;
+  const clienteId = numero > 0 && numero <= 2147483647 ? numero : null;
+  const { status } = useSensitiveAccess();
+  const sessao = `${status?.active_empresa_id}:${status?.active_profile_id}`;
+
+  return (
+    <SensitiveRoute title="Equipamentos do cliente" description="Desbloqueie a sessão para consultar o histórico.">
+      <HistoricoCliente key={`${sessao}:${clienteId}`} clienteId={clienteId} sessao={sessao} />
+    </SensitiveRoute>
+  );
 }
 
-function HistoricoCliente({ clienteId }: { clienteId: number | null }) {
+function HistoricoCliente({ clienteId, sessao }: { clienteId: number | null; sessao: string }) {
   const navigate = useNavigate();
-  const { cliente, aparelhos, totalOs, loading, error, recarregar } = useHistoricoEquipamentosCliente(clienteId);
+  const [pagina, setPagina] = useEstadoLembrado(`historico:${sessao}:${clienteId}:pagina`, 1);
+  const [busca, setBusca] = useEstadoLembrado(`historico:${sessao}:${clienteId}:busca`, "");
+  const [buscaAplicada, setBuscaAplicada] = useState(busca.trim());
+  const { dados, loading, error, recarregar } = useHistoricoEquipamentosCliente(clienteId, pagina, buscaAplicada);
   const [abertos, setAbertos] = useState<Set<string>>(new Set());
 
-  const [pagina, setPagina] = useState(1);
-  const paginas = totalPages(aparelhos.length, APARELHOS_POR_PAGINA);
-  const paginaExibida = Math.min(pagina, paginas);
-  const servicos = useMemo(() => aparelhos.reduce((soma, a) => soma + a.servicosFeitos, 0), [aparelhos]);
-  const nome = cliente ? nomeExibicaoCliente(cliente) : "";
+  useEffect(() => {
+    if (busca.trim() === buscaAplicada) return;
+    const timer = window.setTimeout(() => {
+      setPagina(1);
+      setBuscaAplicada(busca.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [busca, buscaAplicada, setPagina]);
 
   function alternar(chave: string) {
     setAbertos((atual) => {
@@ -70,8 +83,8 @@ function HistoricoCliente({ clienteId }: { clienteId: number | null }) {
       </Button>
 
       <PageHeader
-        titulo={cliente ? `Equipamentos de ${nome}` : "Equipamentos do cliente"}
-        descricao={loading || !cliente ? undefined : `${plural(aparelhos.length, "equipamento", "equipamentos")} · ${plural(totalOs, "passagem", "passagens")} pela assistência · ${plural(servicos, "serviço feito", "serviços feitos")}`}
+        titulo={dados ? `Equipamentos de ${dados.nome}` : "Equipamentos do cliente"}
+        descricao={dados ? `${plural(dados.total_aparelhos, "equipamento", "equipamentos")} · ${plural(dados.total_os, "passagem", "passagens")} pela assistência · ${plural(dados.total_servicos, "serviço feito", "serviços feitos")}` : undefined}
       >
         <div className="flex items-center gap-2">
           <Button variant="outline" size="icon" className="h-10 w-10" aria-label="Atualizar" onClick={() => void recarregar()}>
@@ -86,17 +99,28 @@ function HistoricoCliente({ clienteId }: { clienteId: number | null }) {
         </div>
       </PageHeader>
 
+      {clienteId != null && (
+        <Input
+          type="search"
+          aria-label="Buscar no histórico"
+          placeholder="Buscar por marca, modelo, série ou OS"
+          className="max-w-sm"
+          value={busca}
+          onChange={(event) => setBusca(event.target.value)}
+        />
+      )}
+
       {error && <ErrorAlert variant="error" context="Equipamentos do cliente" message={error} action="Carregar" />}
 
       <Card>
         <CardContent className="p-0">
           {loading ? (
             <CarregandoSkeleton rotulo="Carregando equipamentos" className="p-4"><SkeletonLista itens={4} /></CarregandoSkeleton>
-          ) : aparelhos.length === 0 ? (
+          ) : !dados || clienteId == null || dados.aparelhos.length === 0 ? (
             !error && (
               <div className="py-12 text-center text-muted-foreground">
                 <Printer className="mx-auto mb-4 h-14 w-14 opacity-20" aria-hidden="true" />
-                <p className="font-medium">Este cliente ainda não trouxe equipamentos</p>
+                <p className="font-medium">{dados?.total_aparelhos ? "Nenhum equipamento encontrado" : "Este cliente ainda não trouxe equipamentos"}</p>
               </div>
             )
           ) : (
@@ -110,10 +134,11 @@ function HistoricoCliente({ clienteId }: { clienteId: number | null }) {
                 <span />
               </div>
               <ul className="divide-y">
-                {paginateItems(aparelhos, paginaExibida, APARELHOS_POR_PAGINA).map((aparelho) => (
+                {dados.aparelhos.map((aparelho) => (
                   <LinhaAparelho
                     key={aparelho.chave}
                     aparelho={aparelho}
+                    clienteId={clienteId}
                     aberto={abertos.has(aparelho.chave)}
                     onAlternar={() => alternar(aparelho.chave)}
                     onAbrirOs={(osId) => navigate(`/equipamentos/${osId}`)}
@@ -123,10 +148,10 @@ function HistoricoCliente({ clienteId }: { clienteId: number | null }) {
               <PaginationControls
                 className="border-t px-5 pt-3"
                 label="Páginas de equipamentos"
-                page={paginaExibida}
-                totalPages={paginas}
-                totalItems={aparelhos.length}
-                pageSize={APARELHOS_POR_PAGINA}
+                page={dados.pagina}
+                totalPages={totalPages(dados.total_filtrado, dados.por_pagina)}
+                totalItems={dados.total_filtrado}
+                pageSize={dados.por_pagina}
                 onPageChange={setPagina}
               />
             </>
@@ -139,19 +164,19 @@ function HistoricoCliente({ clienteId }: { clienteId: number | null }) {
 
 function LinhaAparelho({
   aparelho,
+  clienteId,
   aberto,
   onAlternar,
   onAbrirOs,
 }: {
-  aparelho: EquipamentoHistorico;
+  aparelho: AparelhoHistorico;
+  clienteId: number;
   aberto: boolean;
   onAlternar: () => void;
   onAbrirOs: (osId: number) => void;
 }) {
   const [pagina, setPagina] = useState(1);
-  const paginas = totalPages(aparelho.passagens.length, PASSAGENS_POR_PAGINA);
-  const paginaExibida = Math.min(pagina, paginas);
-  const painelId = `passagens-${aparelho.chave}`;
+  const painelId = useId();
   return (
     <li>
       <button
@@ -166,15 +191,15 @@ function LinhaAparelho({
           <span className="block truncate font-mono text-xs text-muted-foreground">{aparelho.serial || "sem número de série"}</span>
         </span>
         <span className="text-sm tabular-nums md:text-right">
-          <span className="font-semibold">{aparelho.passagens.length}</span>
-          <span className="text-muted-foreground md:hidden"> {aparelho.passagens.length === 1 ? "passagem" : "passagens"}</span>
+          <span className="font-semibold">{aparelho.passagens}</span>
+          <span className="text-muted-foreground md:hidden"> {aparelho.passagens === 1 ? "passagem" : "passagens"}</span>
         </span>
         <span className="text-sm tabular-nums md:text-right">
-          <span className="font-semibold">{aparelho.servicosFeitos}</span>
-          <span className="text-muted-foreground md:hidden"> {aparelho.servicosFeitos === 1 ? "serviço feito" : "serviços feitos"}</span>
+          <span className="font-semibold">{aparelho.servicos_feitos}</span>
+          <span className="text-muted-foreground md:hidden"> {aparelho.servicos_feitos === 1 ? "serviço feito" : "serviços feitos"}</span>
         </span>
-        <span className="text-sm tabular-nums text-muted-foreground">{dataDaMovimentacao(aparelho.ultimaMovimentacao)}</span>
-        <span><StatusBadge status={aparelho.statusAtual} /></span>
+        <span className="text-sm tabular-nums text-muted-foreground">{dataDaMovimentacao(aparelho.ultima_movimentacao)}</span>
+        <span><StatusBadge status={aparelho.status_atual} /></span>
         <ChevronDown
           aria-hidden="true"
           className={cn("ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-padrao ease-saida md:ml-0", aberto && "rotate-180")}
@@ -182,36 +207,66 @@ function LinhaAparelho({
       </button>
       {aberto && (
         <div id={painelId} className="bg-muted/40 px-5 py-3">
-          <ol className="space-y-1.5">
-            {paginateItems(aparelho.passagens, paginaExibida, PASSAGENS_POR_PAGINA).map((os) => (
-              <li key={os.id}>
-                <button
-                  type="button"
-                  onClick={() => os.id != null && onAbrirOs(os.id)}
-                  className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-card px-3 py-2.5 text-left text-sm transition-colors duration-rapida hover:bg-background"
-                >
-                  <span className="w-16 font-semibold tabular-nums">OS {os.id}</span>
-                  <span className="w-56 whitespace-nowrap tabular-nums text-muted-foreground">
-                    {formatDatePtBr(os.data_entrada, "—")}
-                    {os.data_saida ? ` → ${formatDatePtBr(os.data_saida, "")}` : ""}
-                  </span>
-                  <StatusBadge status={os.status} />
-                  {os.defeito_relatado && <span className="min-w-0 flex-1 truncate text-muted-foreground">{os.defeito_relatado}</span>}
-                </button>
-              </li>
-            ))}
-          </ol>
-          <PaginationControls
-            className="pt-3"
-            label="Páginas de passagens"
-            page={paginaExibida}
-            totalPages={paginas}
-            totalItems={aparelho.passagens.length}
-            pageSize={PASSAGENS_POR_PAGINA}
-            onPageChange={setPagina}
+          <PassagensAparelho
+            clienteId={clienteId}
+            chave={aparelho.chave}
+            pagina={pagina}
+            onTrocarPagina={setPagina}
+            onAbrirOs={onAbrirOs}
           />
         </div>
       )}
     </li>
+  );
+}
+
+function PassagensAparelho({ clienteId, chave, pagina, onTrocarPagina, onAbrirOs }: {
+  clienteId: number;
+  chave: string;
+  pagina: number;
+  onTrocarPagina: (pagina: number) => void;
+  onAbrirOs: (osId: number) => void;
+}) {
+  const { dados, loading, error, recarregar } = usePassagensHistoricoCliente(clienteId, chave, pagina);
+  if (loading) return <CarregandoSkeleton rotulo="Carregando passagens"><SkeletonLista itens={2} /></CarregandoSkeleton>;
+  if (error) return (
+    <>
+      <ErrorAlert variant="error" context="Passagens" message={error} action="Carregar" />
+      <Button variant="outline" size="sm" onClick={() => void recarregar()}>Tentar novamente</Button>
+    </>
+  );
+  if (!dados?.total) return <p className="text-sm text-muted-foreground">Nenhuma passagem encontrada</p>;
+
+  return (
+    <>
+      <ol className="space-y-1.5">
+        {dados.passagens.map((os) => (
+          <li key={os.id}>
+            <button
+              type="button"
+              onClick={() => onAbrirOs(os.id)}
+              className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-card px-3 py-2.5 text-left text-sm transition-colors duration-rapida hover:bg-background"
+            >
+              <span className="w-16 font-semibold tabular-nums">OS {os.id}</span>
+              <span className="w-56 whitespace-nowrap tabular-nums text-muted-foreground">
+                {formatDatePtBr(os.data_entrada, "—")}
+                {os.data_saida ? ` → ${formatDatePtBr(os.data_saida, "")}` : ""}
+              </span>
+              <StatusBadge status={os.status} />
+              {os.defeito_relatado && <span className="min-w-0 flex-1 truncate text-muted-foreground">{os.defeito_relatado}</span>}
+            </button>
+          </li>
+        ))}
+      </ol>
+      <PaginationControls
+        className="pt-3"
+        label="Páginas de passagens"
+        page={dados.pagina}
+        totalPages={totalPages(dados.total, dados.por_pagina)}
+        totalItems={dados.total}
+        pageSize={dados.por_pagina}
+        onPageChange={onTrocarPagina}
+      />
+    </>
   );
 }
