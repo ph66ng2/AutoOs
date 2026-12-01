@@ -6,10 +6,7 @@ const mocks = vi.hoisted(() => ({
   db: {
     listarGastosFixos: vi.fn(),
     listarGastosVariaveis: vi.fn(),
-    resumoMensal: vi.fn(),
-    totalVariavelPorMes: vi.fn(),
-    listarReceitaOsEntregue: vi.fn(),
-    listarReceitaConsumiveisEntregues: vi.fn(),
+    resumoFinancasAno: vi.fn(),
     salvarExportacaoCsv: vi.fn(),
   },
   success: vi.fn(),
@@ -34,6 +31,14 @@ const variaveis = [
   { id: 11, descricao: "Etiquetas", valor: 2000, data: "2026-11-09", categoria: "Fornecedores" },
 ];
 
+/** Resposta de resumo_financas_ano: os 24 meses, com os valores informados por "AAAA-M". */
+function anoFinancas(ano: number, valores: Record<string, { faturado?: number | null; variavel?: number }>) {
+  return [ano - 1, ano].flatMap((a) => Array.from({ length: 12 }, (_, i) => {
+    const v = valores[`${a}-${i + 1}`] ?? {};
+    return { ano: a, mes: i + 1, faturado: v.faturado === undefined ? 0 : v.faturado, variavel: v.variavel ?? 0 };
+  }));
+}
+
 beforeAll(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-18T12:00:00"));
@@ -46,14 +51,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.db.listarGastosFixos.mockResolvedValue(fixos);
   mocks.db.listarGastosVariaveis.mockResolvedValue(variaveis);
-  // O resumo pode vir zerado: os totais do mês saem das listas.
-  mocks.db.resumoMensal.mockImplementation(async (mes: number) => ({ total_fixo: 0, total_variavel: mes === 10 ? 1000 : 0, total_geral: 0, por_categoria: [] }));
-  mocks.db.totalVariavelPorMes.mockResolvedValue([{ ano: 2026, mes: 10, total_variavel: 1000 }]);
-  mocks.db.listarReceitaConsumiveisEntregues.mockResolvedValue([]);
-  mocks.db.listarReceitaOsEntregue.mockResolvedValue([
-    { id: 1, serial_number: "A", marca: "Z", modelo: "Z", tipo: "Impressora", status: "ENTREGUE", data_entrada: "2026-11-01", data_saida: "2026-11-10", valor: 12000 },
-    { id: 2, serial_number: "B", marca: "Z", modelo: "Z", tipo: "Impressora", status: "ENTREGUE", data_entrada: "2026-10-01", data_saida: "2026-10-10", valor: 9000 },
-  ]);
+  mocks.db.resumoFinancasAno.mockImplementation(async (ano: number) => anoFinancas(ano, {
+    "2026-10": { faturado: 9000, variavel: 1000 },
+    "2026-11": { faturado: 12000, variavel: 2000 },
+  }));
   mocks.db.salvarExportacaoCsv.mockResolvedValue("/tmp/x.csv");
 });
 
@@ -79,18 +80,18 @@ describe("Finanças (fase 8)", () => {
     const saldo = screen.getByRole("region", { name: "Saldo do mês" });
     await waitFor(() => expect(saldo).toHaveTextContent(/\+R\$\s*2\.000,00/));
 
-    mocks.db.listarReceitaOsEntregue.mockClear();
+    mocks.db.resumoFinancasAno.mockClear();
     mocks.db.listarGastosFixos.mockResolvedValueOnce([{ ...fixos[0], valor: 8500 }]);
     await act(async () => distribuirMudancas([{ tabela: "gastos_fixos", id: null, referencia: null, operacao: "U" }]));
     expect(mocks.db.listarGastosFixos).toHaveBeenLastCalledWith(true);
-    expect(mocks.db.resumoMensal).not.toHaveBeenCalled();
-    expect(mocks.db.listarReceitaOsEntregue).not.toHaveBeenCalled();
+    expect(mocks.db.resumoFinancasAno).not.toHaveBeenCalled();
     expect(saldo).toHaveTextContent(/\+R\$\s*1\.500,00/);
 
     mocks.db.listarGastosVariaveis.mockResolvedValueOnce([{ ...variaveis[0], valor: 3000 }]);
     await act(async () => distribuirMudancas([{ tabela: "gastos_variaveis", id: null, referencia: null, operacao: "I" }]));
     expect(mocks.db.listarGastosVariaveis).toHaveBeenLastCalledWith(11, 2026, true);
-    expect(mocks.db.listarReceitaOsEntregue).toHaveBeenLastCalledWith(2024, 2027, true);
+    expect(mocks.db.resumoFinancasAno).toHaveBeenCalledTimes(1);
+    expect(mocks.db.resumoFinancasAno).toHaveBeenLastCalledWith(2026, true);
     expect(saldo).toHaveTextContent(/\+R\$\s*500,00/);
   });
 
@@ -106,8 +107,17 @@ describe("Finanças (fase 8)", () => {
     expect(within(painel).getByText("Faturado no ano (até outubro)")).toBeInTheDocument();
   });
 
+  it("perfil sem empresa ativa: variáveis do ano aparecem, saldo fica indisponível", async () => {
+    mocks.db.resumoFinancasAno.mockImplementation(async (ano: number) =>
+      anoFinancas(ano, { "2026-11": { faturado: null, variavel: 2000 }, "2026-10": { faturado: null } }).map((m) => ({ ...m, faturado: null })));
+    render(<Gastos />);
+    const saldo = await screen.findByRole("region", { name: "Saldo do mês" });
+    await waitFor(() => expect(saldo).toHaveTextContent("Indisponível"));
+    expect(await screen.findByText("Não foi possível carregar o faturado.")).toBeInTheDocument();
+  });
+
   it("saldo e peso ficam indisponíveis se o faturado do ano não carrega", async () => {
-    mocks.db.listarReceitaOsEntregue.mockRejectedValue(new Error("rede"));
+    mocks.db.resumoFinancasAno.mockRejectedValue(new Error("rede"));
     render(<Gastos />);
     const saldo = await screen.findByRole("region", { name: "Saldo do mês" });
     await waitFor(() => expect(saldo).toHaveTextContent("Indisponível"));
@@ -134,9 +144,9 @@ describe("Finanças (fase 8)", () => {
     const usuario = userEvent.setup();
     render(<Gastos />);
     await screen.findByRole("region", { name: "Gastos fixos" });
-    const chamadas = mocks.db.listarReceitaOsEntregue.mock.calls.length;
+    const chamadas = mocks.db.resumoFinancasAno.mock.calls.length;
     await usuario.click(screen.getByRole("button", { name: "Recarregar" }));
-    await waitFor(() => expect(mocks.db.listarReceitaOsEntregue.mock.calls.length).toBeGreaterThan(chamadas));
+    await waitFor(() => expect(mocks.db.resumoFinancasAno.mock.calls.length).toBeGreaterThan(chamadas));
   });
 
   it("não exporta enquanto os lançamentos do mês ainda carregam", async () => {

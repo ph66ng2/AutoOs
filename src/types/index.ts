@@ -1473,14 +1473,10 @@ export interface AbrirChamadoInput {
   imagens: { nome: string; base64: string }[];
 }
 
-/** Faturado de Finanças, OS entregue: data de saída e valor final (ou orçamento, se o final for nulo). */
-export interface ReceitaOsEntregue {
-  data_saida: string | null;
-  valor: number | null;
-}
-
-/** Faturado de Finanças, venda de consumíveis entregue: dia da entrega (YYYY-MM-DD) e total. */
-export interface ReceitaConsumivelEntregue {
-  data: string;
-  valor_total: number;
+/** Um mês de Finanças vindo do banco (resumo_financas_ano). `faturado` é nulo quando o perfil não tem empresa ativa. */
+export interface MesFinancasLido {
+  ano: number;
+  mes: number;
+  faturado: number | null;
+  variavel: number;
 }

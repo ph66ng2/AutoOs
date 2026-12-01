@@ -30,8 +30,7 @@ import { reportarFalhaDeComando } from "@/lib/database-health";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
-  ReceitaConsumivelEntregue,
-  ReceitaOsEntregue,
+  MesFinancasLido,
   DatabaseInitError,
   AjusteOrcamentoInput,
   AlertaPortal,
@@ -232,16 +231,6 @@ export const db = {
   /** Se os e-mails da empresa da sessão levam a cópia da gerência (lib/copia-gerencia); não renova a sessão. */
   async copiaGerenciaDaEmpresa(): Promise<boolean> {
     return invoke<boolean>("copia_gerencia_da_empresa");
-  },
-
-  /** OS entregues com saída entre os anos (inclusive), sem paginação: faturado de Finanças → Rust: listar_receita_os_entregue */
-  async listarReceitaOsEntregue(anoInicio: number, anoFim: number, segundoPlano = false): Promise<ReceitaOsEntregue[]> {
-    return invoke("listar_receita_os_entregue", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
-  },
-
-  /** Vendas de consumíveis entregues com entrega entre os anos (inclusive): faturado de Finanças → Rust: listar_receita_consumiveis_entregues */
-  async listarReceitaConsumiveisEntregues(anoInicio: number, anoFim: number, segundoPlano = false): Promise<ReceitaConsumivelEntregue[]> {
-    return invoke("listar_receita_consumiveis_entregues", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Datas de entrada/entrega/reprovação de todas as OS com movimento nos anos pedidos (Início, sem paginação) → Rust: listar_movimento_bancada */
@@ -899,9 +888,9 @@ export const db = {
     return invoke<GastoResumoMensal>("resumo_mensal", { mes, ano, ...seSegundoPlano(segundoPlano) });
   },
 
-  /** Total de gastos variáveis por mês entre os anos (inclusive), numa só leitura → Rust: total_variavel_por_mes */
-  async totalVariavelPorMes(anoInicio: number, anoFim: number, segundoPlano = false): Promise<{ ano: number; mes: number; total_variavel: number }[]> {
-    return invoke("total_variavel_por_mes", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
+  /** Finanças do ano e do anterior, mês a mês (faturado de OS e consumíveis entregues, total variável), numa só leitura → Rust: resumo_financas_ano */
+  async resumoFinancasAno(ano: number, segundoPlano = false): Promise<MesFinancasLido[]> {
+    return invoke<MesFinancasLido[]>("resumo_financas_ano", { ano, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Consulta a versão do schema e as migrações conhecidas/aplicadas → Rust: obter_status_schema_banco */

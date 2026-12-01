@@ -7,6 +7,7 @@
 //! ║  - listar_gastos_variaveis: Lista gastos variáveis do mês    ║
 //! ║  - criar_gasto_variavel: INSERT novo gasto variável          ║
 //! ║  - resumo_mensal: Resumo agregado fixo + variável + categ.   ║
+//! ║  - resumo_financas_ano: 24 meses de Finanças numa consulta   ║
 //! ╚══════════════════════════════════════════════════════════════╝
 
 use crate::commands::auth::{record_security_event, require_permission, PERMISSION_VIEW_EXPENSES};
@@ -317,49 +318,145 @@ async fn buscar_gasto_variavel(id: i32) -> Result<GastoVariavelRow, String> {
     Ok(row)
 }
 
-/// Total de gastos variáveis de um mês (Finanças, gráfico do ano).
+/// Um mês do gráfico de Finanças: faturado (OS entregues + vendas de consumíveis entregues) e
+/// total dos gastos variáveis. `faturado` é nulo quando o perfil da sessão não tem empresa ativa
+/// (o faturado é da empresa; os variáveis seguem a regra de sempre da tabela).
 #[derive(Debug, serde::Serialize, sqlx::FromRow)]
-pub struct TotalVariavelMes {
+pub struct MesFinancasRow {
     pub ano: i32,
     pub mes: i32,
-    pub total_variavel: f64,
+    pub faturado: Option<f64>,
+    pub variavel: f64,
 }
 
-/// Total de gastos variáveis por mês entre `ano_inicio` e `ano_fim` (inclusive), numa só leitura.
-/// Substitui 24 chamadas de `resumo_mensal` do gráfico de Finanças; o critério de mês é o mesmo
-/// (`data` do lançamento), mas por faixa de datas, que usa o índice em `data`. Meses sem
-/// lançamento não vêm na lista (o total é zero).
+/// Primeiro dia do mês (DATE) em que cai a `data_saida` (coluna `v.s`, já sem espaços nas
+/// pontas) de uma OS, ou NULL quando o texto não é uma data reconhecida. Mesma regra que o
+/// frontend usava (`new Date()` no fuso da operação):
+/// - só a data (`AAAA-MM-DD`) ou data e hora sem fuso (`AAAA-MM-DD[T ]HH:MM[:SS[.f]]`): o mês
+///   como está escrito;
+/// - com `Z` ou deslocamento (`+00`, `-03:00`, `+0000`, o `NOW()::TEXT` gravado pelo app):
+///   convertido para America/Sao_Paulo, o mesmo fuso das vendas de consumíveis;
+/// - qualquer outra coisa (`31/12/2026`, mês 13, 30 de fevereiro, hora 25, fuso fora de ±15h)
+///   fica de fora. O CASE aninhado garante que nenhum cast roda sobre texto não validado, então
+///   um valor legado estranho nunca derruba a consulta.
+macro_rules! sql_mes_da_saida {
+    () => {
+        r"CASE WHEN v.s ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?)?$'
+               OR v.s ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)? ?(Z|[+-](0[0-9]|1[0-5])(:?[0-5][0-9])?)$'
+          THEN CASE
+                 WHEN SUBSTR(v.s, 9, 2)::INT > EXTRACT(DAY FROM make_date(LEFT(v.s, 4)::INT, SUBSTR(v.s, 6, 2)::INT, 1) + INTERVAL '1 month - 1 day')
+                   THEN NULL
+                 WHEN v.s ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?)?$'
+                   THEN make_date(LEFT(v.s, 4)::INT, SUBSTR(v.s, 6, 2)::INT, 1)
+                 ELSE date_trunc('month', v.s::TIMESTAMPTZ AT TIME ZONE 'America/Sao_Paulo')::DATE
+               END
+        END"
+    };
+}
+
+/// Valor que entra numa soma: não nulo e finito. O frontend antigo descartava NaN/infinito
+/// (viravam `null` no JSON); aqui a comparação por texto funciona em qualquer versão do PostgreSQL.
+macro_rules! sql_valor_finito {
+    ($coluna:literal) => {
+        concat!($coluna, " IS NOT NULL AND ", $coluna, "::TEXT NOT IN ('NaN', 'Infinity', '-Infinity')")
+    };
+}
+
+/// Os 24 meses de Finanças (ano anterior e o escolhido) numa só instrução e numa só ida ao banco:
+/// a empresa sai do perfil da sessão ($1) dentro da própria consulta, e as somas já vêm por mês.
+/// - Faturado das OS: só `ENTREGUE`, pela `data_saida` (ver `sql_mes_da_saida!`), valor
+///   `COALESCE(valor_final, valor_orcamento)`; zero continua zero, nulo não soma. O prefilter
+///   por prefixo de ano (de ano-2 a ano+1) não converte nada e deixa a conversão de fuso mover a
+///   OS de ano.
+/// - Faturado das vendas de consumíveis: só `ENTREGUE` com `entregue_em`, pelo dia da entrega em
+///   America/Sao_Paulo (faixa de instantes, usa índice se houver).
+/// - Variáveis: todos os lançamentos visíveis da tabela no mês de `data` (mesma regra da lista
+///   do mês e do antigo `total_variavel_por_mes`), por faixa de datas.
+pub(crate) const SQL_RESUMO_FINANCAS_ANO: &str = concat!(
+    r"WITH empresa AS (
+    SELECT e.id
+      FROM security_profiles p
+      JOIN empresas e ON e.id = p.empresa_id AND LOWER(e.status) = 'ativo'
+     WHERE p.id = $1 AND p.ativo = true
+),
+meses AS (
+    SELECT m::DATE AS inicio
+      FROM generate_series(make_date($2 - 1, 1, 1), make_date($2, 12, 1), INTERVAL '1 month') AS m
+),
+os AS (
+    SELECT ",
+    sql_mes_da_saida!(),
+    r" AS inicio, v.valor
+      FROM (SELECT BTRIM(eq.data_saida) AS s, COALESCE(eq.valor_final, eq.valor_orcamento) AS valor
+              FROM equipamentos eq
+              JOIN empresa ON eq.empresa_id = empresa.id
+             WHERE eq.status = 'ENTREGUE'
+               AND eq.data_saida IS NOT NULL
+               AND LEFT(BTRIM(eq.data_saida), 4) BETWEEN ($2 - 2)::TEXT AND ($2 + 1)::TEXT) v
+     WHERE ",
+    sql_valor_finito!("v.valor"),
+    r"
+),
+consumiveis AS (
+    SELECT date_trunc('month', o.entregue_em AT TIME ZONE 'America/Sao_Paulo')::DATE AS inicio, o.valor_total AS valor
+      FROM orcamentos_insumos o
+      JOIN empresa ON o.empresa_id = empresa.id
+     WHERE o.status = 'ENTREGUE'
+       AND o.entregue_em >= (make_date($2 - 1, 1, 1)::TIMESTAMP AT TIME ZONE 'America/Sao_Paulo')
+       AND o.entregue_em < (make_date($2 + 1, 1, 1)::TIMESTAMP AT TIME ZONE 'America/Sao_Paulo')
+       AND ",
+    sql_valor_finito!("o.valor_total"),
+    r"
+),
+receita AS (
+    SELECT r.inicio, SUM(r.valor) AS total
+      FROM (SELECT inicio, valor FROM os UNION ALL SELECT inicio, valor FROM consumiveis) r
+     GROUP BY r.inicio
+),
+variaveis AS (
+    SELECT date_trunc('month', g.data)::DATE AS inicio, SUM(g.valor) AS total
+      FROM gastos_variaveis g
+     WHERE g.data >= make_date($2 - 1, 1, 1) AND g.data < make_date($2 + 1, 1, 1)
+     GROUP BY 1
+)
+SELECT EXTRACT(YEAR FROM meses.inicio)::INT4 AS ano,
+       EXTRACT(MONTH FROM meses.inicio)::INT4 AS mes,
+       CASE WHEN EXISTS (SELECT 1 FROM empresa) THEN COALESCE(receita.total, 0)::FLOAT8 END AS faturado,
+       COALESCE(variaveis.total, 0)::FLOAT8 AS variavel
+  FROM meses
+  LEFT JOIN receita ON receita.inicio = meses.inicio
+  LEFT JOIN variaveis ON variaveis.inicio = meses.inicio
+ ORDER BY meses.inicio"
+);
+
+/// Finanças do ano escolhido e do anterior, mês a mês, numa só chamada. Substitui
+/// `listar_receita_os_entregue` + `listar_receita_consumiveis_entregues` + `total_variavel_por_mes`
+/// (7 consultas, cada uma esperando uma conexão do pool, e ~6 mil linhas pelo IPC) por uma
+/// instrução com 24 linhas. `segundo_plano` = recarga automática: exige a sessão, sem renová-la.
 #[tauri::command]
-#[instrument(skip_all, fields(ano_inicio = ano_inicio, ano_fim = ano_fim))]
-pub async fn total_variavel_por_mes(
-    ano_inicio: i32,
-    ano_fim: i32,
-    segundo_plano: Option<bool>,
-) -> Result<Vec<TotalVariavelMes>, String> {
-    super::auth::require_permission_para_leitura(PERMISSION_VIEW_EXPENSES, segundo_plano)?;
-    if !(1900..=9998).contains(&ano_inicio) || !(1900..=9998).contains(&ano_fim) || ano_inicio > ano_fim {
-        return Err("Período inválido para os gastos.".to_string());
-    }
+#[instrument(skip_all, fields(ano = ano))]
+pub async fn resumo_financas_ano(ano: i32, segundo_plano: Option<bool>) -> Result<Vec<MesFinancasRow>, String> {
+    let perfil = super::auth::require_permission_para_leitura(PERMISSION_VIEW_EXPENSES, segundo_plano)?;
+    validar_ano_financas(ano)?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    sqlx::query_as::<_, TotalVariavelMes>(
-        r#"
-        SELECT EXTRACT(YEAR FROM data)::INT4 AS ano,
-               EXTRACT(MONTH FROM data)::INT4 AS mes,
-               SUM(valor)::FLOAT8 AS total_variavel
-          FROM gastos_variaveis
-         WHERE data >= make_date($1, 1, 1) AND data < make_date($2 + 1, 1, 1)
-         GROUP BY 1, 2
-         ORDER BY 1, 2
-        "#,
-    )
-    .bind(ano_inicio)
-    .bind(ano_fim)
-    .fetch_all(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao somar variáveis por mês: {}", e);
-        super::operator_errors::mapear_erro_sql(e)
-    })
+    sqlx::query_as::<_, MesFinancasRow>(SQL_RESUMO_FINANCAS_ANO)
+        .bind(perfil.id)
+        .bind(ano)
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| {
+            error!("Erro ao montar as finanças do ano: {}", e);
+            super::operator_errors::mapear_erro_sql(e)
+        })
+}
+
+/// O ano anterior e o seguinte também precisam ser datas válidas (o prefilter usa ano-2..ano+1).
+fn validar_ano_financas(ano: i32) -> Result<(), String> {
+    if (1902..=9998).contains(&ano) {
+        Ok(())
+    } else {
+        Err("Período inválido para as finanças.".to_string())
+    }
 }
 
 /// Resumo mensal de gastos (fixos + variáveis + por categoria).
@@ -443,4 +540,136 @@ pub async fn resumo_mensal(
         total_geral,
         por_categoria,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `data_saida` → mês (AAAA-MM) no fuso da operação, ou None quando fica de fora.
+    /// Mesmos casos que o `new Date()` do frontend antigo resolvia no Brasil (-03).
+    const CASOS_MES_DA_SAIDA: &[(&str, Option<&str>)] = &[
+        // Só a data: o mês como está escrito (espaços nas pontas não importam).
+        ("2026-11-05", Some("2026-11")),
+        (" 2026-11-05 ", Some("2026-11")),
+        ("2024-02-29", Some("2024-02")),
+        // Data e hora sem fuso: como está escrito, mesmo perto da virada do mês.
+        ("2026-11-30T23:30:00", Some("2026-11")),
+        ("2026-11-30 23:30:00.123456", Some("2026-11")),
+        ("2026-11-30T23:30", Some("2026-11")),
+        // Com Z ou deslocamento: convertido para o horário de Brasília.
+        ("2026-12-01T02:00:00Z", Some("2026-11")),
+        ("2026-12-01T02:00Z", Some("2026-11")),
+        ("2026-12-01T02:00:00.123Z", Some("2026-11")),
+        ("2026-12-01 02:00:00.123456+00", Some("2026-11")),
+        ("2026-12-01T02:00:00+0000", Some("2026-11")),
+        ("2026-12-01T02:00:00+00:00", Some("2026-11")),
+        ("2026-12-01 02:00:00 +00", Some("2026-11")),
+        ("2026-11-28 10:00:00.123456-03", Some("2026-11")),
+        ("2026-12-01T00:30:00-03:00", Some("2026-12")),
+        ("2026-11-30T23:30:00-05:00", Some("2026-12")),
+        ("2027-01-01T01:00:00Z", Some("2026-12")),
+        ("2026-11-05T03:00:00Z", Some("2026-11")),
+        // O que não é data reconhecida fica de fora e não derruba a consulta.
+        ("", None),
+        ("nao-e-data", None),
+        ("31/12/2026", None),
+        ("2026-13-01", None),
+        ("2026-00-10", None),
+        ("2023-02-29", None),
+        ("2026-04-31", None),
+        ("2026-11-05T25:00:00", None),
+        ("2026-11-05T10:60:00", None),
+        ("2026-11-05Tfoo", None),
+        ("2026-11-05T10:00:00+16:00", None),
+        ("0000-01-01", None),
+        ("2026-11", None),
+        ("2026", None),
+        ("20261105", None),
+    ];
+
+    #[test]
+    fn ano_das_financas_precisa_ter_vizinhos_validos() {
+        assert!(validar_ano_financas(2026).is_ok());
+        assert!(validar_ano_financas(1902).is_ok());
+        assert!(validar_ano_financas(1901).is_err());
+        assert!(validar_ano_financas(9999).is_err());
+        assert!(validar_ano_financas(0).is_err());
+    }
+
+    #[test]
+    fn resumo_do_ano_mantem_as_regras_do_faturado() {
+        let sql = SQL_RESUMO_FINANCAS_ANO;
+        // Empresa do perfil da sessão, resolvida na própria consulta.
+        assert!(sql.contains("WHERE p.id = $1 AND p.ativo = true"), "{sql}");
+        assert!(sql.contains("LOWER(e.status) = 'ativo'"), "{sql}");
+        assert!(sql.contains("JOIN empresa ON eq.empresa_id = empresa.id"), "{sql}");
+        assert!(sql.contains("JOIN empresa ON o.empresa_id = empresa.id"), "{sql}");
+        // OS: só entregues, pela saída, valor final antes do orçamento, sem custo de verificação.
+        assert!(sql.contains("eq.status = 'ENTREGUE'"), "{sql}");
+        assert!(sql.contains("COALESCE(eq.valor_final, eq.valor_orcamento)"), "{sql}");
+        assert!(!sql.contains("data_aprovacao"), "aprovada não entra no faturado: {sql}");
+        assert!(!sql.contains("verificacoes"), "sem fallback para o custo de verificação: {sql}");
+        // Consumíveis: só entregues, pelo dia da entrega em Brasília.
+        assert!(sql.contains("o.status = 'ENTREGUE'"), "{sql}");
+        assert!(sql.contains("o.entregue_em AT TIME ZONE 'America/Sao_Paulo'"), "{sql}");
+        assert!(!sql.contains("decidido_em"), "aprovação não é entrega: {sql}");
+        assert!(!sql.contains("CANCELADO"), "cancelada nunca entra: {sql}");
+        // Variáveis por faixa de datas (índice), sem DATE_TRUNC na coluna do filtro.
+        assert!(sql.contains("g.data >= make_date($2 - 1, 1, 1) AND g.data < make_date($2 + 1, 1, 1)"), "{sql}");
+        // Nulo e não finito não somam; zero soma zero.
+        assert!(sql.contains("v.valor IS NOT NULL AND v.valor::TEXT NOT IN ('NaN', 'Infinity', '-Infinity')"), "{sql}");
+        // Sempre os 24 meses, faturado nulo só sem empresa.
+        assert!(sql.contains("generate_series(make_date($2 - 1, 1, 1), make_date($2, 12, 1), INTERVAL '1 month')"), "{sql}");
+        assert!(sql.contains("CASE WHEN EXISTS (SELECT 1 FROM empresa) THEN COALESCE(receita.total, 0)::FLOAT8 END"), "{sql}");
+    }
+
+    #[test]
+    fn casos_do_mes_da_saida_cobrem_os_formatos_gravados() {
+        // O formato do NOW()::TEXT da sessão UTC e as variações aceitas pelo frontend antigo.
+        for formato in ["2026-12-01 02:00:00.123456+00", "2026-12-01T02:00:00Z", "2026-11-05", "2026-11-30T23:30:00"] {
+            assert!(CASOS_MES_DA_SAIDA.iter().any(|(texto, _)| *texto == formato), "{formato}");
+        }
+        assert!(sql_mes_da_saida!().contains("AT TIME ZONE 'America/Sao_Paulo'"));
+    }
+
+    /// Só roda com `AUTOOS_FINANCAS_TEST_DATABASE_URL` apontando para um PostgreSQL em localhost.
+    /// A consulta não lê nem grava tabela (só avalia a expressão sobre os textos dos casos) e
+    /// roda em transação somente leitura.
+    #[tokio::test]
+    async fn mes_da_saida_no_postgres() {
+        let Ok(url) = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL") else {
+            eprintln!("mes_da_saida_no_postgres ignorado: defina AUTOOS_FINANCAS_TEST_DATABASE_URL (PostgreSQL em localhost)");
+            return;
+        };
+        let parsed = url::Url::parse(&url).expect("URL do banco de teste");
+        let host = parsed.host_str().unwrap_or("");
+        assert!(
+            host.is_empty() || host == "localhost" || host == "127.0.0.1" || host == "::1",
+            "o teste só conecta em localhost"
+        );
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    // Mesmo fuso de sessão do app; o resultado não pode depender dele.
+                    sqlx::query("SET TIME ZONE 'UTC'").execute(&mut *conn).await?;
+                    sqlx::query("SET default_transaction_read_only = on").execute(&mut *conn).await?;
+                    Ok(())
+                })
+            })
+            .connect(&url)
+            .await
+            .expect("PostgreSQL local para o teste de mês da saída");
+        let textos: Vec<String> = CASOS_MES_DA_SAIDA.iter().map(|(t, _)| t.to_string()).collect();
+        let sql = concat!(
+            "SELECT to_char(",
+            sql_mes_da_saida!(),
+            ", 'YYYY-MM') FROM unnest($1::TEXT[]) WITH ORDINALITY AS c(texto, n) CROSS JOIN LATERAL (SELECT BTRIM(c.texto) AS s) v ORDER BY c.n"
+        );
+        let meses: Vec<Option<String>> = sqlx::query_scalar(sql).bind(&textos).fetch_all(&pool).await.expect("consulta do mês");
+        for ((texto, esperado), obtido) in CASOS_MES_DA_SAIDA.iter().zip(meses) {
+            assert_eq!(obtido.as_deref(), *esperado, "data_saida {texto:?}");
+        }
+    }
 }
