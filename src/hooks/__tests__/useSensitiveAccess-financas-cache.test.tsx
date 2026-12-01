@@ -41,6 +41,13 @@ describe("cache de Finanças e a sessão", () => {
     expect(lerCacheFinancas(chave(1), 11, 2026)).toBeNull();
   });
 
+  it("troca de empresa apaga o cache", async () => {
+    await montarComCache();
+    atual = { ...atual, active_empresa_id: 2 };
+    await act(async () => { await ctx?.refreshStatus(); });
+    expect(lerCacheFinancas(chave(1), 11, 2026)).toBeNull();
+  });
+
   it("bloquear apaga o cache", async () => {
     await montarComCache();
     atual = { ...atual, unlocked: false };

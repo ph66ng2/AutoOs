@@ -179,8 +179,10 @@ export function useFinancas(mes: number, ano: number, sessao: string | null, hoj
       }
       if (alvo.some(minha)) guardarNoCache();
     } catch (err) {
-      // Leitura que falhou: o mês guardado pode não valer mais (sessão, permissão, rede).
-      esquecerMesFinancas(m, a);
+      // Só uma falha ainda pertencente a esta tela pode invalidar o cache. Uma promessa antiga
+      // pode rejeitar depois do unmount e não deve apagar os dados da próxima abertura.
+      const pedidoAtual = alvo.some(minha);
+      if (pedidoAtual) esquecerMesFinancas(m, a);
       for (const p of alvo) {
         if (!minha(p)) continue;
         if (modo === "fundo" && carregouUmaVez.current[p]) continue;
