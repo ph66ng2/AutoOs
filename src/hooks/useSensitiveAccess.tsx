@@ -568,7 +568,8 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       if (
         preparo.active_profile_id !== status?.active_profile_id ||
         preparo.keyring_bloqueado !== Boolean(status?.keyring_bloqueado) ||
-        exibido?.pin_configured !== preparo.pin_configured
+        exibido?.pin_configured !== preparo.pin_configured ||
+        exibido?.pin_required !== preparo.pin_required
       ) {
         // A tela estava desatualizada (cofre limpo, PIN criado em outra tentativa, cofre
         // travado): atualiza para o fluxo certo antes de seguir.

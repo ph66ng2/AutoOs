@@ -214,6 +214,33 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     await waitFor(() => expect(hookRef?.status?.unlocked).toBe(true));
   });
 
+  it("outro computador passou a exigir PIN depois de abrir a tela: vira 'Ativar neste computador', sem entrar sem PIN", async () => {
+    const user = userEvent.setup();
+    const operador = { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_required: false, pin_configured: false, is_default: false, ativo: true, onboarding_pendente: false };
+    const exibido = { ...EMPTY_STATUS, pin_configured: false, active_profile_id: 2, active_profile_name: "Operador", active_role: "ATENDENTE", profiles: [operador] };
+    const exigindoPin = { ...exibido, profiles: [{ ...operador, pin_required: true }] };
+    let atual: SensitiveAccessStatus = exibido;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(atual);
+      if (cmd === "preparar_desbloqueio") {
+        // Outro computador marcou o perfil como "exige PIN" depois que a tela abriu; aqui não há PIN.
+        atual = exigindoPin;
+        return Promise.resolve({ active_profile_id: 2, nome: "Operador", role: "ATENDENTE", pin_configured: false, pin_required: true, keyring_bloqueado: false });
+      }
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.click(await screen.findByRole("button", { name: "Entrar" }));
+
+    expect(await screen.findByRole("button", { name: "Ativar neste computador" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Entrar" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("PIN deste computador")).not.toBeInTheDocument();
+    const comandos = mockInvoke.mock.calls.map(([cmd]) => cmd);
+    expect(comandos).not.toContain("unlock_session_without_pin");
+    expect(comandos).not.toContain("unlock_sensitive_access");
+    expect(hookRef?.status?.unlocked).toBe(false);
+  });
+
   it("cofre limpo depois de abrir a tela: administrador sem PIN passa a criar PIN, nunca desbloqueia com o digitado", async () => {
     const user = userEvent.setup();
     const admin = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_required: false, pin_configured: true, is_default: true, ativo: true };
