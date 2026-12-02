@@ -177,23 +177,24 @@ describe("abertura da equipe com dados da sessão", () => {
     expect(cache?.perfis).toEqual([profiles[0]]);
   });
 
-  it("invalida o catálogo ao vivo e usa o status até o usuário pedir a lista completa", async () => {
+  it("invalida a lista ao vivo sem tirar o catálogo da tela até o usuário pedir a lista completa", async () => {
     service.listProfiles.mockResolvedValue(profiles);
-    const tela = render(<TeamAccessManager {...props} />);
+    render(<TeamAccessManager {...props} />);
     await screen.findByRole("button", { name: /Novo perfil/ });
     await userEvent.click(screen.getByLabelText("Mostrar inativos"));
     expect(screen.getByText("Maria")).toBeInTheDocument();
 
     await act(async () => { await invalidarEquipe(cacheDaEquipe(sessao), true); });
-    tela.rerender(<TeamAccessManager {...props} perfisIniciais={[ativos[0]]} />);
-    expect(screen.queryByText("Ivan")).not.toBeInTheDocument();
-    expect(screen.queryByText("Maria")).not.toBeInTheDocument();
+    expect(screen.getByText("Ivan")).toBeInTheDocument();
+    expect(screen.getByText("Maria")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Novo perfil/ })).toBeInTheDocument();
     expect(service.listProfiles).toHaveBeenCalledOnce();
     expect(service.listAuditEvents).toHaveBeenCalledOnce();
 
     await userEvent.click(screen.getByRole("button", { name: "Atualizar lista completa" }));
     expect(await screen.findByText("Maria")).toBeInTheDocument();
     expect(service.listProfiles).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Atualizar lista completa" })).not.toBeInTheDocument();
   });
 
   it("mantém o formulário de novo perfil aberto durante invalidação ao vivo", async () => {

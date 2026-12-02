@@ -148,9 +148,8 @@ export function TeamAccessManager({
       const atual = () => id === pedido && mesmaSessao();
       setLoadError(null);
       if (segundoPlano) {
-        // Keep the catalog backing the mounted creation form until the dialog closes.
-        // Live invalidation updates the list state, but must not erase onboarding data.
-        if (!criandoRef.current) setCatalogo(null);
+        // Invalidação ao vivo só sinaliza que há lista completa para recarregar: o catálogo
+        // atual continua na tela (com "Novo perfil" e inativos) até o usuário pedir a atualização.
         setListaInvalidada(true);
         return;
       }
@@ -507,7 +506,6 @@ export function TeamAccessManager({
           if (!aberto) {
             setCriandoBusy(false);
             setPerfisDoDialogo(null);
-            if (listaInvalidada) setCatalogo(null);
           }
         }}
       >

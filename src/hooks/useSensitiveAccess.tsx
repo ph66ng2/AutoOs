@@ -290,9 +290,10 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     const cancelar = assinarMudancas(["security_profiles"], (mudancas) => {
       setPedidoDaEquipe((n) => n + 1);
       const cache = cacheDaEquipe(sessaoEquipe);
-      if (!cache || (mudancas.length === 0 && !cache.perfis)) return;
+      if (!cache) return;
+      // Lista vazia = volta do foco ou reconexão: não é mudança na tabela, então não invalida a lista.
       // Os IPCs da lista completa e da auditoria renovam a sessão. Ao vivo, só o status.
-      void invalidarEquipe(cache, true);
+      if (mudancas.length > 0) void invalidarEquipe(cache, true);
       const atual = ++pedido;
       void SensitiveAccessService.status().then((novoStatus) => {
         if (atual !== pedido || cacheDaEquipe(sessaoEquipe) !== cache) return;
