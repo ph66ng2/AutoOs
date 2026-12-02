@@ -1,76 +1,49 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { argSegundoPlano } from "@/lib/ao-vivo";
 import { useAtualizacaoAoVivo } from "@/hooks/useAtualizacaoAoVivo";
 import { db } from "@/lib/db";
-import { agruparHistoricoEquipamentos } from "@/lib/historico-equipamentos";
-import { nomeExibicaoCliente } from "@/components/clientes/cliente-display-utils";
-import type { Cliente, Equipamento } from "@/types";
 
-/** Cliente e todas as OS dele (sem o limite da lista resumida), agrupadas por aparelho. */
-export function useHistoricoEquipamentosCliente(clienteId: number | null) {
-  const [cliente, setCliente] = useState<Cliente | null>(null);
-  const [equipamentos, setEquipamentos] = useState<Equipamento[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+type Leitura<T> = (silencioso: boolean) => Promise<T>;
 
-  // Só o pedido mais recente do cliente atual mexe no estado: resposta atrasada de outro
-  // cliente (ou de uma leitura anterior) é descartada.
+function usePaginaDoHistorico<T>(ler: Leitura<T>) {
+  const [resultado, setResultado] = useState<{ leitura: Leitura<T>; dados: T | null; loading: boolean; error: string | null }>();
+  const leituraAtual = useRef(ler);
+  leituraAtual.current = ler;
   const pedido = useRef(0);
   const cargaVisivelPendente = useRef(false);
-  // Mudança chegou durante a carga visível: o SELECT dela pode ter rodado antes do COMMIT remoto.
   const recargaPendente = useRef(false);
-  const clienteAtual = useRef(clienteId);
-  clienteAtual.current = clienteId;
 
   const carregar = useCallback(async ({ silencioso = false } = {}) => {
-    if (clienteId !== clienteAtual.current) return;
-    if (clienteId == null) {
-      ++pedido.current;
-      cargaVisivelPendente.current = false;
-      recargaPendente.current = false;
-      setLoading(false);
-      setError("Cliente não encontrado.");
-      return;
-    }
+    if (ler !== leituraAtual.current) return;
     if (silencioso && cargaVisivelPendente.current) {
       recargaPendente.current = true;
       return;
     }
     const meu = ++pedido.current;
-    const vale = () => meu === pedido.current && clienteAtual.current === clienteId;
+    const vale = () => meu === pedido.current && leituraAtual.current === ler;
     if (!silencioso) {
       cargaVisivelPendente.current = true;
-      setLoading(true);
-      setError(null);
+      setResultado({ leitura: ler, dados: null, loading: true, error: null });
     }
     try {
-      const encontrado = await db.buscarCliente(clienteId, ...argSegundoPlano(silencioso));
-      if (!vale()) return;
-      // OS antigas sem cliente_id são achadas pelo nome, como no painel de Clientes.
-      const nomes = [nomeExibicaoCliente(encontrado), encontrado.nome ?? ""];
-      const lista = await db.listarHistoricoEquipamentosCliente(clienteId, nomes, ...argSegundoPlano(silencioso));
-      if (!vale()) return;
-      setCliente(encontrado);
-      setEquipamentos(lista);
-      setError(null);
+      const dados = await ler(silencioso);
+      if (vale()) setResultado({ leitura: ler, dados, loading: false, error: null });
     } catch (e) {
-      if (vale() && !silencioso) setError(e instanceof Error ? e.message : String(e));
+      if (vale() && !silencioso) {
+        setResultado({ leitura: ler, dados: null, loading: false, error: e instanceof Error ? e.message : String(e) });
+      }
     } finally {
-      if (vale()) {
+      if (vale() && !silencioso) {
         cargaVisivelPendente.current = false;
-        setLoading(false);
-        if (!silencioso && recargaPendente.current) {
+        if (recargaPendente.current) {
           recargaPendente.current = false;
           void carregar({ silencioso: true });
         }
       }
     }
-  }, [clienteId]);
+  }, [ler]);
 
-  // Trocar de cliente limpa a tela na hora: nada do cliente anterior fica à vista.
   useEffect(() => {
-    setCliente(null);
-    setEquipamentos([]);
     void carregar();
     return () => {
       ++pedido.current;
@@ -79,11 +52,26 @@ export function useHistoricoEquipamentosCliente(clienteId: number | null) {
     };
   }, [carregar]);
 
-  useAtualizacaoAoVivo(["equipamentos", "clientes"], () => {
-    if (clienteId != null) void carregar({ silencioso: true });
-  });
+  useAtualizacaoAoVivo(["equipamentos", "clientes"], () => void carregar({ silencioso: true }));
 
-  const aparelhos = useMemo(() => agruparHistoricoEquipamentos(equipamentos), [equipamentos]);
+  const atual = resultado?.leitura === ler ? resultado : null;
+  return {
+    dados: atual?.dados ?? null,
+    loading: atual?.loading ?? true,
+    error: atual?.error ?? null,
+    recarregar: carregar,
+  };
+}
 
-  return { cliente, aparelhos, totalOs: equipamentos.length, loading, error, recarregar: carregar };
+export function useHistoricoEquipamentosCliente(clienteId: number | null, pagina: number, busca: string) {
+  return usePaginaDoHistorico(useCallback(async (silencioso: boolean) => {
+    if (clienteId == null) throw new Error("Cliente não encontrado.");
+    return db.listarHistoricoEquipamentosCliente(clienteId, pagina, busca, ...argSegundoPlano(silencioso));
+  }, [clienteId, pagina, busca]));
+}
+
+export function usePassagensHistoricoCliente(clienteId: number, chave: string, pagina: number) {
+  return usePaginaDoHistorico(useCallback((silencioso: boolean) => {
+    return db.listarPassagensHistoricoCliente(clienteId, chave, pagina, ...argSegundoPlano(silencioso));
+  }, [clienteId, chave, pagina]));
 }

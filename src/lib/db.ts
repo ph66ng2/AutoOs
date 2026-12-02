@@ -64,6 +64,8 @@ import type {
   DatabaseSchemaStatus,
   Equipamento,
   EquipamentoHistoricoEvento,
+  PaginaHistoricoCliente,
+  PaginaPassagensCliente,
   EquipamentoImagem,
   EquipamentoImagemInput,
   GastoFixo,
@@ -196,9 +198,13 @@ export const db = {
     return invoke<Equipamento[]>("listar_equipamentos_cliente", { clienteId, nomes, ...seSegundoPlano(segundoPlano) });
   },
 
-  /** Histórico inteiro do cliente (sem o limite de 200 OS), para somar passagens e serviços → Rust: listar_equipamentos_cliente (completo) */
-  async listarHistoricoEquipamentosCliente(clienteId: number, nomes: string[] = [], segundoPlano = false): Promise<Equipamento[]> {
-    return invoke<Equipamento[]>("listar_equipamentos_cliente", { clienteId, nomes, completo: true, ...seSegundoPlano(segundoPlano) });
+  /** Página de aparelhos e totais do histórico, resolvidos no PostgreSQL. */
+  async listarHistoricoEquipamentosCliente(clienteId: number, pagina: number, busca: string, segundoPlano = false): Promise<PaginaHistoricoCliente> {
+    return invoke<PaginaHistoricoCliente>("listar_historico_equipamentos_cliente", { clienteId, pagina, busca, ...seSegundoPlano(segundoPlano) });
+  },
+
+  async listarPassagensHistoricoCliente(clienteId: number, chave: string, pagina: number, segundoPlano = false): Promise<PaginaPassagensCliente> {
+    return invoke<PaginaPassagensCliente>("listar_passagens_historico_cliente", { clienteId, chave, pagina, ...seSegundoPlano(segundoPlano) });
   },
 
   /** `periodo`: data de entrada entre `de` e `ate` (YYYY-MM-DD, inclusive); só vai ao backend quando há alguma ponta. */
