@@ -1,12 +1,28 @@
 -- A lista fica fora do schema exposto pela API, inclusive após pg_restore --no-privileges.
+-- A concessão referencia o perfil pela chave composta (id, empresa_id): a empresa da
+-- concessão nunca diverge da empresa do perfil, e mudar a empresa de um perfil
+-- concedido é recusado (ON UPDATE NO ACTION), nunca seguido em silêncio.
 CREATE SCHEMA IF NOT EXISTS autoos_privado;
 REVOKE ALL ON SCHEMA autoos_privado FROM PUBLIC;
 
+-- Chave exigida pela FK composta; idêntica à da migração 0052 (inofensiva se já existir).
+DO $$
+BEGIN
+    ALTER TABLE public.security_profiles
+        ADD CONSTRAINT uq_security_profiles_id_empresa UNIQUE (id, empresa_id);
+EXCEPTION WHEN duplicate_object OR duplicate_table THEN NULL;
+END;
+$$;
+
 CREATE TABLE IF NOT EXISTS autoos_privado.administradores_plataforma (
-    profile_id integer PRIMARY KEY REFERENCES public.security_profiles(id) ON DELETE CASCADE,
+    profile_id integer PRIMARY KEY,
     empresa_id integer NOT NULL REFERENCES public.empresas(id),
     concedido_em timestamptz NOT NULL DEFAULT now(),
-    concedido_por text NOT NULL DEFAULT current_user
+    concedido_por text NOT NULL DEFAULT current_user,
+    CONSTRAINT fk_administradores_plataforma_perfil_empresa
+        FOREIGN KEY (profile_id, empresa_id)
+        REFERENCES public.security_profiles(id, empresa_id)
+        ON DELETE CASCADE ON UPDATE NO ACTION
 );
 
 ALTER TABLE autoos_privado.administradores_plataforma ENABLE ROW LEVEL SECURITY;
