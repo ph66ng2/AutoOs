@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Link, useInRouterContext } from "react-router-dom";
 import { KeyRound, Pencil, Plus, Search, UserCheck, UserX } from "lucide-react";
@@ -27,6 +27,7 @@ import { AccessCodeCard } from "@/components/perfil/AccessCodeCard";
 import { ProfileAvatar } from "@/components/perfil/ProfileAvatar";
 import { profileAppearance } from "@/lib/profile-appearance";
 import { newPermissions } from "@/lib/tour-steps";
+import { cacheDaEquipe, invalidarEquipe } from "@/lib/equipe-cache";
 import { SensitiveAccessService } from "@/lib/sensitive-access";
 import { mensagemVisivelAoOperador } from "@/lib/operator-errors";
 import { MENSAGEM_TRAVA_056, perfilCompativel056 } from "@/lib/compatibilidade-056";
@@ -58,20 +59,8 @@ function situacaoNoComputador(profile: SecurityProfile): { titulo: string; detal
 }
 
 /** Últimos eventos de segurança, ao lado da equipe; "Ver tudo" leva à auditoria completa. */
-function AuditoriaRecente() {
-  const [eventos, setEventos] = useState<SecurityAuditEvent[] | null>(null);
-  const [falhou, setFalhou] = useState(false);
+function AuditoriaRecente({ eventos, falhou }: { eventos: SecurityAuditEvent[] | null; falhou: boolean }) {
   const dentroDoRoteador = useInRouterContext();
-  useEffect(() => {
-    let ativo = true;
-    Promise.resolve()
-      .then(() => SensitiveAccessService.listAuditEvents(6))
-      .then((lista) => ativo && setEventos(lista ?? []))
-      .catch(() => ativo && setFalhou(true));
-    return () => {
-      ativo = false;
-    };
-  }, []);
   return (
     <section aria-labelledby="auditoria-recente-titulo" className="self-start rounded-2xl border bg-card p-5">
       <div className="flex items-center justify-between gap-3">
@@ -109,13 +98,21 @@ function AuditoriaRecente() {
 export function TeamAccessManager({
   activeProfileId,
   onChanged,
+  sessao = null,
+  perfisIniciais,
 }: {
   activeProfileId?: number | null;
   onChanged: () => Promise<void>;
+  sessao?: string | null;
+  perfisIniciais?: SecurityProfile[];
 }) {
-  const [profiles, setProfiles] = useState<SecurityProfile[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [catalogReady, setCatalogReady] = useState(false);
+  const [catalogo, setCatalogo] = useState(() => cacheDaEquipe(sessao)?.perfis ?? null);
+  const [eventos, setEventos] = useState(() => cacheDaEquipe(sessao)?.auditoria ?? null);
+  const [falhouAuditoria, setFalhouAuditoria] = useState(false);
+  const leitura = useRef<{ load: () => Promise<void>; atualizar: (proprioPerfil?: boolean) => Promise<void> } | null>(null);
+  const profiles = catalogo ?? perfisIniciais ?? [];
+  const catalogReady = catalogo !== null;
+  const [listaInvalidada, setListaInvalidada] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [includeInactive, setIncludeInactive] = useState(false);
@@ -134,27 +131,85 @@ export function TeamAccessManager({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [criando, setCriando] = useState(false);
+  const [perfisDoDialogo, setPerfisDoDialogo] = useState<SecurityProfile[] | null>(null);
   const [criandoBusy, setCriandoBusy] = useState(false);
+  const criandoRef = useRef(false);
 
-  const load = useCallback(async () => {
-    setLoadError(null);
-    setLoading(true);
-    try {
-      setProfiles(await SensitiveAccessService.listProfiles(true));
-      setCatalogReady(true);
-    } catch {
-      setLoadError("Não foi possível carregar a equipe. Tente novamente.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
   useEffect(() => {
+    const cache = cacheDaEquipe(sessao);
+    let ativo = true;
+    let pedido = 0;
+    let pedidoAuditoria = 0;
+
+    async function load(segundoPlano = false) {
+      if (!ativo || (sessao !== null && (!cache || cacheDaEquipe(sessao) !== cache))) return;
+      const id = ++pedido;
+      const mesmaSessao = () => ativo && cacheDaEquipe(sessao) === cache;
+      const atual = () => id === pedido && mesmaSessao();
+      setLoadError(null);
+      if (segundoPlano) {
+        // Invalidação ao vivo só sinaliza que há lista completa para recarregar: o catálogo
+        // atual continua na tela (com "Novo perfil" e inativos) até o usuário pedir a atualização.
+        setListaInvalidada(true);
+        return;
+      }
+      setListaInvalidada(false);
+      const idAuditoria = ++pedidoAuditoria;
+      const auditoriaAtual = () => idAuditoria === pedidoAuditoria && mesmaSessao();
+      setFalhouAuditoria(false);
+
+      void Promise.resolve()
+        .then(() => auditoriaAtual() ? SensitiveAccessService.listAuditEvents(6) : undefined)
+        .then((lista) => {
+          if (!auditoriaAtual()) return;
+          const eventos = lista ?? [];
+          if (cache) cache.auditoria = eventos;
+          setEventos(eventos);
+        })
+        .catch(() => {
+          if (!auditoriaAtual()) return;
+          if (cache) cache.auditoria = undefined;
+          setEventos(null);
+          setFalhouAuditoria(true);
+        });
+
+      try {
+        const lista = await SensitiveAccessService.listProfiles(true);
+        if (!atual()) return;
+        if (cache) cache.perfis = lista;
+        setCatalogo(lista);
+      } catch {
+        if (!atual()) return;
+        if (cache) cache.perfis = undefined;
+        setCatalogo(null);
+        setLoadError("Não foi possível carregar a equipe. Tente novamente.");
+      }
+    }
+
+    async function atualizar(proprioPerfil?: boolean) {
+      if (proprioPerfil) {
+        // A autorização pode ter mudado. Invalida a leitura em curso antes de consultar a sessão.
+        pedido++;
+        pedidoAuditoria++;
+        if (cache) {
+          cache.perfis = undefined;
+          cache.auditoria = undefined;
+        }
+        await onChanged();
+      }
+      if (cache) await invalidarEquipe(cache);
+      else await load();
+    }
+
+    leitura.current = { load, atualizar };
+    cache?.recargas.add(load);
     void load();
-  }, [load]);
-  async function changed() {
-    await load();
-    await onChanged();
-  }
+    return () => {
+      ativo = false;
+      cache?.recargas.delete(load);
+      leitura.current = null;
+    };
+  }, [sessao, onChanged]);
   function open(profile: SecurityProfile, action: Action) {
     setSelection({ profile, action });
     setName(profile.nome);
@@ -209,6 +264,7 @@ export function TeamAccessManager({
       setError("Informe seu PIN para autorizar a alteração.");
       return;
     }
+    const atualizar = leitura.current?.atualizar;
     setBusy(true);
     setError(null);
     try {
@@ -221,7 +277,7 @@ export function TeamAccessManager({
       if (action === "code") {
         setIssuedCode(await SensitiveAccessService.issueAccessCode(profile.id, adminPin));
         setAdminPin("");
-        await load();
+        await atualizar?.();
         return;
       }
       if (action === "deactivate")
@@ -235,8 +291,9 @@ export function TeamAccessManager({
       setNotice(successMessage);
       toast.success(successMessage);
       // If the manager changed their own access, refresh auth before making another privileged call.
-      if (profile.id === activeProfileId) await onChanged();
-      else await changed();
+      const proprioPerfil = profile.id === activeProfileId;
+      await atualizar?.(proprioPerfil);
+      if (!proprioPerfil) await onChanged();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       setError(mensagemVisivelAoOperador(message) ?? message);
@@ -260,6 +317,7 @@ export function TeamAccessManager({
           ? "Reativar colaborador"
           : "Editar acesso";
 
+  const atualizarAposCriacao = leitura.current?.atualizar;
   const ativos = profiles.filter((profile) => profile.ativo).length;
 
   return (
@@ -279,13 +337,25 @@ export function TeamAccessManager({
           <input
             type="checkbox"
             checked={includeInactive}
-            onChange={(event) => setIncludeInactive(event.target.checked)}
+            onChange={(event) => {
+              setIncludeInactive(event.target.checked);
+              if (event.target.checked && listaInvalidada) void leitura.current?.load();
+            }}
           />{" "}
           Mostrar inativos
         </label>
         <span className="text-sm text-muted-foreground">{ativos} {ativos === 1 ? "ativo" : "ativos"}</span>
+        {listaInvalidada && (
+          <Button variant="outline" onClick={() => void leitura.current?.load()}>
+            Atualizar lista completa
+          </Button>
+        )}
         {catalogReady && (
-          <Button className="ml-auto h-10" onClick={() => setCriando(true)}>
+          <Button className="ml-auto h-10" onClick={() => {
+            setPerfisDoDialogo(profiles);
+            criandoRef.current = true;
+            setCriando(true);
+          }}>
             <Plus className="mr-1.5 h-4 w-4" /> Novo perfil
           </Button>
         )}
@@ -299,11 +369,11 @@ export function TeamAccessManager({
         {loadError ? (
           <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border p-4 text-sm">
             <p>{loadError}</p>
-            <Button variant="outline" onClick={() => void load()}>
+            <Button variant="outline" onClick={() => void leitura.current?.load()}>
               Tentar novamente
             </Button>
           </div>
-        ) : loading ? (
+        ) : !catalogReady && profiles.length === 0 ? (
           <CarregandoSkeleton rotulo="Carregando equipe" className="grid content-start gap-4 md:grid-cols-2">
             {Array.from({ length: 4 }, (_, i) => (
               <div key={i} className="space-y-3 rounded-2xl border p-5"><SkeletonLista itens={1} /><Skeleton className="h-3 w-2/3" /></div>
@@ -424,14 +494,19 @@ export function TeamAccessManager({
             })}
           </div>
         )}
-        <AuditoriaRecente />
+        <AuditoriaRecente eventos={eventos} falhou={falhouAuditoria} />
       </div>
       <Dialog
         open={criando}
         onOpenChange={(aberto) => {
           if (!aberto && criandoBusy) return;
+          if (aberto) setPerfisDoDialogo(profiles);
+          criandoRef.current = aberto;
           setCriando(aberto);
-          if (!aberto) setCriandoBusy(false);
+          if (!aberto) {
+            setCriandoBusy(false);
+            setPerfisDoDialogo(null);
+          }
         }}
       >
         <DialogContent
@@ -448,12 +523,13 @@ export function TeamAccessManager({
             <DialogDescription>Cadastrar uma pessoa da equipe.</DialogDescription>
           </DialogHeader>
           <DialogBody>
-            {catalogReady && (
+            {criando && perfisDoDialogo && (
               <CreateProfileCard
-                profiles={profiles}
+                profiles={perfisDoDialogo}
                 onBusyChange={setCriandoBusy}
                 onCreated={async () => {
-                  await changed();
+                  await atualizarAposCriacao?.();
+                  await onChanged();
                 }}
               />
             )}

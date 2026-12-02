@@ -47,6 +47,10 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
     case "listar_equipamentos_cliente":
     case "listar_clientes":
     case "buscar_equipamentos_por_serial": return [] as T;
+    case "listar_historico_equipamentos_cliente":
+      return { nome: "Cliente de teste", total_aparelhos: 0, total_os: 0, total_servicos: 0, total_filtrado: 0, pagina: 1, por_pagina: 25, aparelhos: [] } as T;
+    case "listar_passagens_historico_cliente":
+      return { total: 0, pagina: 1, por_pagina: 25, passagens: [] } as T;
     case "listar_equipamentos_paginados":
     case "listar_clientes_paginados":
     case "listar_produtos_paginados":

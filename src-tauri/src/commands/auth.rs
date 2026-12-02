@@ -1173,18 +1173,21 @@ async fn fetch_profile_records() -> Result<Vec<SecurityProfileRecord>, String> {
     query_profile_records(&pool, None, false).await
 }
 
-fn select_active_profile(records: &[SecurityProfileRecord], selected_id: i32) -> Result<SecurityProfileRecord, String> {
-    records.iter()
-        .find(|profile| profile.id == selected_id)
-        .or_else(|| records.iter().find(|profile| profile.is_default))
-        .or_else(|| records.first())
-        .cloned()
+fn selecionar_perfil_ativo(
+    perfis: &[SecurityProfileRecord],
+    selecionado: i32,
+) -> Result<&SecurityProfileRecord, String> {
+    perfis
+        .iter()
+        .find(|perfil| perfil.id == selecionado)
+        .or_else(|| perfis.iter().find(|perfil| perfil.is_default))
+        .or_else(|| perfis.first())
         .ok_or_else(|| "Nenhum perfil de segurança ativo encontrado".to_string())
 }
 
 async fn fetch_active_profile_record() -> Result<SecurityProfileRecord, String> {
     let records = fetch_profile_records().await?;
-    select_active_profile(&records, SELECTED_PROFILE_ID.load(Ordering::Relaxed))
+    selecionar_perfil_ativo(&records, SELECTED_PROFILE_ID.load(Ordering::Relaxed)).cloned()
 }
 
 async fn query_profile_by_id<'e>(
@@ -1361,12 +1364,12 @@ async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveA
     refresh_inactivity_config_if_needed().await;
     let selected_at_start = SELECTED_PROFILE_ID.load(Ordering::Relaxed);
     let records = fetch_profile_records().await?;
-    let active_profile = select_active_profile(&records, selected_at_start)?;
+    let active_profile = selecionar_perfil_ativo(&records, selected_at_start)?.clone();
+    let active_id = active_profile.id;
 
     // O cofre é consultado uma única vez por status, fora do worker async e com limite de tempo.
     // Se estiver travado, o status sai marcado em vez de repetir um prompt do sistema por perfil.
     let records_para_o_cofre = records.clone();
-    let active_id = active_profile.id;
     let consulta = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || consultar_cofre(&records_para_o_cofre, active_id)).await;
     let consulta = match consulta {
         Ok(mut consulta) if consulta.legado_pendente => {
@@ -1409,7 +1412,7 @@ async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveA
 
     let active_summary = profiles
         .iter()
-        .find(|profile| profile.id == active_profile.id)
+        .find(|profile| profile.id == active_id)
         .cloned()
         .ok_or_else(|| "Perfil ativo indisponível".to_string())?;
 
@@ -3166,7 +3169,7 @@ mod tests {
 
         let mut profiles = Vec::new();
         for (empresa_id, profile_id) in [(1, 11), (2, 22)] {
-            assert_eq!(select_active_profile(&records, profile_id).unwrap().id, profile_id);
+            assert_eq!(selecionar_perfil_ativo(&records, profile_id).unwrap().id, profile_id);
             let profile = query_profile_by_id(&mut *tx, None, profile_id, false).await.unwrap();
             assert_eq!(profile.empresa_id, empresa_id);
             assert_eq!(profile.role, "ADMIN");
@@ -3182,7 +3185,7 @@ mod tests {
 
         for (empresa_id, profile_id) in [(3, 33), (4, 44), (1, 55), (1, 66)] {
             assert!(query_profile_by_id(&mut *tx, None, profile_id, false).await.is_err());
-            assert_ne!(select_active_profile(&records, profile_id).unwrap().id, profile_id);
+            assert_ne!(selecionar_perfil_ativo(&records, profile_id).unwrap().id, profile_id);
             assert!(mark_profile_pin_required(&mut tx, empresa_id, profile_id, true).await.is_err());
             assert!(mark_profile_pin_required(&mut tx, empresa_id, profile_id, false).await.is_err());
         }
@@ -3267,7 +3270,7 @@ mod tests {
         assert_eq!(perfil_selecionado_para_pin(&records, 11).unwrap().id, 11);
         for indisponivel in [12, 13, 0, 999] {
             // `select_active_profile` cairia no padrão (10); a configuração de PIN não pode.
-            assert_eq!(select_active_profile(&records, indisponivel).unwrap().id, 10);
+            assert_eq!(selecionar_perfil_ativo(&records, indisponivel).unwrap().id, 10);
             assert!(perfil_selecionado_para_pin(&records, indisponivel).is_err(), "perfil {indisponivel}");
         }
         // Mesmo com o perfil escolhido válido, a marcação só vale para ele e para empresa ativa.
@@ -3633,9 +3636,8 @@ mod tests {
         assert!(!verify_company_password("senha-incorreta", &hash));
     }
 
-    #[test]
-    fn stale_keyring_pin_is_detected_when_profile_id_is_reused() {
-        let profile = SecurityProfileRecord {
+    fn perfil_registrado() -> SecurityProfileRecord {
+        SecurityProfileRecord {
             id: 1,
             empresa_id: 1,
             nome: "Administrador Local".to_string(),
@@ -3656,7 +3658,23 @@ mod tests {
             email_profissional: None,
             atende_tecnico: false,
             avisos_desligados: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn status_seleciona_perfil_no_mesmo_catalogo() {
+        let primeiro = SecurityProfileRecord { id: 2, is_default: false, ..perfil_registrado() };
+        let padrao = perfil_registrado();
+        let catalogo = [primeiro, padrao];
+        assert_eq!(selecionar_perfil_ativo(&catalogo, 2).unwrap().id, 2);
+        assert_eq!(selecionar_perfil_ativo(&catalogo, 99).unwrap().id, 1);
+        assert_eq!(selecionar_perfil_ativo(&catalogo[..1], 99).unwrap().id, 2);
+        assert!(selecionar_perfil_ativo(&[], 99).is_err());
+    }
+
+    #[test]
+    fn stale_keyring_pin_is_detected_when_profile_id_is_reused() {
+        let profile = perfil_registrado();
         let stale = StoredSensitivePin {
             pin_hash: "$argon2id$placeholder".to_string(),
             created_at: "2026-08-12T12:00:00Z".to_string(),

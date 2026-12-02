@@ -1,5 +1,7 @@
 /** Mock com dados de demonstração: Contatos, Alterar Orçamento e PDF. */
 
+import { invokeLote } from "./lote-equipamentos-fixtures";
+
 export class Resource {}
 
 /** Stub exigido por @tauri-apps/plugin-notification (sem plugins no navegador de teste). */
@@ -17,6 +19,9 @@ export class Channel<T> {
 export function isTauri(): boolean {
   return false;
 }
+
+/** `?lote`: lista de Equipamentos com as fixtures das empresas X e Y (QA de filtros e lote). */
+const loteDemo = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("lote");
 
 const estoqueDemo = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("estoque");
 
@@ -122,6 +127,10 @@ const catalogo = [
 ];
 
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (loteDemo) {
+    const lote = invokeLote(command, args);
+    if (lote.tratado) return lote.valor as T;
+  }
   switch (command) {
     case "verificar_status_banco":
       return true as T;
@@ -158,8 +167,9 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
       return status.profiles.filter((p) => p.ativo && p.atende_tecnico) as T;
     case "listar_equipamentos_cliente":
     case "listar_receita_aprovada":
-    case "listar_movimento_bancada":
       return [equipamento] as T;
+    case "listar_movimento_bancada":
+      return [{ data: equipamento.data_entrada, entraram: 1, entregues: 0, reprovados: 0 }] as T;
     case "listar_equipamentos": {
       const statusFiltro = args?.status as string | undefined;
       if (statusFiltro && statusFiltro !== "TODOS" && equipamento.status !== statusFiltro) {

@@ -638,8 +638,7 @@ export default function Clientes() {
             ) : clientes.length === 0 ? (
               <div className="text-center py-12 text-muted-foreground">
                 <Users className="h-16 w-16 mx-auto mb-4 opacity-20" />
-                <p className="text-lg font-medium mb-1">Nenhum cliente encontrado</p>
-                <p className="text-sm">{busca || filtro !== "TODOS" ? "Tente ajustar a busca ou o filtro" : "Clique em \"Novo cliente\" para cadastrar"}</p>
+                <p className="text-lg font-medium mb-1">{busca || filtro !== "TODOS" ? "Nenhum cliente encontrado" : "Nenhum cliente cadastrado"}</p>
               </div>
             ) : (
               <>

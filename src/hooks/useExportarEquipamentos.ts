@@ -12,6 +12,8 @@ interface FiltrosExportacao {
   busca?: string;
   status?: string;
   tecnico?: string;
+  entradaDe?: string;
+  entradaAte?: string;
   ordenacao?: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE";
 }
 
@@ -42,8 +44,10 @@ export async function salvarCsvEquipamentos(itens: Equipamento[], sufixo = ""): 
 export function useExportarEquipamentos() {
   return useCallback(async (filtros: FiltrosExportacao) => {
     const status = filtros.status && filtros.status !== "TODOS" ? filtros.status : undefined;
-    const buscar = (pagina: number) =>
-      db.listarEquipamentosPaginados(filtros.busca, status, pagina, filtros.ordenacao ?? "ATUALIZACAO_RECENTE", filtros.tecnico);
+    const periodo = filtros.entradaDe || filtros.entradaAte ? { de: filtros.entradaDe, ate: filtros.entradaAte } : undefined;
+    const buscar = (pagina: number) => periodo
+      ? db.listarEquipamentosPaginados(filtros.busca, status, pagina, filtros.ordenacao ?? "ATUALIZACAO_RECENTE", filtros.tecnico, false, periodo)
+      : db.listarEquipamentosPaginados(filtros.busca, status, pagina, filtros.ordenacao ?? "ATUALIZACAO_RECENTE", filtros.tecnico);
     const primeira = await buscar(0);
     const itens = [...primeira.items];
     const tamanho = Math.max(primeira.items.length, 1);

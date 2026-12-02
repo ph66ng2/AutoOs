@@ -595,7 +595,13 @@ async fn main() -> Result<()> {
         .bind(equipamento.id).fetch_one(&pool).await?;
 
     let recent_page = equipamentos::listar_equipamentos_paginados(
-        Some(0), None, Some("AGUARDANDO_APROVACAO".to_string()), Some("CADASTRO_RECENTE".to_string()), None,
+        Some(0),
+        None,
+        Some("AGUARDANDO_APROVACAO".to_string()),
+        Some("CADASTRO_RECENTE".to_string()),
+        None,
+        None, // Sem data inicial, como no cenário original.
+        None, // Sem data final, como no cenário original.
         None,
     ).await.map_err(|error| anyhow!(error))?;
     if !recent_page.items.iter().any(|item| item.id == equipamento.id) {

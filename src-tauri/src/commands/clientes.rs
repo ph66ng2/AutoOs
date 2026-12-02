@@ -288,8 +288,8 @@ pub(crate) fn push_busca_no_contato(query: &mut QueryBuilder<Postgres>, busca: &
 /// A OS `e` é do cliente `c` (alias da tabela `clientes` na consulta externa), sempre na mesma
 /// empresa: pelo `cliente_id` ou, nas OS antigas sem `cliente_id`, pelo `cliente_nome` gravado igual
 /// (sem diferenciar maiúsculas nem espaços nas pontas) ao nome de exibição ou ao `nome` do cliente.
-/// É o mesmo critério que o painel e o histórico usam em `listar_equipamentos_cliente` (a tela manda
-/// `nomeExibicaoCliente` e `nome`), para os totais baterem com as OS que a tela mostra.
+/// O histórico usa este critério na própria leitura e o painel usa os mesmos nomes
+/// em `listar_equipamentos_cliente`, para os totais baterem com as OS exibidas.
 fn os_do_cliente(c: &str) -> String {
     format!(
         "e.empresa_id = {c}.empresa_id AND (e.cliente_id = {c}.id OR (e.cliente_id IS NULL
@@ -597,6 +597,82 @@ pub(crate) async fn resumo_cliente_on_pool(
             None
         },
     })
+}
+
+const HISTORICO_POR_PAGINA: i64 = 25;
+
+fn indice_pagina_historico(pagina: i32) -> i64 {
+    (i64::from(pagina) - 1).max(0)
+}
+
+async fn consultar_historico_cliente(
+    cliente_id: i32,
+    filtro: &str,
+    pagina: i32,
+    segundo_plano: Option<bool>,
+    sql_pagina: &str,
+) -> Result<serde_json::Value, String> {
+    // Mesmo contrato de empresa_da_sessao, resolvendo o vínculo dentro desta leitura.
+    let perfil = if segundo_plano == Some(true) {
+        super::auth::require_sensitive_access_without_touch()?
+    } else {
+        super::auth::require_sensitive_access()?
+    };
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let sql = include_str!("historico_cliente.sql").replace("{criterio}", &os_do_cliente("c")) + sql_pagina;
+    let (tem_empresa, dados): (bool, Option<serde_json::Value>) =
+        sqlx::query_as(sqlx::AssertSqlSafe(&*sql))
+            .bind(perfil.id)
+            .bind(cliente_id)
+            .bind(filtro)
+            .bind(indice_pagina_historico(pagina))
+            .bind(HISTORICO_POR_PAGINA)
+            .fetch_one(&pool)
+            .await
+            .map_err(super::operator_errors::mapear_erro_sql)?;
+    if !tem_empresa {
+        return Err(
+            "O perfil autenticado não está vinculado a uma empresa ativa. Vincule uma empresa ao perfil antes de continuar."
+                .into(),
+        );
+    }
+    dados.ok_or_else(|| "Cliente não encontrado.".into())
+}
+
+#[tauri::command]
+#[instrument(skip_all, fields(cliente_id, pagina))]
+pub async fn listar_historico_equipamentos_cliente(
+    cliente_id: i32,
+    pagina: i32,
+    busca: String,
+    segundo_plano: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    consultar_historico_cliente(
+        cliente_id,
+        busca.trim(),
+        pagina,
+        segundo_plano,
+        include_str!("historico_aparelhos.sql"),
+    )
+    .await
+}
+
+#[tauri::command]
+#[instrument(skip_all, fields(cliente_id, pagina))]
+pub async fn listar_passagens_historico_cliente(
+    cliente_id: i32,
+    chave: String,
+    pagina: i32,
+    segundo_plano: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    consultar_historico_cliente(
+        cliente_id,
+        &chave,
+        pagina,
+        segundo_plano,
+        include_str!("historico_passagens.sql"),
+    )
+    .await
 }
 
 /// Buscar cliente por ID.
@@ -938,6 +1014,14 @@ pub async fn deletar_cliente(id: i32) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indice_do_historico_aceita_paginas_a_partir_de_um() {
+        assert_eq!(indice_pagina_historico(i32::MIN), 0);
+        assert_eq!(indice_pagina_historico(1), 0);
+        assert_eq!(indice_pagina_historico(2), 1);
+        assert_eq!(indice_pagina_historico(i32::MAX), i64::from(i32::MAX) - 1);
+    }
 
     #[test]
     fn busca_de_cliente_tambem_olha_contatos_ativos() {

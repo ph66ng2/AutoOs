@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import { erroPinNovo } from "@/lib/pin-rules";
 import { ProfileSessionDialog, type FirstAccessOrigin } from "@/components/ProfileSessionDialog";
 import { definirTecnicosDaEmpresa } from "@/lib/tecnicos";
 import { definirCopiaGerencia } from "@/lib/copia-gerencia";
+import { cacheDaEquipe, chaveDaSessaoEquipe, definirSessaoEquipe, invalidarEquipe } from "@/lib/equipe-cache";
 import { assinarMudancas } from "@/lib/ao-vivo";
 import { db } from "@/lib/db";
 import { FirstAccessBridge } from "@/components/perfil/FirstAccessBridge";
@@ -30,6 +32,7 @@ import { registerSensitiveAccessPrompt } from "@/lib/sensitive-action-retry";
 import { useRecarregarAoDesbloquear } from "@/hooks/useRecarregarAoDesbloquear";
 import { requestTour } from "@/lib/tour-request";
 import { movimentoReduzido } from "@/lib/preferencias-computador";
+import { chaveDaSessaoFinancas, definirSessaoFinancas } from "@/lib/financas-cache";
 import { CarregandoSkeleton, SkeletonPagina } from "@/components/ui/skeleton";
 import {
   SENSITIVE_PERMISSION_LABELS,
@@ -156,11 +159,17 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     .map((p) => [p.id, p.nome, p.ativo, p.atende_tecnico, p.email_profissional].join("|"))
     .join(";");
   const [pedidoDaEquipe, setPedidoDaEquipe] = useState(0);
-  useEffect(() => assinarMudancas(["security_profiles"], () => setPedidoDaEquipe((n) => n + 1)), []);
+  const sessaoEquipe = chaveDaSessaoEquipe(status);
+  useLayoutEffect(() => definirSessaoEquipe(sessaoEquipe), [sessaoEquipe]);
+  useLayoutEffect(() => () => definirSessaoEquipe(null), []);
   useEffect(() => {
     definirTecnicosDaEmpresa([]);
     definirCopiaGerencia(null);
   }, [status?.active_profile_id, status?.unlocked]);
+  // Cache de Finanças (só em memória): troca de perfil ou empresa, bloqueio e perda da permissão
+  // de gastos apagam o que estava guardado, para um perfil nunca ver os números lidos por outro.
+  const sessaoFinancas = chaveDaSessaoFinancas(status);
+  useEffect(() => definirSessaoFinancas(sessaoFinancas), [sessaoFinancas]);
   useEffect(() => {
     if (!status?.active_profile_id || !status.unlocked) return;
     let vivo = true;
@@ -275,6 +284,29 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    let pedido = 0;
+    const cancelar = assinarMudancas(["security_profiles"], (mudancas) => {
+      setPedidoDaEquipe((n) => n + 1);
+      const cache = cacheDaEquipe(sessaoEquipe);
+      if (!cache) return;
+      // Lista vazia = volta do foco ou reconexão: não é mudança na tabela, então não invalida a lista.
+      // Os IPCs da lista completa e da auditoria renovam a sessão. Ao vivo, só o status.
+      if (mudancas.length > 0) void invalidarEquipe(cache, true);
+      const atual = ++pedido;
+      void SensitiveAccessService.status().then((novoStatus) => {
+        if (atual !== pedido || cacheDaEquipe(sessaoEquipe) !== cache) return;
+        setStatus((statusAnterior) =>
+          chaveDaSessaoEquipe(statusAnterior) === sessaoEquipe ? novoStatus : statusAnterior
+        );
+      }).catch(() => undefined);
+    });
+    return () => {
+      pedido++;
+      cancelar();
+    };
+  }, [sessaoEquipe]);
 
   useEffect(() => {
     void refreshStatus();
@@ -480,6 +512,10 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   }, [status]);
 
   const lockSensitiveAccess = useCallback(async () => {
+    // Limpa a sessão dos caches antes de aguardar o IPC de bloqueio.
+    definirSessaoFinancas(null);
+    definirSessaoEquipe(null);
+    setStatus((atual) => atual && { ...atual, unlocked: false, can_manage_profiles: false });
     try {
       await SensitiveAccessService.lock();
     } finally {

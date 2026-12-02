@@ -1,13 +1,6 @@
-AutoOS 0.7.0
+AutoOS 0.7.1
 
-- Novo visual em todo o app, nos temas claro e escuro.
-- Nova entrada e Editar equipamento abrem como página, com rascunho que não se perde. Esc sai e Enter salva.
-- Aviso ao cadastrar uma impressora que já passou por aqui, com cópia do atendimento anterior e garantia.
-- Fotos coladas com Ctrl+V, busca geral no Ctrl+K e bloqueio da sessão no Ctrl+L.
-- As telas se atualizam sozinhas quando outro computador muda algo.
-- Sino com avisos internos, aviso do Windows e preferências por perfil.
-- Mensagens prontas de WhatsApp editáveis em Configurações.
-- Nova página Suporte: chamado com prints e resposta no próprio app.
-- No Balcão, chegada e baixa de insumos com o PIN de quem controla o estoque, e busca por CPF/CNPJ e pelos contatos.
-- Na OS, a senha do portal do contato aparece com PIN, para copiar e enviar ao cliente.
-- Quando o servidor cai, o AutoOS tenta reconectar sozinho e mostra quando será a próxima tentativa.
+- O Início mostra cada seção assim que os dados chegam. O gráfico exibe o ano e esconde os meses futuros.
+- Equipamentos pode ser filtrado por data de entrada e status. Ctrl e Shift ajudam a selecionar várias OS.
+- Marque OS como Pronto em lote e prepare um aviso por cliente.
+- Venda de consumíveis tem filtro de período. Os cards de estoque do Balcão têm altura uniforme.

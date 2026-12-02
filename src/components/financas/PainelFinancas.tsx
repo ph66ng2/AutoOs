@@ -2,7 +2,7 @@
  * Peças da tela Finanças (prancheta "Finanças"). Cor com sentido (decisão 26 do ALVO):
  * o que entra é azul (primary), o que sai é vermelho (st-bad), variável no mesmo vermelho mais claro.
  */
-import { useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { ArrowDownLeft, ArrowUpRight, ChevronRight, FileText } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
@@ -70,7 +70,7 @@ export function MedidorTracos({ fracao, cor, marca, rotulo }: { fracao: number; 
 }
 
 /** Variáveis do mês com a comparação à média dos 12 meses anteriores (dica ao passar o mouse ou focar). */
-export function CartaoVariaveis({
+export const CartaoVariaveis = memo(function CartaoVariaveis({
   valor,
   quantidade,
   media,
@@ -118,7 +118,7 @@ export function CartaoVariaveis({
       </Dica>
     </TooltipProvider>
   );
-}
+});
 
 function Selo({ fracao, bom }: { fracao: number; bom: boolean }) {
   return (
@@ -159,8 +159,13 @@ function DicaMes({ active, payload }: { active?: boolean; payload?: { payload: M
   );
 }
 
-/** Faturamento e gastos de janeiro a dezembro; o mês escolhido fica marcado e clicar num mês o escolhe. */
-export function GraficoFaturamento({
+/**
+ * Faturamento e gastos de janeiro a dezembro; o mês escolhido fica marcado e clicar num mês o escolhe.
+ * React.memo + `dados` memoizado: o recharts só redesenha quando os números, o mês escolhido ou
+ * "ocultar" mudam. As barras não animam: cada recarga ao vivo ou troca de mês/ano refazia ~30
+ * renders de animação (meio segundo de trabalho) para mostrar os mesmos números.
+ */
+export const GraficoFaturamento = memo(function GraficoFaturamento({
   meses,
   anterior,
   mesEscolhido,
@@ -178,15 +183,21 @@ export function GraficoFaturamento({
   onEscolherMes: (mes: number) => void;
 }) {
   // Acumulado até o mês escolhido, contra o mesmo período do ano anterior.
-  const ate = (lista: MesFinancas[]) => lista.filter((m) => m.mes <= mesEscolhido && !m.futuro);
-  const soma = (lista: MesFinancas[], campo: (m: MesFinancas) => number) => lista.reduce((t, m) => t + campo(m), 0);
-  const faturado = soma(ate(meses), (m) => m.faturado);
-  const gastos = soma(ate(meses), (m) => m.fixo + m.variavel);
-  const faturadoAntes = soma(ate(anterior), (m) => m.faturado);
-  const gastosAntes = soma(ate(anterior), (m) => m.fixo + m.variavel);
-  const varFaturado = faturadoAntes ? (faturado - faturadoAntes) / faturadoAntes : null;
-  const varGastos = gastosAntes ? (gastos - gastosAntes) / gastosAntes : null;
-  const dados = meses.map((m) => ({ ...m, rotulo: MES_CURTO[m.mes - 1] }));
+  const { faturado, gastos, varFaturado, varGastos } = useMemo(() => {
+    const ate = (lista: MesFinancas[]) => lista.filter((m) => m.mes <= mesEscolhido && !m.futuro);
+    const soma = (lista: MesFinancas[], campo: (m: MesFinancas) => number) => lista.reduce((t, m) => t + campo(m), 0);
+    const faturado = soma(ate(meses), (m) => m.faturado);
+    const gastos = soma(ate(meses), (m) => m.fixo + m.variavel);
+    const faturadoAntes = soma(ate(anterior), (m) => m.faturado);
+    const gastosAntes = soma(ate(anterior), (m) => m.fixo + m.variavel);
+    return {
+      faturado,
+      gastos,
+      varFaturado: faturadoAntes ? (faturado - faturadoAntes) / faturadoAntes : null,
+      varGastos: gastosAntes ? (gastos - gastosAntes) / gastosAntes : null,
+    };
+  }, [meses, anterior, mesEscolhido]);
+  const dados = useMemo(() => meses.map((m) => ({ ...m, rotulo: MES_CURTO[m.mes - 1] })), [meses]);
 
   return (
     <section aria-labelledby="grafico-financas-titulo" className="rounded-2xl border bg-card p-5">
@@ -258,25 +269,25 @@ export function GraficoFaturamento({
                 tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
               />
               <Tooltip cursor={{ fill: "hsl(var(--muted))", radius: 8 }} content={ocultar ? () => null : <DicaMes />} />
-              <Bar dataKey="faturado" fill={COR_ENTRA} radius={[4, 4, 0, 0]} maxBarSize={14}>
+              <Bar dataKey="faturado" fill={COR_ENTRA} radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false}>
                 {dados.map((m) => <Cell key={m.mes} fillOpacity={m.mes === mesEscolhido ? 1 : 0.85} />)}
               </Bar>
-              <Bar dataKey="fixo" stackId="gastos" fill={COR_FIXO} maxBarSize={14} />
-              <Bar dataKey="variavel" stackId="gastos" fill={COR_VARIAVEL} radius={[4, 4, 0, 0]} maxBarSize={14} />
+              <Bar dataKey="fixo" stackId="gastos" fill={COR_FIXO} maxBarSize={14} isAnimationActive={false} />
+              <Bar dataKey="variavel" stackId="gastos" fill={COR_VARIAVEL} radius={[4, 4, 0, 0]} maxBarSize={14} isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer>
         )}
       </div>
     </section>
   );
-}
+});
 
 type Lancamento =
   | { tipo: "fixo"; id: string; nome: string; categoria: string; valor: number; detalhe: string; original: GastoFixo }
   | { tipo: "variavel"; id: string; nome: string; categoria: string; valor: number; detalhe: string; original: GastoVariavel };
 
 /** Lançamentos do mês em duas abas (Fixos · n, Variáveis · n); tocar num item abre a edição. */
-export function LancamentosDoMes({
+export const LancamentosDoMes = memo(function LancamentosDoMes({
   fixos,
   variaveis,
   ocultar,
@@ -351,10 +362,10 @@ export function LancamentosDoMes({
       )}
     </section>
   );
-}
+});
 
 /** Meio anel: fixos (vermelho cheio) e variáveis (vermelho claro), com o total no centro. */
-export function ComposicaoGastos({ fixo, variavel, ocultar }: { fixo: number; variavel: number; ocultar: boolean }) {
+export const ComposicaoGastos = memo(function ComposicaoGastos({ fixo, variavel, ocultar }: { fixo: number; variavel: number; ocultar: boolean }) {
   const total = fixo + variavel;
   const parteFixo = total > 0 ? fixo / total : 0;
   const raio = 80;
@@ -394,10 +405,10 @@ export function ComposicaoGastos({ fixo, variavel, ocultar }: { fixo: number; va
       </div>
     </section>
   );
-}
+});
 
 /** Gastos do mês por categoria e tipo, com barra proporcional à maior. */
-export function PorCategoria({ categorias, ocultar, id }: { categorias: CategoriaDoMes[]; ocultar: boolean; id?: string }) {
+export const PorCategoria = memo(function PorCategoria({ categorias, ocultar, id }: { categorias: CategoriaDoMes[]; ocultar: boolean; id?: string }) {
   const maior = categorias[0]?.valor ?? 0;
   return (
     <section id={id} aria-labelledby="por-categoria-titulo" className="rounded-2xl border bg-card p-5">
@@ -426,7 +437,7 @@ export function PorCategoria({ categorias, ocultar, id }: { categorias: Categori
       )}
     </section>
   );
-}
+});
 
 function Anel({ fracao, cor, rotulo }: { fracao: number; cor: string; rotulo: string }) {
   const raio = 24;
@@ -440,7 +451,7 @@ function Anel({ fracao, cor, rotulo }: { fracao: number; cor: string; rotulo: st
 }
 
 /** Quanto do faturado do mês foi para gastos. */
-export function PesoNoFaturamento({ gastos, faturado, ocultar, disponivel = true }: { gastos: number; faturado: number; ocultar: boolean; disponivel?: boolean }) {
+export const PesoNoFaturamento = memo(function PesoNoFaturamento({ gastos, faturado, ocultar, disponivel = true }: { gastos: number; faturado: number; ocultar: boolean; disponivel?: boolean }) {
   const fracao = faturado > 0 ? gastos / faturado : null;
   return (
     <section aria-labelledby="peso-titulo" className="rounded-2xl border bg-card p-5">
@@ -467,4 +478,4 @@ export function PesoNoFaturamento({ gastos, faturado, ocultar, disponivel = true
       </div>
     </section>
   );
-}
+});

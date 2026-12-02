@@ -38,9 +38,9 @@ import {
   Pie,
   Cell,
 } from "recharts";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
-import { movimentoDaBancada, saudacao, variacaoPercentual } from "@/lib/inicio";
+import { mesesDaBancada, movimentoDaBancada, saudacao, variacaoPercentual, type MovimentoBancadaData } from "@/lib/inicio";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { NumeroRolante } from "@/components/ui/numero-animado";
@@ -51,36 +51,18 @@ import { categoriaProdutoLabel } from "@/pages/insumos/insumos-page-constants";
 import { PageHeader } from "@/components/PageHeader";
 import { etapaOsAtual, statusDaEtapaOs } from "@/lib/status-familia";
 import { StatusBadge } from "@/pages/equipamentos/EquipamentosStatusBadge";
-import { CarregandoSkeleton, Skeleton, SkeletonCartoes, SkeletonLista, SkeletonPagina } from "@/components/ui/skeleton";
+import { CarregandoSkeleton, Skeleton, SkeletonCartoes, SkeletonLista } from "@/components/ui/skeleton";
 
 
-interface DashboardMetrics {
-  totalEquipamentos: number;
-  recebidos: number;
-  emVerificacao: number;
-  aguardandoAprovacao: number;
-  emManutencao: number;
-  prontos: number;
-  entregues: number;
-  totalProdutos: number;
-  estoqueBaixo: number;
-}
+const MESES_VAZIOS = mesesDaBancada();
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  const [metrics, setMetrics] = useState<DashboardMetrics>({
-    totalEquipamentos: 0, recebidos: 0, emVerificacao: 0,
-    aguardandoAprovacao: 0, emManutencao: 0, prontos: 0, entregues: 0,
-    totalProdutos: 0, estoqueBaixo: 0,
-  });
-  /** Total por status da empresa inteira: os mesmos números das pílulas da lista de equipamentos. */
-  const [porStatus, setPorStatus] = useState<Record<string, number>>({});
-  /** Datas de todas as OS com movimento nos últimos anos (sem o limite de 50 da lista). */
-  const [movimentoBruto, setMovimentoBruto] = useState<Pick<Equipamento, "status" | "data_entrada" | "data_saida" | "data_reprovacao">[]>([]);
-  const [equipamentosRecentes, setEquipamentosRecentes] = useState<Equipamento[]>([]);
-  const [produtosEstoqueBaixo, setProdutosEstoqueBaixo] = useState<Produto[]>([]);
-  const [acoesPendentes, setAcoesPendentes] = useState<Equipamento[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [porStatus, setPorStatus] = useState<Record<string, number> | null>(null);
+  const [movimentoBruto, setMovimentoBruto] = useState<MovimentoBancadaData[] | null>(null);
+  const [equipamentos, setEquipamentos] = useState<Equipamento[] | null>(null);
+  const [estoqueBaixo, setEstoqueBaixo] = useState<Produto[] | null>(null);
+  const [falhas, setFalhas] = useState<Partial<Record<"status" | "movimento" | "equipamentos" | "estoque", true>>>({});
   const { status: sessao } = useSensitiveAccess();
   const agora = new Date();
   const [mesSel, setMesSel] = useState({ ano: agora.getFullYear(), mes: agora.getMonth() + 1 });
@@ -98,52 +80,33 @@ export default function Dashboard() {
       }
       const meu = ++pedido.current;
       if (!segundoPlano) cargaVisivelPendente.current = true;
-      try {
-        // A lista simples traz só as 50 OS mais novas: serve para os itens de "Ações pendentes",
-        // nunca para contar. Contagens vêm por status; o movimento, das datas de todas as OS.
-        const anoAtual = new Date().getFullYear();
-        const [equipamentos, produtos, contagens, datas] = await Promise.all([
-          segundoPlano ? db.listarEquipamentos(undefined, undefined, true) : db.listarEquipamentos(),
-          segundoPlano ? db.listarProdutos(undefined, undefined, undefined, 0, true) : db.listarProdutos(),
-          db.contarEquipamentosPorStatus(undefined, undefined, segundoPlano),
-          // Um ano a mais de cada lado: dezembro do ano anterior para comparar e o instante UTC
-          // da virada do ano que ainda é 31/12 em Salvador.
-          db.listarMovimentoBancada(anoAtual - 2, anoAtual + 1, segundoPlano),
-        ]);
-        if (meu !== pedido.current) return;
-        const total = (status: string) => contagens[status] ?? 0;
-        const estoqueBaixo = produtos.filter(p => p.quantidade_estoque < p.quantidade_minima);
+      async function ler<T>(secao: keyof typeof falhas, leitura: Promise<T>, publicar: (valor: T) => void) {
+        try {
+          const valor = await leitura;
+          if (meu !== pedido.current) return;
+          publicar(valor);
+          setFalhas((atual) => atual[secao] ? { ...atual, [secao]: undefined } : atual);
+        } catch (err) {
+          if (meu !== pedido.current) return;
+          console.error("Erro ao carregar dashboard:", secao, err);
+          setFalhas((atual) => ({ ...atual, [secao]: true }));
+        }
+      }
 
-        // Ações pendentes: aguardando aprovação, orçamento vencido, prontos para entrega, recebidos sem verificação
-        const pendentes = equipamentos.filter(e => STATUS_PENDENTES.includes(e.status));
-
-        setMetrics({
-          totalEquipamentos: Object.values(contagens).reduce((soma, valor) => soma + valor, 0),
-          recebidos: total("RECEBIDO"),
-          emVerificacao: total("EM_VERIFICACAO"),
-          aguardandoAprovacao: total("AGUARDANDO_APROVACAO"),
-          emManutencao: total("EM_MANUTENCAO"),
-          prontos: total("PRONTO"),
-          entregues: total("ENTREGUE"),
-          totalProdutos: produtos.length,
-          estoqueBaixo: estoqueBaixo.length,
-        });
-        setPorStatus(contagens);
-        setMovimentoBruto(datas);
-        setEquipamentosRecentes(equipamentos.slice(0, 5));
-        setProdutosEstoqueBaixo(estoqueBaixo.slice(0, 5));
-        setAcoesPendentes(pendentes);
-      } catch (err) {
-        // Recarga silenciosa que falha mantém os números já na tela.
-        if (meu === pedido.current) console.error("Erro ao carregar dashboard:", err);
-      } finally {
-        if (meu === pedido.current) {
-          cargaVisivelPendente.current = false;
-          setLoading(false);
-          if (!segundoPlano && recargaPendente.current) {
-            recargaPendente.current = false;
-            void carregarPainel(true);
-          }
+      // Cada cartão aparece assim que chega a leitura de que depende.
+      const anoAtual = new Date().getFullYear();
+      await Promise.all([
+        ler("status", db.contarEquipamentosPorStatus(undefined, undefined, segundoPlano), setPorStatus),
+        ler("movimento", db.listarMovimentoBancada(anoAtual - 3, anoAtual + 1, segundoPlano), setMovimentoBruto),
+        ler("equipamentos", segundoPlano ? db.listarEquipamentos(undefined, undefined, true) : db.listarEquipamentos(), setEquipamentos),
+        ler("estoque", segundoPlano ? db.listarProdutos(undefined, undefined, undefined, 0, true) : db.listarProdutos(),
+          (produtos) => setEstoqueBaixo(produtos.filter((p) => p.quantidade_estoque < p.quantidade_minima))),
+      ]);
+      if (meu === pedido.current) {
+        cargaVisivelPendente.current = false;
+        if (!segundoPlano && recargaPendente.current) {
+          recargaPendente.current = false;
+          void carregarPainel(true);
         }
       }
   }, []);
@@ -168,16 +131,17 @@ export default function Dashboard() {
   }
 
 
-  const movimento = useMemo(() => movimentoDaBancada(movimentoBruto, mesSel.ano), [movimentoBruto, mesSel.ano]);
+  const movimentosPorAno = useMemo(() => movimentoDaBancada(movimentoBruto ?? []), [movimentoBruto]);
+  const movimento = movimentosPorAno.get(mesSel.ano) ?? MESES_VAZIOS;
   /** O mês anterior pode cair no ano passado (janeiro compara com dezembro). */
-  const movimentoAnoAnterior = useMemo(() => movimentoDaBancada(movimentoBruto, mesSel.ano - 1), [movimentoBruto, mesSel.ano]);
+  const movimentoAnoAnterior = movimentosPorAno.get(mesSel.ano - 1) ?? MESES_VAZIOS;
 
   // Cada etapa soma os status dela (Manutenção = Aprovado + Em manutenção + Aguardando peça) e
   // o clique abre a lista com esses mesmos status marcados, para o número bater com as pílulas.
   const filaPorEtapa = useMemo(() => {
     const etapas = ["Recebido", "Verificação", "Orçamento", "Manutenção", "Pronto"];
     const contagem = etapas.map(() => 0);
-    for (const [status, valor] of Object.entries(porStatus)) {
+    for (const [status, valor] of Object.entries(porStatus ?? {})) {
       const indice = etapaOsAtual(status);
       if (indice >= 0 && indice < etapas.length) contagem[indice] += valor;
     }
@@ -185,38 +149,47 @@ export default function Dashboard() {
   }, [porStatus]);
 
 
-  if (loading) {
-    return (
-      <CarregandoSkeleton rotulo="Carregando início">
-        <SkeletonPagina>
-          <SkeletonCartoes />
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-4 rounded-xl border p-5"><Skeleton className="h-5 w-40" /><Skeleton className="h-40 w-full" /></div>
-            <div className="space-y-4 rounded-xl border p-5"><Skeleton className="h-5 w-40" /><SkeletonLista itens={4} /></div>
-          </div>
-        </SkeletonPagina>
-      </CarregandoSkeleton>
+  function aguardando(secao: keyof typeof falhas, rotulo: string, skeleton: React.ReactNode) {
+    return falhas[secao] ? (
+      <div role="status" className="flex flex-wrap items-center gap-3 py-4 text-sm text-muted-foreground">
+        <span>Não foi possível carregar {rotulo}.</span>
+        <Button variant="outline" size="sm" onClick={() => {
+          setFalhas((atual) => ({ ...atual, [secao]: undefined }));
+          void carregarPainel();
+        }}>Tentar novamente</Button>
+      </div>
+    ) : (
+      <CarregandoSkeleton rotulo={`Carregando ${rotulo}`}>{skeleton}</CarregandoSkeleton>
     );
   }
 
   const hoje = todayLocalIsoDate();
-  const totalPendencias = STATUS_PENDENTES.reduce((soma, status) => soma + (porStatus[status] ?? 0), 0);
-  const statusEmAtendimento = Object.keys(porStatus).filter((status) => status !== "ENTREGUE" && status !== "ABANDONADO" && status !== "");
-  const emAtendimento = statusEmAtendimento.reduce((soma, status) => soma + (porStatus[status] ?? 0), 0);
-  const entraramHoje = movimentoBruto.filter((eq) => (eq.data_entrada ?? "").slice(0, 10) === hoje).length;
-  const aguardandoPeca = porStatus.AGUARDANDO_PECA ?? 0;
+  const totalPendencias = STATUS_PENDENTES.reduce((soma, status) => soma + (porStatus?.[status] ?? 0), 0);
+  const statusEmAtendimento = Object.keys(porStatus ?? {}).filter((status) => status !== "ENTREGUE" && status !== "ABANDONADO" && status !== "");
+  const emAtendimento = statusEmAtendimento.reduce((soma, status) => soma + (porStatus?.[status] ?? 0), 0);
+  const entraramHoje = useMemo(() => movimentoBruto?.reduce(
+    (total, dia) => total + (dia.data.slice(0, 10) === hoje ? dia.entraram : 0), 0,
+  ), [hoje, movimentoBruto]);
+  const aguardandoPeca = porStatus?.AGUARDANDO_PECA ?? 0;
   const cartoes = [
-    { titulo: "Em atendimento", valor: emAtendimento, rodape: `${entraramHoje} ${entraramHoje === 1 ? "entrou" : "entraram"} hoje`, cor: "bg-primary", status: statusEmAtendimento.length > 0 ? statusEmAtendimento.join(",") : "TODOS" },
-    { titulo: "Aguardando aprovação", valor: metrics.aguardandoAprovacao, rodape: "Orçamentos com o cliente", cor: "bg-status-wait", status: "AGUARDANDO_APROVACAO" },
-    { titulo: "Prontos para entrega", valor: metrics.prontos, rodape: "Avisar o cliente e registrar a entrega", cor: "bg-status-ok", status: "PRONTO" },
+    { titulo: "Em atendimento", valor: emAtendimento, rodape: entraramHoje == null ? "Ver equipamentos" : `${entraramHoje} ${entraramHoje === 1 ? "entrou" : "entraram"} hoje`, cor: "bg-primary", status: statusEmAtendimento.length > 0 ? statusEmAtendimento.join(",") : "TODOS" },
+    { titulo: "Aguardando aprovação", valor: porStatus?.AGUARDANDO_APROVACAO ?? 0, rodape: "Orçamentos com o cliente", cor: "bg-status-wait", status: "AGUARDANDO_APROVACAO" },
+    { titulo: "Prontos para entrega", valor: porStatus?.PRONTO ?? 0, rodape: "Avisar o cliente e registrar a entrega", cor: "bg-status-ok", status: "PRONTO" },
     { titulo: "Aguardando peça", valor: aguardandoPeca, rodape: "Retomar quando a peça chegar", cor: "bg-status-wait", status: "AGUARDANDO_PECA" },
   ];
+  const acoesPendentes = equipamentos?.filter((e) => STATUS_PENDENTES.includes(e.status)).slice(0, 6);
+  const equipamentosRecentes = equipamentos?.slice(0, 5);
+  const produtosEstoqueBaixo = estoqueBaixo?.slice(0, 5);
+  const totalEstoqueBaixo = estoqueBaixo?.length ?? 0;
   const TRACOS = 30;
   const primeiroNome = (sessao?.active_profile_name ?? "").trim().split(/\s+/)[0] ?? "";
-  const ultimosMeses = Array.from({ length: 12 }, (_, i) => {
-    const data = new Date(agora.getFullYear(), agora.getMonth() - i, 1);
-    return { ano: data.getFullYear(), mes: data.getMonth() + 1 };
-  });
+  // Anos que o painel carrega (ano atual e os dois anteriores), do mais novo ao mais antigo; dentro
+  // do ano, do mês mais novo ao mais antigo. O ano corrente para no mês de hoje: sem meses futuros.
+  const anoAtual = agora.getFullYear();
+  const mesAtual = agora.getMonth() + 1;
+  const anosDisponiveis = [anoAtual, anoAtual - 1, anoAtual - 2];
+  const mesesDoAno = (ano: number) => Array.from({ length: ano === anoAtual ? mesAtual : 12 }, (_, i) => (ano === anoAtual ? mesAtual : 12) - i);
+  const movimentoVisivel = movimento.filter((m) => mesSel.ano < anoAtual || m.mes <= mesAtual);
   const doMes = movimento[mesSel.mes - 1];
   const doMesAnterior = mesSel.mes === 1 ? movimentoAnoAnterior[11] : movimento[mesSel.mes - 2];
   const naFila = filaPorEtapa.reduce((soma, etapa) => soma + etapa.valor, 0);
@@ -236,8 +209,13 @@ export default function Dashboard() {
             <span>{nomeMes(mesSel.mes)}, {mesSel.ano}</span>
           </SelectTrigger>
           <SelectContent>
-            {ultimosMeses.map(({ ano, mes }) => (
-              <SelectItem key={`${ano}-${mes}`} value={`${ano}-${mes}`}>{nomeMes(mes)}, {ano}</SelectItem>
+            {anosDisponiveis.map((ano) => (
+              <SelectGroup key={ano}>
+                <SelectLabel>{ano}</SelectLabel>
+                {mesesDoAno(ano).map((mes) => (
+                  <SelectItem key={`${ano}-${mes}`} value={`${ano}-${mes}`}>{nomeMes(mes)}, {ano}</SelectItem>
+                ))}
+              </SelectGroup>
             ))}
           </SelectContent>
         </Select>
@@ -247,39 +225,40 @@ export default function Dashboard() {
       </PageHeader>
 
       {/* CartaoKPI: número, traços de proporção e o próximo passo no rodapé. Sem valores em R$. */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {cartoes.map((cartao) => {
-          const cheios = Math.round((cartao.valor / Math.max(1, emAtendimento)) * TRACOS);
-          return (
-            <button
-              key={cartao.titulo}
-              type="button"
-              onClick={() => navigate("/equipamentos", { state: { statusFiltro: cartao.status } })}
-              className="group flex flex-col overflow-hidden rounded-2xl border bg-card text-left transition-colors hover:border-ctl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span className="space-y-3 p-4">
-                <span className="block text-sm font-medium text-muted-foreground">{cartao.titulo}</span>
-                <NumeroRolante valor={cartao.valor} className="flex text-3xl font-extrabold" />
-                <span className="flex gap-[3px]" aria-hidden="true">
-                  {Array.from({ length: TRACOS }, (_, i) => (
-                    <span key={i} className={`h-7 flex-1 rounded-sm ${i < cheios ? cartao.cor : "bg-track"}`} />
-                  ))}
+      {!porStatus ? aguardando("status", "os indicadores", <SkeletonCartoes />) : (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {cartoes.map((cartao) => {
+            const cheios = Math.round((cartao.valor / Math.max(1, emAtendimento)) * TRACOS);
+            return (
+              <button
+                key={cartao.titulo}
+                type="button"
+                onClick={() => navigate("/equipamentos", { state: { statusFiltro: cartao.status } })}
+                className="group flex flex-col overflow-hidden rounded-2xl border bg-card text-left transition-colors hover:border-ctl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="space-y-3 p-4">
+                  <span className="block text-sm font-medium text-muted-foreground">{cartao.titulo}</span>
+                  <NumeroRolante valor={cartao.valor} className="flex text-3xl font-extrabold" />
+                  <span className="flex gap-[3px]" aria-hidden="true">
+                    {Array.from({ length: TRACOS }, (_, i) => (
+                      <span key={i} className={`h-7 flex-1 rounded-sm ${i < cheios ? cartao.cor : "bg-track"}`} />
+                    ))}
+                  </span>
                 </span>
-              </span>
-              <span className="mt-auto flex items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground group-hover:text-foreground">
-                <span className="truncate">{cartao.rodape}</span>
-                <ArrowRight className="h-4 w-4 shrink-0" />
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
+                <span className="mt-auto flex items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground group-hover:text-foreground">
+                  <span className="truncate">{cartao.rodape}</span>
+                  <ArrowRight className="h-4 w-4 shrink-0" />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
         {/* Movimento da bancada: entraram, entregues e reprovados por mês do ano escolhido. */}
         <Card className="rounded-2xl">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-2">
-            <CardTitle className="text-lg">Movimento da bancada</CardTitle>
+            <CardTitle className="text-lg">Movimento da bancada em {mesSel.ano}</CardTitle>
             <span className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground" aria-hidden="true">
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-primary" />Entraram</span>
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-status-ok" />Entregues</span>
@@ -287,48 +266,52 @@ export default function Dashboard() {
             </span>
           </CardHeader>
           <CardContent className="space-y-4">
-            <dl className="flex flex-wrap gap-6">
-              {resumoMovimento.map((item) => (
-                <div key={item.rotulo}>
-                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{item.rotulo} em {nomeMes(mesSel.mes).toLowerCase()}</dt>
-                  <dd className="flex items-baseline gap-2">
-                    <span className={`text-2xl font-extrabold tabular-nums ${item.cor}`}>{item.valor}</span>
-                    {item.variacao != null && (
-                      <span className="rounded-full bg-secondary px-1.5 text-xs font-semibold tabular-nums text-muted-foreground">
-                        {item.variacao > 0 ? "+" : ""}{item.variacao}%
-                      </span>
-                    )}
-                  </dd>
+            {!movimentoBruto ? aguardando("movimento", "o movimento da bancada", <Skeleton className="h-72 w-full" />) : (
+              <>
+                <dl className="flex flex-wrap gap-6">
+                  {resumoMovimento.map((item) => (
+                    <div key={item.rotulo}>
+                      <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{item.rotulo} em {nomeMes(mesSel.mes).toLowerCase()}</dt>
+                      <dd className="flex items-baseline gap-2">
+                        <span className={`text-2xl font-extrabold tabular-nums ${item.cor}`}>{item.valor}</span>
+                        {item.variacao != null && (
+                          <span className="rounded-full bg-secondary px-1.5 text-xs font-semibold tabular-nums text-muted-foreground">
+                            {item.variacao > 0 ? "+" : ""}{item.variacao}%
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="h-60" role="img" aria-label={`Movimento da bancada, ${movimentoVisivel[0].rotulo} a ${movimentoVisivel[movimentoVisivel.length - 1].rotulo} de ${mesSel.ano}`}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={movimentoVisivel} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                      <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
+                      <XAxis
+                        dataKey="rotulo"
+                        tickLine={false}
+                        axisLine={false}
+                        tick={({ x, y, payload }: { x: number; y: number; payload: { value: string; index: number } }) => (
+                          <text x={x} y={y + 12} textAnchor="middle" fontSize={12}
+                            fontWeight={payload.index === mesSel.mes - 1 ? 700 : 400}
+                            fill={payload.index === mesSel.mes - 1 ? "hsl(var(--foreground))" : "hsl(var(--muted-foreground))"}>
+                            {payload.value}
+                          </text>
+                        )}
+                      />
+                      <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }} />
+                      <Tooltip
+                        cursor={{ fill: "hsl(var(--muted))" }}
+                        contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 12, color: "hsl(var(--foreground))" }}
+                      />
+                      <Bar dataKey="reprovados" name="Reprovados" stackId="m" fill="hsl(var(--st-bad))" maxBarSize={36} />
+                      <Bar dataKey="entregues" name="Entregues" stackId="m" fill="hsl(var(--st-ok))" maxBarSize={36} />
+                      <Bar dataKey="entraram" name="Entraram" stackId="m" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} maxBarSize={36} />
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
-              ))}
-            </dl>
-            <div className="h-60">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={movimento} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
-                  <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
-                  <XAxis
-                    dataKey="rotulo"
-                    tickLine={false}
-                    axisLine={false}
-                    tick={({ x, y, payload }: { x: number; y: number; payload: { value: string; index: number } }) => (
-                      <text x={x} y={y + 12} textAnchor="middle" fontSize={12}
-                        fontWeight={payload.index === mesSel.mes - 1 ? 700 : 400}
-                        fill={payload.index === mesSel.mes - 1 ? "hsl(var(--foreground))" : "hsl(var(--muted-foreground))"}>
-                        {payload.value}
-                      </text>
-                    )}
-                  />
-                  <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }} />
-                  <Tooltip
-                    cursor={{ fill: "hsl(var(--muted))" }}
-                    contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 12, color: "hsl(var(--foreground))" }}
-                  />
-                  <Bar dataKey="reprovados" name="Reprovados" stackId="m" fill="hsl(var(--st-bad))" maxBarSize={36} />
-                  <Bar dataKey="entregues" name="Entregues" stackId="m" fill="hsl(var(--st-ok))" maxBarSize={36} />
-                  <Bar dataKey="entraram" name="Entraram" stackId="m" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} maxBarSize={36} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+              </>
+            )}
           </CardContent>
         </Card>
 
@@ -339,11 +322,11 @@ export default function Dashboard() {
             <Button variant="outline" size="sm" onClick={() => navigate("/equipamentos")}>Ver todos</Button>
           </CardHeader>
           <CardContent>
-            {acoesPendentes.length === 0 ? (
+            {!acoesPendentes ? aguardando("equipamentos", "as pendências", <SkeletonLista itens={4} />) : acoesPendentes.length === 0 ? (
               <p className="py-8 text-center text-sm text-muted-foreground">Nenhuma pendência.</p>
             ) : (
               <ul className="divide-y">
-                {acoesPendentes.slice(0, 6).map(eq => {
+                {acoesPendentes.map(eq => {
                   const acao = getAcaoPendente(eq);
                   return (
                     <li key={eq.id}>
@@ -364,8 +347,8 @@ export default function Dashboard() {
                 })}
               </ul>
             )}
-            {totalPendencias > Math.min(6, acoesPendentes.length) && (
-              <p className="pt-2 text-center text-xs text-muted-foreground">+ {totalPendencias - Math.min(6, acoesPendentes.length)} outras pendências</p>
+            {acoesPendentes && totalPendencias > acoesPendentes.length && (
+              <p className="pt-2 text-center text-xs text-muted-foreground">+ {totalPendencias - acoesPendentes.length} outras pendências</p>
             )}
           </CardContent>
         </Card>
@@ -377,67 +360,71 @@ export default function Dashboard() {
         <Card className="rounded-2xl">
           <CardHeader className="pb-2"><CardTitle className="text-lg">Fila por etapa</CardTitle></CardHeader>
           <CardContent>
-            <div className="relative mx-auto h-36 w-full max-w-xs" role="img" aria-label={`Na fila: ${naFila}. ${filaPorEtapa.map((e) => `${e.nome} ${e.valor}`).join(", ")}`}>
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={naFila > 0 ? filaPorEtapa : [{ nome: "vazio", valor: 1, cor: "hsl(var(--track))" }]}
-                    dataKey="valor"
-                    nameKey="nome"
-                    cx="50%"
-                    cy="100%"
-                    startAngle={180}
-                    endAngle={0}
-                    innerRadius="125%"
-                    outerRadius="180%"
-                    paddingAngle={naFila > 0 ? 2 : 0}
-                    stroke="none"
-                    isAnimationActive={false}
-                  >
-                    {(naFila > 0 ? filaPorEtapa : [{ nome: "vazio", cor: "hsl(var(--track))" }]).map((etapa, indice) => (
-                      <Cell
-                        key={etapa.nome}
-                        fill={etapa.cor}
-                        className={naFila > 0 ? "cursor-pointer" : undefined}
-                        onClick={naFila > 0 ? () => navigate("/equipamentos", { state: { statusFiltro: STATUS_DA_ETAPA[indice].join(",") } }) : undefined}
-                      />
-                    ))}
-                  </Pie>
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="absolute inset-x-0 bottom-0 text-center">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Na fila</p>
-                <p className="text-3xl font-extrabold"><NumeroRolante valor={naFila} /></p>
-              </div>
-            </div>
-            <ul className="mt-4 grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
-              {filaPorEtapa.map((etapa, indice) => (
-                <li key={etapa.nome}>
-                  <button
-                    type="button"
-                    onClick={() => navigate("/equipamentos", { state: { statusFiltro: STATUS_DA_ETAPA[indice].join(",") } })}
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-0.5 text-left transition-colors duration-rapida hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm" style={{ background: etapa.cor }} />
-                      {etapa.nome}
-                    </span>
-                    <span className="font-semibold tabular-nums">{etapa.valor}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            {!porStatus ? aguardando("status", "a fila por etapa", <Skeleton className="h-48 w-full" />) : (
+              <>
+                <div className="relative mx-auto h-36 w-full max-w-xs" role="img" aria-label={`Na fila: ${naFila}. ${filaPorEtapa.map((e) => `${e.nome} ${e.valor}`).join(", ")}`}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={naFila > 0 ? filaPorEtapa : [{ nome: "vazio", valor: 1, cor: "hsl(var(--track))" }]}
+                        dataKey="valor"
+                        nameKey="nome"
+                        cx="50%"
+                        cy="100%"
+                        startAngle={180}
+                        endAngle={0}
+                        innerRadius="125%"
+                        outerRadius="180%"
+                        paddingAngle={naFila > 0 ? 2 : 0}
+                        stroke="none"
+                        isAnimationActive={false}
+                      >
+                        {(naFila > 0 ? filaPorEtapa : [{ nome: "vazio", cor: "hsl(var(--track))" }]).map((etapa, indice) => (
+                          <Cell
+                            key={etapa.nome}
+                            fill={etapa.cor}
+                            className={naFila > 0 ? "cursor-pointer" : undefined}
+                            onClick={naFila > 0 ? () => navigate("/equipamentos", { state: { statusFiltro: STATUS_DA_ETAPA[indice].join(",") } }) : undefined}
+                          />
+                        ))}
+                      </Pie>
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="absolute inset-x-0 bottom-0 text-center">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Na fila</p>
+                    <p className="text-3xl font-extrabold"><NumeroRolante valor={naFila} /></p>
+                  </div>
+                </div>
+                <ul className="mt-4 grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
+                  {filaPorEtapa.map((etapa, indice) => (
+                    <li key={etapa.nome}>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/equipamentos", { state: { statusFiltro: STATUS_DA_ETAPA[indice].join(",") } })}
+                        className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-0.5 text-left transition-colors duration-rapida hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <span aria-hidden="true" className="h-2.5 w-2.5 rounded-sm" style={{ background: etapa.cor }} />
+                          {etapa.nome}
+                        </span>
+                        <span className="font-semibold tabular-nums">{etapa.valor}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </CardContent>
         </Card>
 
         {/* Estoque baixo */}
         <Card className="rounded-2xl">
           <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-lg">Estoque baixo {metrics.estoqueBaixo > 0 && <span className="ml-1 text-sm font-semibold text-muted-foreground">· {metrics.estoqueBaixo}</span>}</CardTitle>
+            <CardTitle className="text-lg">Estoque baixo {totalEstoqueBaixo > 0 && <span className="ml-1 text-sm font-semibold text-muted-foreground">· {totalEstoqueBaixo}</span>}</CardTitle>
             <Button variant="outline" size="sm" onClick={() => navigate("/insumos")}>Ver estoque</Button>
           </CardHeader>
           <CardContent>
-            {produtosEstoqueBaixo.length === 0 ? (
+            {!produtosEstoqueBaixo ? aguardando("estoque", "o estoque", <SkeletonLista itens={3} />) : produtosEstoqueBaixo.length === 0 ? (
               <p className="py-8 text-center text-sm text-muted-foreground">Nenhum item com estoque baixo.</p>
             ) : (
               <ul className="divide-y">
@@ -470,7 +457,7 @@ export default function Dashboard() {
             <Button variant="outline" size="sm" onClick={() => navigate("/equipamentos")}>Ver todos</Button>
           </CardHeader>
           <CardContent>
-            {equipamentosRecentes.length === 0 ? (
+            {!equipamentosRecentes ? aguardando("equipamentos", "os equipamentos recentes", <SkeletonLista itens={3} />) : equipamentosRecentes.length === 0 ? (
               <div className="py-8 text-center text-sm text-muted-foreground">
                 <p>Nenhum equipamento cadastrado</p>
                 <Button variant="link" className="mt-1" onClick={() => navigate("/equipamentos")}>Cadastrar primeiro</Button>

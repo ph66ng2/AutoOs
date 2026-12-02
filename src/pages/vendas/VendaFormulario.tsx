@@ -82,7 +82,7 @@ function FormularioDaVenda({ orcamentoId }: { orcamentoId: number | null }) {
       onClick={voltarComAviso}
       className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors duration-rapida hover:text-foreground"
     >
-      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> {detalhe ? detalhe.numero_exibicao : "Vendas de insumos"}
+      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> {detalhe ? detalhe.numero_exibicao : "Venda de consumíveis"}
     </button>
   );
 

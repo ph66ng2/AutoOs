@@ -6,6 +6,7 @@ import type { OrcamentoInsumos } from "@/types";
 const mocks = vi.hoisted(() => ({
   hasPermission: vi.fn(() => true),
   listar: vi.fn(),
+  contar: vi.fn(),
   ensureSensitiveAccess: vi.fn(),
   modalProps: vi.fn(),
   navigate: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock("react-router-dom", async (original) => ({
   useNavigate: () => mocks.navigate,
 }));
 
-vi.mock("@/lib/db", () => ({ db: { listarOrcamentosInsumos: mocks.listar } }));
+vi.mock("@/lib/db", () => ({ db: { listarOrcamentosInsumos: mocks.listar, contarOrcamentosInsumosPorStatus: mocks.contar } }));
 vi.mock("@/hooks/useSensitiveAccess", () => ({
   useSensitiveAccess: () => ({ ensureSensitiveAccess: mocks.ensureSensitiveAccess, hasPermission: mocks.hasPermission, status: mocks.sessao }),
 }));
@@ -67,6 +68,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.sessao = null;
   mocks.ensureSensitiveAccess.mockResolvedValue(true);
+  mocks.contar.mockResolvedValue({ APROVADO: 1, RASCUNHO: 1 });
   mocks.listar.mockResolvedValue({
     items: [linha(2, "APROVADO", 150), linha(1, "RASCUNHO", 20.5)],
     total: 2,
@@ -135,8 +137,11 @@ describe("OrcamentosInsumosTab", () => {
     unmount();
 
     mocks.sessao = { unlocked: true, active_profile_id: 5 };
+    mocks.contar.mockImplementation(async (_busca, _segundoPlano, perfil) =>
+      perfil === 5 ? { APROVADO: 1 } : { APROVADO: 1, RASCUNHO: 1 },
+    );
     render(<OrcamentosInsumosTab />);
-    await usuario.click(await screen.findByRole("button", { name: /^Minhas/ }));
+    await usuario.click(await screen.findByRole("button", { name: /^Minhas.*1/ }));
     await waitFor(() => expect(mocks.listar).toHaveBeenCalledWith({ busca: undefined, status: "TODOS", page: 0, criado_por_profile_id: 5 }));
   });
 
@@ -167,7 +172,7 @@ describe("OrcamentosInsumosTab", () => {
   it("estado vazio e erro de carga", async () => {
     mocks.listar.mockResolvedValueOnce({ items: [], total: 0 });
     const { unmount } = render(<OrcamentosInsumosTab />);
-    expect(await screen.findByText("Nenhuma venda de insumos ainda")).toBeInTheDocument();
+    expect(await screen.findByText("Nenhuma venda ainda")).toBeInTheDocument();
     unmount();
 
     mocks.listar.mockRejectedValueOnce("Falha ao consultar o banco");

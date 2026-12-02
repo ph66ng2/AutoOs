@@ -27,10 +27,11 @@ export function BuscaGlobal({ aberta, onAbertaChange, telas }: { aberta: boolean
     return [...mapa.entries()];
   }, [resultados]);
 
-  const abrir = (item: ResultadoBusca | undefined) => {
+  const abrir = (item: ResultadoBusca | undefined, viaAtalho = false) => {
     if (!item) return;
     onAbertaChange(false);
-    navigate(item.destino.path, item.destino.state ? { state: item.destino.state } : undefined);
+    const state = viaAtalho ? { ...item.destino.state, viaAtalho } : item.destino.state;
+    navigate(item.destino.path, state ? { state } : undefined);
   };
 
   const curto = termo.trim().length < 2;
@@ -56,7 +57,7 @@ export function BuscaGlobal({ aberta, onAbertaChange, telas }: { aberta: boolean
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") { event.preventDefault(); setAtivo((i) => Math.min(i + 1, resultados.length - 1)); }
               else if (event.key === "ArrowUp") { event.preventDefault(); setAtivo((i) => Math.max(i - 1, 0)); }
-              else if (event.key === "Enter") { event.preventDefault(); abrir(resultados[ativo]); }
+              else if (event.key === "Enter") { event.preventDefault(); abrir(resultados[ativo], true); }
             }}
             className="h-14 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted-foreground"
           />
