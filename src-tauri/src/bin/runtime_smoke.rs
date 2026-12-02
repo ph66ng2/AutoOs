@@ -410,6 +410,7 @@ async fn create_temporary_stock_profile(
     .context("Falha ao serializar permissões do perfil temporário")?;
     let profile_name = format!("Runtime Smoke {}", suffix);
 
+    let empresa_id = empresa_de_teste(pool).await?;
     let mut tx = pool
         .begin()
         .await
@@ -423,10 +424,11 @@ async fn create_temporary_stock_profile(
     .context("Falha ao remover o perfil padrão anterior durante o smoke")?;
 
     let profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em) VALUES ($1, 'ADMIN', $2, true, true, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'ADMIN', $2, true, true, $3, NOW()) RETURNING id",
     )
     .bind(&profile_name)
     .bind(&permissions)
+    .bind(empresa_id)
     .fetch_one(&mut *tx)
     .await
     .context("Falha ao criar o perfil temporário do smoke")?;
@@ -504,6 +506,32 @@ async fn cleanup_stock_command_access(
         }
     }
 
+    remover_empresa_de_teste(pool).await?;
+    Ok(())
+}
+
+const EMPRESA_EMAIL: &str = "runtime-smoke@example.test";
+
+/// Empresa ativa dedicada ao teste: perfis sem empresa ativa não aparecem no login nem abrem sessão.
+/// Idempotente (reaproveita a de uma execução interrompida); removida no fim.
+async fn empresa_de_teste(pool: &PgPool) -> Result<i32> {
+    sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')
+         ON CONFLICT (email) DO UPDATE SET status = 'ativo' RETURNING id",
+    )
+    .bind("Teste runtime-smoke")
+    .bind(EMPRESA_EMAIL)
+    .fetch_one(pool)
+    .await
+    .context("Falha ao criar a empresa ativa de teste")
+}
+
+async fn remover_empresa_de_teste(pool: &PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
     Ok(())
 }
 

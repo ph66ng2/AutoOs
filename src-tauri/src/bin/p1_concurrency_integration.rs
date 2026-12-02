@@ -149,6 +149,31 @@ async fn current_default_profile_id(pool: &PgPool) -> Result<Option<i32>> {
     .context("failed to fetch current default profile")
 }
 
+const EMPRESA_EMAIL: &str = "p1-concurrency@example.test";
+
+/// Empresa ativa dedicada ao teste: perfis sem empresa ativa não aparecem no login nem abrem sessão.
+/// Idempotente (reaproveita a de uma execução interrompida); removida no fim.
+async fn empresa_de_teste(pool: &PgPool) -> Result<i32> {
+    sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')
+         ON CONFLICT (email) DO UPDATE SET status = 'ativo' RETURNING id",
+    )
+    .bind("Teste p1-concurrency")
+    .bind(EMPRESA_EMAIL)
+    .fetch_one(pool)
+    .await
+    .context("Falha ao criar a empresa ativa de teste")
+}
+
+async fn remover_empresa_de_teste(pool: &PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
 async fn create_temporary_profile(pool: &PgPool, suffix: &str) -> Result<i32> {
     let permissions = serde_json::to_string(&vec![
         auth::PERMISSION_FINANCIAL_ACTIONS.to_string(),
@@ -156,13 +181,15 @@ async fn create_temporary_profile(pool: &PgPool, suffix: &str) -> Result<i32> {
     ])
     .context("failed to serialize concurrency profile permissions")?;
 
+    let empresa_id = empresa_de_teste(pool).await?;
     sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ($1, 'OPERADOR', $2, true, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
+         VALUES ($1, 'OPERADOR', $2, true, false, $3, NOW())
          RETURNING id",
     )
     .bind(format!("P1 Concurrency {}", suffix))
     .bind(permissions)
+    .bind(empresa_id)
     .fetch_one(pool)
     .await
     .context("failed to create concurrency profile")
@@ -563,5 +590,6 @@ async fn cleanup_state(pool: &PgPool, cleanup: CleanupState) -> Result<()> {
             .context("failed to restore previous default profile")?;
     }
 
+    remover_empresa_de_teste(pool).await?;
     Ok(())
 }

@@ -28,13 +28,15 @@ async fn limpar(pool: &PgPool) {
 
 async fn criar_perfil(pool: &PgPool) -> Result<i32> {
     let permissions = serde_json::to_string(&Vec::<String>::new())?;
+    let empresa_id = empresa_de_teste(pool).await?;
     sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, atualizado_em)
-         VALUES ($1, 'ATENDENTE', $2, true, false, true, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, atualizado_em)
+         VALUES ($1, 'ATENDENTE', $2, true, false, true, $3, NOW())
          RETURNING id",
     )
     .bind(NOME)
     .bind(&permissions)
+    .bind(empresa_id)
     .fetch_one(pool)
     .await
     .context("Falha ao criar perfil de teste")
@@ -100,6 +102,31 @@ async fn linha_do_codigo_livre(pool: &PgPool, profile_id: i32) -> Result<bool> {
     Ok(!travada)
 }
 
+const EMPRESA_EMAIL: &str = "test-codigo-primeiro-acesso@example.test";
+
+/// Empresa ativa dedicada ao teste: perfis sem empresa ativa não aparecem no login nem abrem sessão.
+/// Idempotente (reaproveita a de uma execução interrompida); removida no fim.
+async fn empresa_de_teste(pool: &PgPool) -> Result<i32> {
+    sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')
+         ON CONFLICT (email) DO UPDATE SET status = 'ativo' RETURNING id",
+    )
+    .bind("Teste test-codigo-primeiro-acesso")
+    .bind(EMPRESA_EMAIL)
+    .fetch_one(pool)
+    .await
+    .context("Falha ao criar a empresa ativa de teste")
+}
+
+async fn remover_empresa_de_teste(pool: &PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let pool = db::init_database().await.context("Falha ao inicializar PostgreSQL")?;
@@ -120,6 +147,7 @@ async fn main() -> Result<()> {
         cenario_fluxo_completo(&pool).await?;
     }
     limpar(&pool).await;
+    remover_empresa_de_teste(&pool).await?;
     println!("TEST_CODIGO_PRIMEIRO_ACESSO_OK modo={}", if cofre_travado { "cofre_travado" } else { "completo" });
     Ok(())
 }
@@ -223,13 +251,15 @@ async fn cenario_fluxo_completo(pool: &PgPool) -> Result<()> {
 async fn cenario_migracao_do_pin_legado(pool: &PgPool) -> Result<()> {
     let permissions = serde_json::to_string(&Vec::<String>::new())?;
     let nome = format!("{NOME} (legado)");
+    let empresa_id = empresa_de_teste(pool).await?;
     let perfil: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, atualizado_em)
-         VALUES ($1, 'ATENDENTE', $2, true, false, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, atualizado_em)
+         VALUES ($1, 'ATENDENTE', $2, true, false, false, $3, NOW())
          RETURNING id",
     )
     .bind(&nome)
     .bind(&permissions)
+    .bind(empresa_id)
     .fetch_one(pool)
     .await?;
     limpar_keyring(perfil);
@@ -279,13 +309,15 @@ async fn cenario_migracao_do_pin_legado(pool: &PgPool) -> Result<()> {
 /// abre a sessão sem ele, e o status avisa em vez de falhar ou repetir leituras.
 async fn cenario_leitura_do_cofre_fail_closed(pool: &PgPool) -> Result<()> {
     let permissions = serde_json::to_string(&Vec::<String>::new())?;
+    let empresa_id = empresa_de_teste(pool).await?;
     let opcional: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, atualizado_em)
-         VALUES ($1, 'ATENDENTE', $2, true, false, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, atualizado_em)
+         VALUES ($1, 'ATENDENTE', $2, true, false, false, $3, NOW())
          RETURNING id",
     )
     .bind(format!("{NOME} (PIN opcional)"))
     .bind(&permissions)
+    .bind(empresa_id)
     .fetch_one(pool)
     .await?;
     limpar_keyring(opcional);
