@@ -219,13 +219,9 @@ mod tests {
 
     #[test]
     fn reserved_versions_come_from_the_shared_list() {
-        let lidas = reserved_migration_versions().unwrap();
-        // A lista é compartilhada com scripts/sqlx-reserved-migrations.txt: confere o essencial
-        // (ordem crescente, sem repetição e com as reservas conhecidas) sem travar a cada nova reserva.
-        assert!(lidas.windows(2).all(|par| par[0] < par[1]), "{lidas:?}");
-        for reservada in [45, 46, 47] {
-            assert!(lidas.contains(&reservada), "{reservada} deveria estar reservada: {lidas:?}");
-        }
+        // Trava o conteúdo atual de scripts/sqlx-reserved-migrations.txt; ao reservar
+        // outra versão, atualize esta lista de propósito.
+        assert_eq!(reserved_migration_versions().unwrap(), vec![45, 46, 47, 66]);
     }
 
     #[test]
