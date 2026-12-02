@@ -1,5 +1,10 @@
 import { parseDbTimestampUtc } from "@/lib/date-utils";
-import type { Equipamento } from "@/types";
+export interface MovimentoBancadaData {
+  data: string;
+  entraram: number;
+  entregues: number;
+  reprovados: number;
+}
 
 export interface MesBancada {
   mes: number; // 1..12
@@ -8,6 +13,8 @@ export interface MesBancada {
   entregues: number;
   reprovados: number;
 }
+
+const formatoMesOperacional = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bahia", year: "numeric", month: "2-digit" });
 
 const MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 
@@ -25,35 +32,33 @@ function anoMes(valor?: string | null): [number, number] | null {
   if (texto === data) return [Number(anoCalendario), mesNumero];
   const instante = parseDbTimestampUtc(texto);
   if (!instante) return null;
-  const partes = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Bahia",
-    year: "numeric",
-    month: "2-digit",
-  }).formatToParts(instante);
+  const partes = formatoMesOperacional.formatToParts(instante);
   const ano = Number(partes.find((parte) => parte.type === "year")?.value);
   const mes = Number(partes.find((parte) => parte.type === "month")?.value);
   return Number.isFinite(ano) && Number.isFinite(mes) ? [ano, mes] : null;
 }
 
-/**
- * Movimento da bancada no ano: quantos entraram (data de entrada), quantos foram entregues
- * (data de saída de quem está ENTREGUE) e quantos foram reprovados (data da reprovação), por mês.
- */
-export function movimentoDaBancada(
-  equipamentos: Pick<Equipamento, "status" | "data_entrada" | "data_saida" | "data_reprovacao">[],
-  ano: number,
-): MesBancada[] {
-  const meses = MESES.map((rotulo, indice) => ({ mes: indice + 1, rotulo, entraram: 0, entregues: 0, reprovados: 0 }));
-  const somar = (valor: string | null | undefined, campo: "entraram" | "entregues" | "reprovados") => {
-    const data = anoMes(valor);
-    if (data && data[0] === ano) meses[data[1] - 1][campo] += 1;
-  };
-  for (const eq of equipamentos) {
-    somar(eq.data_entrada, "entraram");
-    if (eq.status === "ENTREGUE") somar(eq.data_saida, "entregues");
-    somar(eq.data_reprovacao, "reprovados");
+export function mesesDaBancada(): MesBancada[] {
+  return MESES.map((rotulo, indice) => ({ mes: indice + 1, rotulo, entraram: 0, entregues: 0, reprovados: 0 }));
+}
+
+/** Converte cada data uma vez; o seletor de mês só consulta a série já calculada. */
+export function movimentoDaBancada(datas: readonly MovimentoBancadaData[]): Map<number, MesBancada[]> {
+  const anos = new Map<number, MesBancada[]>();
+  for (const entrada of datas) {
+    const periodo = anoMes(entrada.data);
+    if (!periodo) continue;
+    const [ano, mes] = periodo;
+    let meses = anos.get(ano);
+    if (!meses) {
+      meses = mesesDaBancada();
+      anos.set(ano, meses);
+    }
+    meses[mes - 1].entraram += entrada.entraram;
+    meses[mes - 1].entregues += entrada.entregues;
+    meses[mes - 1].reprovados += entrada.reprovados;
   }
-  return meses;
+  return anos;
 }
 
 /** Variação em % de `atual` sobre `anterior`; null quando não há base para comparar. */

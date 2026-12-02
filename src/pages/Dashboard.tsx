@@ -40,7 +40,7 @@ import {
 } from "recharts";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
-import { movimentoDaBancada, saudacao, variacaoPercentual } from "@/lib/inicio";
+import { mesesDaBancada, movimentoDaBancada, saudacao, variacaoPercentual, type MovimentoBancadaData } from "@/lib/inicio";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { NumeroRolante } from "@/components/ui/numero-animado";
@@ -54,10 +54,12 @@ import { StatusBadge } from "@/pages/equipamentos/EquipamentosStatusBadge";
 import { CarregandoSkeleton, Skeleton, SkeletonCartoes, SkeletonLista } from "@/components/ui/skeleton";
 
 
+const MESES_VAZIOS = mesesDaBancada();
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const [porStatus, setPorStatus] = useState<Record<string, number> | null>(null);
-  const [movimentoBruto, setMovimentoBruto] = useState<Pick<Equipamento, "status" | "data_entrada" | "data_saida" | "data_reprovacao">[] | null>(null);
+  const [movimentoBruto, setMovimentoBruto] = useState<MovimentoBancadaData[] | null>(null);
   const [equipamentos, setEquipamentos] = useState<Equipamento[] | null>(null);
   const [estoqueBaixo, setEstoqueBaixo] = useState<Produto[] | null>(null);
   const [falhas, setFalhas] = useState<Partial<Record<"status" | "movimento" | "equipamentos" | "estoque", true>>>({});
@@ -129,9 +131,10 @@ export default function Dashboard() {
   }
 
 
-  const movimento = useMemo(() => movimentoDaBancada(movimentoBruto ?? [], mesSel.ano), [movimentoBruto, mesSel.ano]);
+  const movimentosPorAno = useMemo(() => movimentoDaBancada(movimentoBruto ?? []), [movimentoBruto]);
+  const movimento = movimentosPorAno.get(mesSel.ano) ?? MESES_VAZIOS;
   /** O mês anterior pode cair no ano passado (janeiro compara com dezembro). */
-  const movimentoAnoAnterior = useMemo(() => movimentoDaBancada(movimentoBruto ?? [], mesSel.ano - 1), [movimentoBruto, mesSel.ano]);
+  const movimentoAnoAnterior = movimentosPorAno.get(mesSel.ano - 1) ?? MESES_VAZIOS;
 
   // Cada etapa soma os status dela (Manutenção = Aprovado + Em manutenção + Aguardando peça) e
   // o clique abre a lista com esses mesmos status marcados, para o número bater com as pílulas.
@@ -164,7 +167,9 @@ export default function Dashboard() {
   const totalPendencias = STATUS_PENDENTES.reduce((soma, status) => soma + (porStatus?.[status] ?? 0), 0);
   const statusEmAtendimento = Object.keys(porStatus ?? {}).filter((status) => status !== "ENTREGUE" && status !== "ABANDONADO" && status !== "");
   const emAtendimento = statusEmAtendimento.reduce((soma, status) => soma + (porStatus?.[status] ?? 0), 0);
-  const entraramHoje = movimentoBruto?.filter((eq) => (eq.data_entrada ?? "").slice(0, 10) === hoje).length;
+  const entraramHoje = useMemo(() => movimentoBruto?.reduce(
+    (total, dia) => total + (dia.data.slice(0, 10) === hoje ? dia.entraram : 0), 0,
+  ), [hoje, movimentoBruto]);
   const aguardandoPeca = porStatus?.AGUARDANDO_PECA ?? 0;
   const cartoes = [
     { titulo: "Em atendimento", valor: emAtendimento, rodape: entraramHoje == null ? "Ver equipamentos" : `${entraramHoje} ${entraramHoje === 1 ? "entrou" : "entraram"} hoje`, cor: "bg-primary", status: statusEmAtendimento.length > 0 ? statusEmAtendimento.join(",") : "TODOS" },

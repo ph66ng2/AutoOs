@@ -157,8 +157,13 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
     case "listar_tecnicos_da_empresa":
       return structuredClone(seed.profiles.filter((p) => p.ativo && p.atende_tecnico)) as T;
     case "listar_receita_aprovada":
-    case "listar_movimento_bancada":
       return structuredClone(seed.equipamentos) as T;
+    case "listar_movimento_bancada":
+      return seed.equipamentos.flatMap((os) => [
+        { data: os.data_entrada, entraram: 1, entregues: 0, reprovados: 0 },
+        ...(os.status === "ENTREGUE" && os.data_saida ? [{ data: os.data_saida, entraram: 0, entregues: 1, reprovados: 0 }] : []),
+        ...(os.data_reprovacao ? [{ data: os.data_reprovacao, entraram: 0, entregues: 0, reprovados: 1 }] : []),
+      ]) as T;
     case "contar_equipamentos_por_status": {
       const totais = new Map<string, number>();
       for (const equipamento of seed.equipamentos) totais.set(equipamento.status, (totais.get(equipamento.status) ?? 0) + 1);

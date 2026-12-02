@@ -3,11 +3,14 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 
+const leiturasInsumos = vi.hoisted(() => vi.fn());
 const buscarProduto = vi.hoisted(() => vi.fn());
 const registrarMovimentacao = vi.hoisted(() => vi.fn());
 
 vi.mock("@/hooks/useInsumos", () => ({
-  useInsumos: () => ({
+  useInsumos: (...args: unknown[]) => {
+    leiturasInsumos(...args);
+    return {
     produtos: [],
     total: 0,
     loading: false,
@@ -20,7 +23,8 @@ vi.mock("@/hooks/useInsumos", () => ({
     consultarUsoEmOrcamentos: vi.fn().mockResolvedValue(null),
     buscarProduto: buscarProduto,
     recarregar: vi.fn(),
-  }),
+    };
+  },
 }));
 const acesso = vi.hoisted(() => ({ veDespesas: true }));
 const resumoMock = vi.hoisted(() => ({ resumo: null as unknown }));
@@ -67,6 +71,19 @@ describe("Insumos: só o estoque", () => {
     expect(screen.getByRole("button", { name: /novo item/i })).toBeInTheDocument();
     expect(screen.getByText("Abaixo do mínimo").parentElement).toHaveTextContent(/Abaixo do mínimo\s*2/);
     expect(screen.getByPlaceholderText(/buscar por nome, código/i)).toBeInTheDocument();
+  });
+
+  it("só carrega o seletor de movimentação quando aberto", async () => {
+    leiturasInsumos.mockClear();
+    const usuario = userEvent.setup();
+    render(<Insumos />);
+    const carregouSeletor = () => leiturasInsumos.mock.calls.some(([filtro]) =>
+      Object.keys(filtro as object).length === 2,
+    );
+    expect(carregouSeletor()).toBe(false);
+    await usuario.click(screen.getByRole("button", { name: "Movimentar estoque" }));
+    expect(await screen.findByRole("dialog", { name: "Movimentar estoque" })).toBeInTheDocument();
+    expect(carregouSeletor()).toBe(true);
   });
 
   it("os orçamentos de insumos não aparecem mais aqui (foram para Vendas de insumos)", () => {

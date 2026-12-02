@@ -1206,15 +1206,21 @@ async fn fetch_profile_records() -> Result<Vec<SecurityProfileRecord>, String> {
     fetch_profile_records_with_scope(false).await
 }
 
-async fn fetch_active_profile_record() -> Result<SecurityProfileRecord, String> {
-    let mut profiles = fetch_profile_records().await?;
-    profiles
+fn selecionar_perfil_ativo(
+    perfis: &[SecurityProfileRecord],
+    selecionado: i32,
+) -> Result<&SecurityProfileRecord, String> {
+    perfis
         .iter()
-        .find(|profile| profile.id == SELECTED_PROFILE_ID.load(Ordering::Relaxed))
-        .or_else(|| profiles.iter().find(|profile| profile.is_default))
-        .cloned()
-        .or_else(|| profiles.drain(..).next())
+        .find(|perfil| perfil.id == selecionado)
+        .or_else(|| perfis.iter().find(|perfil| perfil.is_default))
+        .or_else(|| perfis.first())
         .ok_or_else(|| "Nenhum perfil de segurança ativo encontrado".to_string())
+}
+
+async fn fetch_active_profile_record() -> Result<SecurityProfileRecord, String> {
+    let perfis = fetch_profile_records().await?;
+    selecionar_perfil_ativo(&perfis, SELECTED_PROFILE_ID.load(Ordering::Relaxed)).cloned()
 }
 
 async fn fetch_profile_record_by_id(profile_id: i32) -> Result<SecurityProfileRecord, String> {
@@ -1390,13 +1396,12 @@ fn selection_changed_since(selected_at_start: i32) -> bool {
 async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveAccessStatus>, String> {
     refresh_inactivity_config_if_needed().await;
     let selected_at_start = SELECTED_PROFILE_ID.load(Ordering::Relaxed);
-    let active_profile = fetch_active_profile_record().await?;
     let records = fetch_profile_records().await?;
+    let active_id = selecionar_perfil_ativo(&records, SELECTED_PROFILE_ID.load(Ordering::Relaxed))?.id;
 
     // O cofre é consultado uma única vez por status, fora do worker async e com limite de tempo.
     // Se estiver travado, o status sai marcado em vez de repetir um prompt do sistema por perfil.
     let records_para_o_cofre = records.clone();
-    let active_id = active_profile.id;
     let consulta = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || consultar_cofre(&records_para_o_cofre, active_id)).await;
     let consulta = match consulta {
         Ok(mut consulta) if consulta.legado_pendente => {
@@ -1430,7 +1435,7 @@ async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveA
 
     let active_summary = profiles
         .iter()
-        .find(|profile| profile.id == active_profile.id)
+        .find(|profile| profile.id == active_id)
         .cloned()
         .ok_or_else(|| "Perfil ativo indisponível".to_string())?;
 
@@ -3243,9 +3248,8 @@ mod tests {
         assert!(!verify_company_password("senha-incorreta", &hash));
     }
 
-    #[test]
-    fn stale_keyring_pin_is_detected_when_profile_id_is_reused() {
-        let profile = SecurityProfileRecord {
+    fn perfil_registrado() -> SecurityProfileRecord {
+        SecurityProfileRecord {
             id: 1,
             nome: "Administrador Local".to_string(),
             role: "ADMIN".to_string(),
@@ -3265,7 +3269,23 @@ mod tests {
             email_profissional: None,
             atende_tecnico: false,
             avisos_desligados: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn status_seleciona_perfil_no_mesmo_catalogo() {
+        let primeiro = SecurityProfileRecord { id: 2, is_default: false, ..perfil_registrado() };
+        let padrao = perfil_registrado();
+        let catalogo = [primeiro, padrao];
+        assert_eq!(selecionar_perfil_ativo(&catalogo, 2).unwrap().id, 2);
+        assert_eq!(selecionar_perfil_ativo(&catalogo, 99).unwrap().id, 1);
+        assert_eq!(selecionar_perfil_ativo(&catalogo[..1], 99).unwrap().id, 2);
+        assert!(selecionar_perfil_ativo(&[], 99).is_err());
+    }
+
+    #[test]
+    fn stale_keyring_pin_is_detected_when_profile_id_is_reused() {
+        let profile = perfil_registrado();
         let stale = StoredSensitivePin {
             pin_hash: "$argon2id$placeholder".to_string(),
             created_at: "2026-08-12T12:00:00Z".to_string(),

@@ -576,14 +576,13 @@ export default function Insumos() {
         salvando={salvando}
         onSubmit={onSubmit}
       />
-      <EscolherItemDialog
-        open={escolherItemAberto}
+      {escolherItemAberto && <EscolherItemDialog
         onOpenChange={setEscolherItemAberto}
         onEscolher={(produto) => {
           setEscolherItemAberto(false);
           void abrirMovimentacao(produto, "ENTRADA");
         }}
-      />
+      />}
       <InsumosMovimentacaoDialog
         open={movDialogOpen}
         onOpenChange={(aberto) => {

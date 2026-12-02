@@ -107,7 +107,11 @@ export function useOrcamentosInsumos(params: UseOrcamentosInsumosParams = {}) {
         ? db.contarOrcamentosInsumosPorStatus(params.busca, silencioso, criadoPor, periodo)
         : db.contarOrcamentosInsumosPorStatus(params.busca, ...argSegundoPlano(silencioso)))).catch(() => null);
       const minhas = params.perfilId
-        ? Promise.resolve().then(() => db.listarOrcamentosInsumos({ criado_por_profile_id: params.perfilId, page: 0 }, ...argSegundoPlano(silencioso))).then((r) => r.total).catch(() => null)
+        ? (criadoPor === params.perfilId && !params.busca && !temPeriodo
+            ? contagem
+            : Promise.resolve().then(() => db.contarOrcamentosInsumosPorStatus(undefined, silencioso, params.perfilId)))
+          .then((numeros) => numeros && Object.values(numeros).reduce((soma, total) => soma + total, 0))
+          .catch(() => null)
         : Promise.resolve(0);
       const resultado = await db.listarOrcamentosInsumos({
         busca: params.busca,
