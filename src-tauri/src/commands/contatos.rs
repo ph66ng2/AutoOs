@@ -131,7 +131,7 @@ fn recusar_se_pj_perder_ultimo_celular(
 
 async fn fetch_contact(pool: &PgPool, id: i32, empresa_id: i32) -> Result<ClienteContato, String> {
     let query = format!(
-        "{} WHERE id = $1 AND empresa_id = $2",
+        "{} WHERE id = $1 AND empresa_id = $2 AND EXISTS (SELECT 1 FROM clientes WHERE id = cliente_contatos.cliente_id AND empresa_id = $2)",
         CLIENTE_CONTATO_SELECT
     );
     sqlx::query_as::<_, ClienteContato>(sqlx::AssertSqlSafe(query))
@@ -143,7 +143,22 @@ async fn fetch_contact(pool: &PgPool, id: i32, empresa_id: i32) -> Result<Client
         .ok_or_else(|| "Contato não encontrado na empresa informada.".to_string())
 }
 
-/// Lista apenas contatos ativos de um cliente dentro da empresa informada.
+async fn empresa_dos_contatos(
+    pool: &PgPool,
+    empresa_informada: i32,
+) -> Result<i32, String> {
+    let empresa_id = super::auth::require_active_session_company_id(pool).await?;
+    validar_empresa_dos_contatos(empresa_informada, empresa_id)?;
+    Ok(empresa_id)
+}
+
+fn validar_empresa_dos_contatos(informada: i32, sessao: i32) -> Result<(), String> {
+    if informada != sessao {
+        return Err("Cliente ou contato não encontrado.".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[instrument(skip_all, fields(empresa_id = empresa_id, cliente_id = cliente_id))]
 pub async fn listar_cliente_contatos(
@@ -154,8 +169,11 @@ pub async fn listar_cliente_contatos(
     let empresa_id = required_positive_id(empresa_id, "Empresa")?;
     let pool = get_pool().await.map_err(|error| error.to_string())?;
 
+    let empresa_id = empresa_dos_contatos(&pool, empresa_id).await?;
     let query = format!(
-        "{} WHERE cliente_id = $1 AND empresa_id = $2 AND ativo = true ORDER BY nome ASC, id ASC",
+        "{} WHERE cliente_id = $1 AND empresa_id = $2 AND ativo = true
+         AND EXISTS (SELECT 1 FROM clientes WHERE id = $1 AND empresa_id = $2)
+         ORDER BY nome ASC, id ASC",
         CLIENTE_CONTATO_SELECT
     );
     sqlx::query_as::<_, ClienteContato>(sqlx::AssertSqlSafe(query))
@@ -180,6 +198,7 @@ pub async fn criar_cliente_contato(input: ClienteContatoInput) -> Result<Cliente
     let cliente_id = required_positive_id(input.cliente_id, "Cliente")?;
     let nome = required_name(&input.nome)?;
     let pool = get_pool().await.map_err(|error| error.to_string())?;
+    let empresa_id = empresa_dos_contatos(&pool, empresa_id).await?;
     ensure_cliente_belongs_to_empresa(&pool, empresa_id, cliente_id).await?;
     let telefone = telefone_contato_persistido(input.telefone.as_deref());
     let (tipo_pessoa, outros) =
@@ -188,7 +207,8 @@ pub async fn criar_cliente_contato(input: ClienteContatoInput) -> Result<Cliente
 
     let id: i32 = sqlx::query_scalar(
         "INSERT INTO cliente_contatos (empresa_id, cliente_id, nome, email, telefone)
-         VALUES ($1, $2, $3, $4, $5)
+         SELECT $1, $2, $3, $4, $5 FROM clientes
+         WHERE id = $2 AND empresa_id = $1 AND ativo = true
          RETURNING id",
     )
     .bind(empresa_id)
@@ -196,12 +216,13 @@ pub async fn criar_cliente_contato(input: ClienteContatoInput) -> Result<Cliente
     .bind(nome)
     .bind(optional_text(input.email.as_deref()))
     .bind(&telefone)
-    .fetch_one(&pool)
+    .fetch_optional(&pool)
     .await
     .map_err(|error| {
         error!("Erro ao criar contato do cliente {}: {}", cliente_id, error);
         super::operator_errors::mapear_erro_sql(error)
-    })?;
+    })?
+    .ok_or_else(|| "Cliente não encontrado.".to_string())?;
 
     record_security_event(
         "CLIENT_CONTACT_CREATED",
@@ -231,6 +252,7 @@ pub async fn atualizar_cliente_contato(
     let cliente_id = required_positive_id(input.cliente_id, "Cliente")?;
     let nome = required_name(&input.nome)?;
     let pool = get_pool().await.map_err(|error| error.to_string())?;
+    let empresa_id = empresa_dos_contatos(&pool, empresa_id).await?;
     ensure_cliente_belongs_to_empresa(&pool, empresa_id, cliente_id).await?;
 
     let email = optional_text(input.email.as_deref());
@@ -266,6 +288,8 @@ pub async fn atualizar_cliente_contato(
             "UPDATE cliente_contatos
              SET cliente_id = $1, nome = $2, email = $3, telefone = $4, atualizado_em = NOW()
              WHERE id = $5 AND empresa_id = $6 AND ativo = true
+               AND EXISTS (SELECT 1 FROM clientes WHERE id = cliente_contatos.cliente_id AND empresa_id = $6)
+               AND EXISTS (SELECT 1 FROM clientes WHERE id = $1 AND empresa_id = $6 AND ativo = true)
                AND atualizado_em = $7::TIMESTAMPTZ",
         )
         .bind(cliente_id)
@@ -281,7 +305,9 @@ pub async fn atualizar_cliente_contato(
         sqlx::query(
             "UPDATE cliente_contatos
              SET cliente_id = $1, nome = $2, email = $3, telefone = $4, atualizado_em = NOW()
-             WHERE id = $5 AND empresa_id = $6 AND ativo = true",
+             WHERE id = $5 AND empresa_id = $6 AND ativo = true
+               AND EXISTS (SELECT 1 FROM clientes WHERE id = cliente_contatos.cliente_id AND empresa_id = $6)
+               AND EXISTS (SELECT 1 FROM clientes WHERE id = $1 AND empresa_id = $6 AND ativo = true)",
         )
         .bind(cliente_id)
         .bind(&nome)
@@ -323,6 +349,7 @@ pub async fn inativar_cliente_contato(id: i32, empresa_id: i32) -> Result<Client
     let id = required_positive_id(id, "Contato")?;
     let empresa_id = required_positive_id(empresa_id, "Empresa")?;
     let pool = get_pool().await.map_err(|error| error.to_string())?;
+    let empresa_id = empresa_dos_contatos(&pool, empresa_id).await?;
     let atual = fetch_contact(&pool, id, empresa_id).await?;
     let (tipo_pessoa, outros) =
         tipo_e_telefones_ativos_exceto(&pool, empresa_id, atual.cliente_id, id).await?;
@@ -331,7 +358,8 @@ pub async fn inativar_cliente_contato(id: i32, empresa_id: i32) -> Result<Client
     let updated_rows = sqlx::query(
         "UPDATE cliente_contatos
          SET ativo = false, atualizado_em = NOW()
-         WHERE id = $1 AND empresa_id = $2 AND ativo = true",
+         WHERE id = $1 AND empresa_id = $2 AND ativo = true
+           AND EXISTS (SELECT 1 FROM clientes WHERE id = cliente_contatos.cliente_id AND empresa_id = $2)",
     )
     .bind(id)
     .bind(empresa_id)
@@ -481,5 +509,19 @@ mod tests {
         let outros_vazios: Vec<String> = vec![];
         assert!(recusar_se_pj_ficar_sem_celular("PJ", &outros_vazios, Some("7133334444")).is_err());
         assert!(recusar_se_pj_ficar_sem_celular("PJ", &outros_vazios, Some("71988887777")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod escopo_empresa_tests {
+    use super::*;
+
+    #[test]
+    fn contatos_rejeitam_empresa_informada_diferente_da_sessao() {
+        assert!(validar_empresa_dos_contatos(10, 10).is_ok());
+        assert_eq!(
+            validar_empresa_dos_contatos(20, 10).unwrap_err(),
+            "Cliente ou contato não encontrado."
+        );
     }
 }
