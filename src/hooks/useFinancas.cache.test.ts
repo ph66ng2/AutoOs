@@ -90,6 +90,24 @@ describe("cache de Finanças (stale-while-revalidate)", () => {
     expect(lerCacheFinancas(SESSAO_A, 11, 2026)).toBeNull();
   });
 
+  it("uma revalidação antiga que falha após sair da tela não apaga o cache da próxima abertura", async () => {
+    await abrirEFechar(SESSAO_A);
+    const leituraAntiga = deferred<CargaFinancas>();
+    mocks.carregarFinancas.mockReturnValueOnce(leituraAntiga.promise);
+    const antiga = renderHook(() => useFinancas(11, 2026, SESSAO_A, HOJE));
+    expect(antiga.result.current.gastosFixos).toEqual(FIXOS);
+    antiga.unmount();
+
+    await act(async () => leituraAntiga.reject(new Error("resposta atrasada da tela anterior")));
+
+    const novaLeitura = deferred<CargaFinancas>();
+    mocks.carregarFinancas.mockReturnValueOnce(novaLeitura.promise);
+    const atual = renderHook(() => useFinancas(11, 2026, SESSAO_A, HOJE));
+    expect(atual.result.current.loading).toEqual({ fixos: false, variaveis: false, ano: false });
+    expect(atual.result.current.gastosFixos).toEqual(FIXOS);
+    await act(async () => novaLeitura.resolve(carga(11, 2026)));
+  });
+
   it("outro perfil nunca vê o cache do anterior", async () => {
     await abrirEFechar(SESSAO_A);
     const nova = deferred<CargaFinancas>();
