@@ -404,7 +404,6 @@ async fn main() -> Result<()> {
     {
         return Err(anyhow!("profile without company opened a session"));
     }
-    println!("P1_INTEGRATION_PROFILE_WITHOUT_COMPANY_REFUSED=ok");
 
     // Fixture: o perfil restrito passa a pertencer à empresa ativa e segue o teste.
     sqlx::query("UPDATE security_profiles SET empresa_id = $1 WHERE id = $2 AND empresa_id IS NULL")
