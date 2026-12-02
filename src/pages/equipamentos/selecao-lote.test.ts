@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cliqueEmControle, modoDoClique, selecionarComClique } from "./selecao-lote";
+import { cliqueEmControle, criarAtualizacaoSelecao, modoDoClique, selecionarComClique } from "./selecao-lote";
 import type { Equipamento } from "@/types";
 
 const eq = (id: number) => ({ id, status: "RECEBIDO" }) as Equipamento;
@@ -24,6 +24,22 @@ describe("seleção da lista", () => {
     const antes = new Map([[42, eq(42)]]);
     expect(ids(selecionarComClique(antes, lista, 3, "intervalo", 3))).toEqual([1, 3, 9, 42]);
     expect(ids(selecionarComClique(new Map(), lista, 0, "intervalo", 1))).toEqual([1, 3, 5, 9]);
+  });
+
+  it("mantém a âncora do clique quando React executa o updater depois", () => {
+    let ancora: number | null = 1;
+    let enfileirada: ((atual: Map<number, Equipamento>) => Map<number, Equipamento>) | undefined;
+    const agendar = (updater: (atual: Map<number, Equipamento>) => Map<number, Equipamento>) => {
+      enfileirada = updater;
+    };
+
+    const ancoraAnterior = ancora;
+    const visiveisNaHoraDoClique = [eq(1), eq(2), eq(3)];
+    agendar(criarAtualizacaoSelecao(visiveisNaHoraDoClique, 2, "intervalo", ancoraAnterior));
+    ancora = 3;
+
+    const resultado = enfileirada!(new Map());
+    expect(ids(resultado)).toEqual([1, 2, 3]);
   });
 
   it("Shift sem âncora nesta página marca só a OS", () => {
