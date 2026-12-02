@@ -75,6 +75,16 @@ const DATABASE_SCHEMA_TIMEOUT: Duration = Duration::from_secs(6);
 // Para ganhar tempo de tela, prefira menos comandos por tela (ex.: `carregar_financas`).
 const DATABASE_MAX_CONNECTIONS: u32 = 4;
 const DATABASE_CAPACITY_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(2);
+/// Conexão ociosa por mais que isto recebe um ping antes de ser entregue.
+/// Abaixo disso ela sai do pool sem ida e volta extra (ver `connect_and_setup_pool`).
+/// Mantido em 5 min: baixar só trocaria o ping (1 ida e volta) por reconexão
+/// TLS (~4-5 idas e voltas) após pausas curtas; o ping acima já cobre o risco.
+const DATABASE_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const DATABASE_IDLE_PING_AFTER: Duration = Duration::from_secs(30);
+/// Teto do ping de checkout. Com até 4 conexões ociosas mortas em silêncio
+/// (4 × 1 s), ainda sobra tempo do `DATABASE_ACQUIRE_TIMEOUT` (6 s) para abrir
+/// uma conexão nova em vez de devolver PoolTimedOut.
+const DATABASE_IDLE_PING_TIMEOUT: Duration = Duration::from_secs(1);
 const DATABASE_CAPACITY_BACKOFF: Duration = Duration::from_secs(30);
 const STARTUP_CONNECT_ATTEMPTS: usize = 2;
 const STARTUP_RETRY_DELAY: Duration = Duration::from_millis(750);
@@ -409,6 +419,11 @@ pub async fn database_operation_error(error: sqlx::Error) -> String {
         }
         _ => database_error_message(&error),
     }
+}
+
+/// Decide se uma conexão que estava ociosa no pool precisa de ping antes do uso.
+pub(crate) fn conexao_ociosa_precisa_de_ping(ociosa_ha: Duration, limite: Duration) -> bool {
+    ociosa_ha > limite
 }
 
 fn is_transient_connect_error(error: &sqlx::Error) -> bool {
@@ -872,8 +887,36 @@ async fn connect_and_setup_pool(database_url: &str) -> Result<PgPool, sqlx::Erro
         .max_connections(DATABASE_MAX_CONNECTIONS)
         .min_connections(0)
         .acquire_timeout(DATABASE_ACQUIRE_TIMEOUT)
-        .idle_timeout(Duration::from_secs(5 * 60))
+        .idle_timeout(DATABASE_IDLE_TIMEOUT)
         .max_lifetime(Duration::from_secs(30 * 60))
+        // O padrão do sqlx (`test_before_acquire = true`) manda um ping a cada
+        // checkout de conexão ociosa: +1 ida e volta em cada comando. Aqui o
+        // ping só acontece quando a conexão ficou ociosa mais de 30 s, que é
+        // onde está o risco (rede caiu, Windows dormiu/hibernou, troca de
+        // Wi-Fi, Supavisor/NAT fechou a conexão parada). Fechamento por
+        // ociosidade em NAT/balanceador costuma levar minutos (4 a 20 min),
+        // bem acima de 30 s. Se o ping falha ou passa de 1 s, o sqlx fecha a conexão e
+        // tenta outra ociosa ou abre uma nova, dentro do acquire_timeout.
+        //
+        // Risco residual: conexão que morre a menos de 30 s do último uso. O
+        // comando recebe erro de rede (sem nova tentativa automática; escrita
+        // nunca é repetida às cegas) e o ping que o sqlx faz ao devolver a
+        // conexão ao pool falha e a descarta, então o comando seguinte já usa
+        // uma conexão boa. Era igual antes: o ping no checkout também não
+        // protegia contra a queda entre o ping e a consulta.
+        .test_before_acquire(false)
+        .before_acquire(|connection, metadata| Box::pin(async move {
+            if !conexao_ociosa_precisa_de_ping(metadata.idle_for, DATABASE_IDLE_PING_AFTER) {
+                return Ok(true);
+            }
+            match tokio::time::timeout(DATABASE_IDLE_PING_TIMEOUT, connection.ping()).await {
+                Ok(result) => result.map(|()| true),
+                Err(_) => Err(sqlx::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "ping de conexão ociosa sem resposta",
+                ))),
+            }
+        }))
         .after_connect(|connection, _metadata| Box::pin(async move {
             // O schema legado usa TIMESTAMP sem fuso. UTC fixo evita que pools
             // diferentes gravem relógios locais incompatíveis.
@@ -922,6 +965,25 @@ async fn connect_and_setup_pool(database_url: &str) -> Result<PgPool, sqlx::Erro
 mod tests {
     use super::*;
     use std::io;
+
+    #[test]
+    fn conexao_ociosa_so_recebe_ping_acima_do_limite() {
+        let limite = DATABASE_IDLE_PING_AFTER;
+        assert!(!conexao_ociosa_precisa_de_ping(Duration::ZERO, limite));
+        assert!(!conexao_ociosa_precisa_de_ping(Duration::from_secs(5), limite));
+        assert!(!conexao_ociosa_precisa_de_ping(limite, limite));
+        assert!(conexao_ociosa_precisa_de_ping(limite + Duration::from_millis(1), limite));
+        assert!(conexao_ociosa_precisa_de_ping(Duration::from_secs(60 * 60), limite));
+    }
+
+    #[test]
+    fn pings_de_checkout_cabem_no_acquire_timeout() {
+        // Pior caso: todas as conexões ociosas mortas em silêncio. Precisa
+        // sobrar tempo para abrir uma nova antes do PoolTimedOut.
+        let pings = DATABASE_IDLE_PING_TIMEOUT * DATABASE_MAX_CONNECTIONS;
+        assert!(pings + Duration::from_secs(2) <= DATABASE_ACQUIRE_TIMEOUT);
+        assert!(DATABASE_IDLE_PING_AFTER < DATABASE_IDLE_TIMEOUT);
+    }
 
     struct TestDatabaseError {
         code: &'static str,
