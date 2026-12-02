@@ -2913,6 +2913,7 @@ mod tests {
 
     #[tokio::test]
     async fn prova_de_banco_recusa_outro_servidor_sem_conectar_nele() {
+        let _guard = session_test_guard();
         let Some(pool) = pool_de_teste_local().await else { return };
         // Servidor escolhido pelo chamador (porta fechada): recusado pela comparação de destino,
         // antes de qualquer conexão. A falha conta no limite e é zerada ao final.
@@ -3100,6 +3101,8 @@ mod tests {
 
     #[tokio::test]
     async fn exclusao_de_perfil_recusa_destino_alheio_parcial_ou_trust_e_so_apaga_na_empresa() {
+        // O contador de tentativas de credenciais do banco é global: serializa com os outros testes.
+        let _guard = session_test_guard();
         if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
             return;
         }
