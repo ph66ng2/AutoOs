@@ -47,3 +47,13 @@ export function selecionarComClique(
   }
   return proxima;
 }
+
+/** Captura os dados do clique antes de React executar o updater enfileirado. */
+export function criarAtualizacaoSelecao(
+  visiveis: Equipamento[],
+  indice: number,
+  modo: Exclude<ModoClique, "normal">,
+  ancoraId: number | null,
+): (atual: Map<number, Equipamento>) => Map<number, Equipamento> {
+  return (atual) => selecionarComClique(atual, visiveis, indice, modo, ancoraId);
+}

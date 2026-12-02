@@ -97,7 +97,7 @@ export default function Dashboard() {
       const anoAtual = new Date().getFullYear();
       await Promise.all([
         ler("status", db.contarEquipamentosPorStatus(undefined, undefined, segundoPlano), setPorStatus),
-        ler("movimento", db.listarMovimentoBancada(anoAtual - 2, anoAtual + 1, segundoPlano), setMovimentoBruto),
+        ler("movimento", db.listarMovimentoBancada(anoAtual - 3, anoAtual + 1, segundoPlano), setMovimentoBruto),
         ler("equipamentos", segundoPlano ? db.listarEquipamentos(undefined, undefined, true) : db.listarEquipamentos(), setEquipamentos),
         ler("estoque", segundoPlano ? db.listarProdutos(undefined, undefined, undefined, 0, true) : db.listarProdutos(),
           (produtos) => setEstoqueBaixo(produtos.filter((p) => p.quantidade_estoque < p.quantidade_minima))),
