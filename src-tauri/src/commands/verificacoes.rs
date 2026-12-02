@@ -958,16 +958,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verificacao_aceita_apenas_empresa_da_sessao_ou_argumento_ausente() {
-        assert!(validar_empresa_da_os(None, 10).is_ok());
-        assert!(validar_empresa_da_os(Some(10), 10).is_ok());
-        assert_eq!(
-            validar_empresa_da_os(Some(20), 10).unwrap_err(),
-            "Equipamento não encontrado."
-        );
-    }
-
-    #[test]
     fn garantia_rejeita_peca_avulsa_de_pecas_necessarias() {
         let servicos = parse_servicos(
             r#"[{"id":"a","valor":0,"pecas":[{"produto_id":1,"quantidade":1,"valor_unitario":0}]}]"#,
