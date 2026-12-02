@@ -8,6 +8,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => mockInv
 vi.mock("@/lib/ui-sounds", () => ({ playUiSound: vi.fn() }));
 
 const admin: SecurityProfile = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_required: true, pin_configured: true, is_default: true, ativo: true };
+/** `preparar_desbloqueio` com o Admin (perfil ativo de `statusWith`) e PIN neste computador. */
+const preparoAdmin = { active_profile_id: 1, nome: "Admin", role: "ADMIN", pin_configured: true, pin_required: true, keyring_bloqueado: false };
 
 function statusWith(...profiles: SecurityProfile[]): SensitiveAccessStatus {
   return {
@@ -138,6 +140,7 @@ describe("primeiro acesso a partir da janela de perfis", () => {
     mockInvoke.mockImplementation((cmd: string) => {
       switch (cmd) {
         case "get_sensitive_access_status": return Promise.resolve(locked);
+        case "preparar_desbloqueio": return Promise.resolve(preparoAdmin);
         case "set_active_security_profile": return Promise.resolve(tresAtivo);
         // 1ª tentativa: a sessão foi bloqueada no meio do caminho (corrida do status periódico).
         case "salvar_personalizacao_perfil":
@@ -174,7 +177,9 @@ describe("primeiro acesso a partir da janela de perfis", () => {
     const tresAtivo: SensitiveAccessStatus = { ...statusWith(admin, pela_metade), unlocked: true, active_profile_id: 60, active_profile_name: "QA Tres", active_role: "TECNICO" };
     const { withSensitiveAccessRetry } = await import("@/lib/sensitive-action-retry");
     mockInvoke.mockImplementation((cmd: string) => Promise.resolve(
-      cmd === "get_sensitive_access_status" ? statusWith(admin, pela_metade) : cmd === "set_active_security_profile" ? tresAtivo : null,
+      cmd === "get_sensitive_access_status" ? statusWith(admin, pela_metade)
+        : cmd === "preparar_desbloqueio" ? preparoAdmin
+        : cmd === "set_active_security_profile" ? tresAtivo : null,
     ));
     render(<SensitiveAccessProvider><span /></SensitiveAccessProvider>);
     fireEvent.click(await screen.findByRole("button", { name: /QA Tres/ }));
