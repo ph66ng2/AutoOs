@@ -73,7 +73,10 @@ export const CartaoEquipamento = memo(function CartaoEquipamento({ eq, seleciona
           type="button"
           className="min-w-0 text-left"
           aria-label={`Abrir detalhes de ${eq.marca} ${eq.modelo}`}
-          onClick={() => acoes.abrirDetalhes(eq)}
+          onClick={(event) => {
+            if (acoes.cliqueDeSelecao(event, eq)) return;
+            acoes.abrirDetalhes(eq);
+          }}
         >
           <span className="block truncate font-semibold">{eq.marca} {eq.modelo}</span>
           <span className="block truncate font-mono text-xs text-muted-foreground">{eq.serial_number}</span>
