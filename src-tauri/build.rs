@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=AUTOOS_DATABASE_URL");
     println!("cargo:rerun-if-env-changed=AUTOOS_SLACK_BOT_TOKEN");
+    println!("cargo:rerun-if-env-changed=SMTP_BMITAG");
     println!("cargo:rerun-if-changed=.env");
 
     let release_url = std::env::var("AUTOOS_DATABASE_URL")
@@ -19,6 +20,13 @@ fn main() {
         .filter(|value| value.starts_with("xoxb-"))
     {
         println!("cargo:rustc-env=COMPILE_TIME_SLACK_BOT_TOKEN={token}");
+    }
+    if let Some(password) = std::env::var("SMTP_BMITAG")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        println!("cargo:rustc-env=COMPILE_TIME_SMTP_PASSWORD={password}");
     }
     tauri_build::build()
 }

@@ -115,6 +115,15 @@ jobs:
             throw "AUTOOS_SLACK_BOT_TOKEN deve ser o Bot User OAuth Token (xoxb-...)."
           }
 
+      - name: Validar senha SMTP (opcional)
+        shell: pwsh
+        env:
+          SMTP_BMITAG: ${{ secrets.SMTP_BMITAG }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SMTP_BMITAG)) {
+            Write-Host "::warning::Sem SMTP_BMITAG: o email SMTP terá de ser configurado em cada computador."
+          }
+
       - name: Validar estruturas reais do banco
         env:
           AUTOOS_DATABASE_URL: ${{ secrets.AUTOOS_DATABASE_URL }}
@@ -141,6 +150,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AUTOOS_DATABASE_URL: ${{ secrets.AUTOOS_DATABASE_URL }}
           AUTOOS_SLACK_BOT_TOKEN: ${{ secrets.AUTOOS_SLACK_BOT_TOKEN }}
+          SMTP_BMITAG: ${{ secrets.SMTP_BMITAG }}
         with:
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: 'Release ${{ steps.version.outputs.tag }}'

@@ -61,6 +61,20 @@ fn load_stored_smtp_config() -> Result<Option<SmtpConfigStored>, String> {
     Ok(Some(stored))
 }
 
+fn senha_smtp_da_instalacao() -> Option<String> {
+    option_env!("COMPILE_TIME_SMTP_PASSWORD")
+        .and_then(|password| escolher_senha_smtp(None, Some(password)))
+}
+
+fn escolher_senha_smtp(cofre: Option<&str>, instalacao: Option<&str>) -> Option<String> {
+    [cofre, instalacao]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|password| !password.is_empty())
+        .map(str::to_string)
+}
+
 fn validate_smtp_config(config: &SmtpConfigInput) -> Result<(), String> {
     if config.host.trim().is_empty() {
         return Err("Host SMTP é obrigatório".to_string());
@@ -239,7 +253,10 @@ pub async fn carregar_config_smtp() -> Result<SmtpConfigResponse, String> {
         from_name: stored.from_name,
         from_email: stored.from_email,
         use_tls: stored.use_tls,
-        has_password: !stored.password.is_empty(),
+        has_password: escolher_senha_smtp(
+            Some(&stored.password),
+            senha_smtp_da_instalacao().as_deref(),
+        ).is_some(),
     })
 }
 
@@ -286,7 +303,11 @@ pub async fn enviar_email(input: EmailSendInput) -> Result<bool, String> {
 }
 
 async fn enviar_email_smtp(input: &EmailSendInput) -> Result<(), String> {
-    let config = load_stored_smtp_config()?.ok_or_else(|| "Configure o SMTP primeiro".to_string())?;
+    let mut config = load_stored_smtp_config()?.ok_or_else(|| "Configure o SMTP primeiro".to_string())?;
+    config.password = escolher_senha_smtp(
+        Some(&config.password),
+        senha_smtp_da_instalacao().as_deref(),
+    ).ok_or_else(|| "Senha SMTP não configurada. Configure-a nas integrações.".to_string())?;
 
     let mut message_builder = Message::builder()
         .from(montar_mailbox(&config.from_name, &config.from_email).map_err(|e| {
@@ -530,7 +551,29 @@ mod copia_gerencia_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::montar_mailbox;
+    use super::{escolher_senha_smtp, montar_mailbox};
+
+    #[test]
+    fn senha_do_cofre_tem_prioridade_sobre_instalacao() {
+        assert_eq!(
+            escolher_senha_smtp(Some("senha-local-ficticia"), Some("senha-instalador-ficticia")),
+            Some("senha-local-ficticia".to_string())
+        );
+    }
+
+    #[test]
+    fn senha_vazia_do_cofre_recorre_a_instalacao() {
+        assert_eq!(
+            escolher_senha_smtp(Some(" \t "), Some("senha-instalador-ficticia")),
+            Some("senha-instalador-ficticia".to_string())
+        );
+    }
+
+    #[test]
+    fn senha_ausente_ou_em_branco_resulta_em_none() {
+        assert_eq!(escolher_senha_smtp(None, None), None);
+        assert_eq!(escolher_senha_smtp(Some(" \t"), Some("\n")), None);
+    }
 
     #[test]
     fn monta_caixas_postais_com_endereco_validado() {
