@@ -5,3 +5,4 @@
 45  # feature: portal_publicado_e_servicos_aprovados (portal SaaS)
 46  # feature: portal_servicos_atuais_aprovados (portal SaaS)
 47  # master: PDF oficial do portal (portal_documentos_oficiais)
+66  # master: administradores_plataforma (PR #298)

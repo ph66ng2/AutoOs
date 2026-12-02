@@ -3310,6 +3310,102 @@ mod tests {
         SELECTED_PROFILE_ID.store(selected_before, Ordering::Relaxed);
     }
 
+    const BACKFILL_PERFIS_LEGADOS_SQL: &str =
+        include_str!("../../migrations/0067_backfill_empresa_perfis_legados.sql");
+
+    // Tabelas temporárias ocultam as reais (a migration usa nomes sem schema) e tudo termina em
+    // ROLLBACK: nada é gravado no banco de teste.
+    async fn banco_de_backfill<'c>(
+        pool: &PgPool,
+        empresas: &str,
+    ) -> sqlx::Transaction<'c, sqlx::Postgres> {
+        let mut tx = pool.begin().await.unwrap();
+        for sql in [
+            "CREATE TEMP TABLE empresas (id integer PRIMARY KEY, status text)".to_string(),
+            "CREATE TEMP TABLE security_profiles (
+                id integer PRIMARY KEY, empresa_id integer, ativo boolean, pin_required boolean DEFAULT false,
+                nome text DEFAULT 'Administrador', role text DEFAULT 'ADMIN', permissions text DEFAULT '[]',
+                is_default boolean DEFAULT false, criado_em timestamp DEFAULT NOW(),
+                atualizado_em timestamp DEFAULT '2026-01-01',
+                avatar_icone text, avatar_cor text, tema text, onboarding_concluido_em timestamptz,
+                tour_permissoes_vistas text, email_profissional text, atende_tecnico boolean DEFAULT false,
+                avisos_desligados text[] DEFAULT '{}'
+            )"
+            .to_string(),
+            format!("INSERT INTO empresas VALUES {empresas}"),
+            // 11 = administrador legado (empresa nula); 22 já pertence à empresa 2.
+            "INSERT INTO security_profiles (id, empresa_id, ativo) VALUES (11, NULL, true), (12, NULL, false), (22, 2, true)"
+                .to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *tx).await.unwrap();
+        }
+        tx
+    }
+
+    async fn empresas_dos_perfis(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Vec<(i32, Option<i32>)> {
+        sqlx::query_as("SELECT id, empresa_id FROM security_profiles ORDER BY id")
+            .fetch_all(&mut **tx)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn backfill_vincula_admin_legado_a_unica_empresa_ativa_e_libera_login_e_recuperacao() {
+        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+            return;
+        }
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("127.0.0.1")
+            .port(5470)
+            .database("qa_fixo")
+            .username("postgres");
+        let pool = PgPool::connect_with(options).await.unwrap();
+
+        // Uma só empresa ativa (as outras não contam): antes, o admin legado some do login e da recuperação.
+        let mut tx = banco_de_backfill(&pool, "(1, 'ativo'), (2, 'pendente'), (3, 'suspenso')").await;
+        let antes = query_profile_records(&mut *tx, None, false).await.unwrap();
+        assert!(antes.iter().all(|perfil| perfil.id != 11));
+        assert!(query_profile_by_id(&mut *tx, None, 11, false).await.is_err());
+        assert!(mark_profile_pin_required(&mut tx, 1, 11, false).await.is_err());
+
+        sqlx::query(BACKFILL_PERFIS_LEGADOS_SQL).execute(&mut *tx).await.unwrap();
+        // Perfil com empresa (22, empresa pendente) fica intacto; os legados (11 e 12) vão para a empresa 1.
+        assert_eq!(
+            empresas_dos_perfis(&mut tx).await,
+            [(11, Some(1)), (12, Some(1)), (22, Some(2))]
+        );
+        let depois = query_profile_records(&mut *tx, None, false).await.unwrap();
+        assert_eq!(depois.iter().map(|perfil| perfil.id).collect::<Vec<_>>(), [11]);
+        assert_eq!(selecionar_perfil_ativo(&depois, 11).unwrap().id, 11);
+        let perfil = query_profile_by_id(&mut *tx, None, 11, false).await.unwrap();
+        assert_eq!(perfil.empresa_id, 1);
+        // Mesmo passo que `redefinir_pin_via_db` e a troca de perfil com PIN inicial fazem.
+        assert!(mark_profile_pin_required(&mut tx, perfil.empresa_id, perfil.id, false).await.is_ok());
+        let resumo = profile_summary(perfil, true).unwrap();
+
+        // Idempotente: a segunda execução não muda nada.
+        let primeira = empresas_dos_perfis(&mut tx).await;
+        sqlx::query(BACKFILL_PERFIS_LEGADOS_SQL).execute(&mut *tx).await.unwrap();
+        assert_eq!(empresas_dos_perfis(&mut tx).await, primeira);
+        tx.rollback().await.unwrap();
+
+        let _guard = session_test_guard();
+        clear_session().unwrap();
+        let id = resumo.id;
+        unlock_session(resumo).unwrap();
+        assert_eq!(current_session_profile().unwrap().unwrap().1.id, id);
+        clear_session().unwrap();
+
+        // Sem empresa ativa, ou com mais de uma: nada muda e a migration não falha.
+        for empresas in ["(1, 'pendente'), (2, 'suspenso')", "(1, 'ativo'), (2, 'ATIVO'), (3, 'pendente')"] {
+            let mut tx = banco_de_backfill(&pool, empresas).await;
+            let antes = empresas_dos_perfis(&mut tx).await;
+            sqlx::query(BACKFILL_PERFIS_LEGADOS_SQL).execute(&mut *tx).await.unwrap();
+            assert_eq!(empresas_dos_perfis(&mut tx).await, antes, "empresas: {empresas}");
+            tx.rollback().await.unwrap();
+        }
+    }
+
     #[test]
     fn configurar_pin_exige_pin_atual_gerenciar_perfis_ou_nada() {
         assert_eq!(exigencia_para_configurar_pin(true, false, true), ExigenciaDoPin::PinAtual);
