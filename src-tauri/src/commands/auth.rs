@@ -2257,6 +2257,25 @@ pub async fn login_empresa(
     }
 }
 
+/// Provisionamento de perfil por código de matrícula DESATIVADO (decisão do responsável, 02/12).
+///
+/// Motivo: o comando cria um perfil TECNICO sem `empresa_id` (invisível no login depois da
+/// restrição por empresa ativa) e, na `feature`, o backend consome o código ao validar, então
+/// não existe mapeamento confiável código → empresa local.
+/// Para reativar é preciso: (1) mapeamento empresa local ↔ tenant na nuvem, (2) endpoint de
+/// validação no backend que NÃO consuma o código, e (3) gravar o `empresa_id` no INSERT abaixo.
+const PROVISIONAMENTO_POR_CODIGO_ATIVO: bool = false;
+
+const MSG_PROVISIONAMENTO_DESATIVADO: &str = "Provisionamento de acesso por código de matrícula está desativado nesta versão. Peça ao administrador para criar o perfil em Equipe e acessos.";
+
+fn exigir_provisionamento_ativo(ativo: bool) -> Result<(), String> {
+    if ativo {
+        Ok(())
+    } else {
+        Err(MSG_PROVISIONAMENTO_DESATIVADO.to_string())
+    }
+}
+
 /// Provisions a PIN for a new machine using an enrollment code.
 ///
 /// Flow: validate enrollment code → create security profile (TECNICO role) → store PIN in keyring.
@@ -2269,6 +2288,9 @@ pub async fn provision_pin_with_enrollment(
     profile_name: String,
 ) -> Result<serde_json::Value, String> {
     use crate::commands::enrollment::validate_enrollment_code;
+
+    // Recusa antes de validar/consumir o código e sem tocar banco, keyring ou rede.
+    exigir_provisionamento_ativo(PROVISIONAMENTO_POR_CODIGO_ATIVO)?;
 
     validate_new_pin(&pin)?;
 
@@ -2848,6 +2870,26 @@ pub async fn listar_minhas_acoes(limit: Option<i32>) -> Result<Vec<SecurityAudit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provisionamento_por_codigo_esta_desativado() {
+        assert!(!PROVISIONAMENTO_POR_CODIGO_ATIVO);
+        let erro = exigir_provisionamento_ativo(PROVISIONAMENTO_POR_CODIGO_ATIVO).unwrap_err();
+        assert!(erro.contains("desativado nesta versão"));
+        assert!(exigir_provisionamento_ativo(true).is_ok());
+    }
+
+    #[test]
+    fn provision_pin_with_enrollment_recusa_sem_acessar_banco() {
+        // Sem DATABASE_URL/pool: se o comando passasse da recusa, falharia com outro erro.
+        let erro = tauri::async_runtime::block_on(provision_pin_with_enrollment(
+            "ABCDEFGH2345".to_string(),
+            "2580".to_string(),
+            "Fulano Tecnico".to_string(),
+        ))
+        .unwrap_err();
+        assert_eq!(erro, MSG_PROVISIONAMENTO_DESATIVADO);
+    }
 
     /// Os testes de sessão mexem em estáticos do processo (sessão e flag de inatividade).
     static SESSION_TEST_LOCK: Mutex<()> = Mutex::new(());
