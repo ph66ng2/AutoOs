@@ -1,3 +1,4 @@
+import { preparoDoStatus } from "./preparo-desbloqueio";
 /**
  * IPC de screenshot. Os registros vêm do JSON exportado do Postgres local
  * descartável (test_autoos). Não abre Tauri, keyring nem banco de produção.
@@ -120,6 +121,8 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
   switch (command) {
     case "verificar_status_banco":
       return true as T;
+    case "preparar_desbloqueio":
+      return preparoDoStatus(status(seed)) as T;
     case "get_sensitive_access_status":
     case "unlock_session_without_pin":
       return structuredClone(status(seed)) as T;

@@ -1,86 +1,71 @@
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { withSensitiveAccessRetry } from "@/lib/sensitive-action-retry";
-import { reportarFalhaDeComando } from "@/lib/database-health";
+import { dbAcesso } from "@/lib/db";
 import type {
   CodigoPrimeiroAcesso,
   PersonalizacaoPerfilInput,
+  PreparoDesbloqueio,
   SecurityAuditEvent,
   SecurityProfile,
   SecurityProfileInput,
   SensitiveAccessStatus,
 } from "@/types";
 
-/** Toda chamada deste arquivo avisa o canal de saúde do banco quando falha (useDatabaseHealth). */
-const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
-  (args === undefined ? tauriInvoke<T>(command) : tauriInvoke<T>(command, args)).catch((error: unknown) => {
-    reportarFalhaDeComando(command, error);
-    throw error;
-  });
-
-const sensitiveInvoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
-  withSensitiveAccessRetry(() => args === undefined
-    ? invoke<T>(command)
-    : invoke<T>(command, args));
-
+/**
+ * Fachada do acesso sensível para as telas. Os comandos ficam em `dbAcesso` (db.ts), que
+ * mantém o modo de cada um: com ou sem repetição após o PIN.
+ */
 export const SensitiveAccessService = {
   async status(): Promise<SensitiveAccessStatus> {
-    return invoke<SensitiveAccessStatus>("get_sensitive_access_status");
+    return dbAcesso.status();
+  },
+
+  /** Perfil ativo e PIN deste computador, lidos na hora; bem mais leve que `status()`. */
+  async prepararDesbloqueio(): Promise<PreparoDesbloqueio> {
+    return dbAcesso.prepararDesbloqueio();
   },
 
   async configurePin(pin: string, currentPin?: string): Promise<SensitiveAccessStatus> {
-    return invoke<SensitiveAccessStatus>("configure_sensitive_pin", {
-      pin,
-      currentPin: currentPin ?? null,
-    });
+    return dbAcesso.configurarPin(pin, currentPin);
   },
 
   async unlock(pin: string): Promise<SensitiveAccessStatus> {
-    return invoke<SensitiveAccessStatus>("unlock_sensitive_access", { pin });
+    return dbAcesso.desbloquear(pin);
   },
 
   async unlockWithoutPin(): Promise<SensitiveAccessStatus> {
-    return invoke<SensitiveAccessStatus>("unlock_session_without_pin");
+    return dbAcesso.desbloquearSemPin();
   },
 
   async lock(): Promise<boolean> {
-    return invoke<boolean>("lock_sensitive_access");
+    return dbAcesso.bloquear();
   },
 
   async setActiveProfile(profileId: number, pin: string, confirmPin?: string): Promise<SensitiveAccessStatus> {
-    return invoke<SensitiveAccessStatus>("set_active_security_profile", { profileId, pin, confirmPin: confirmPin ?? null });
+    return dbAcesso.definirPerfilAtivo(profileId, pin, confirmPin);
   },
 
   async createProfile(input: SecurityProfileInput, pin: string): Promise<SensitiveAccessStatus> {
-    return sensitiveInvoke<SensitiveAccessStatus>("create_security_profile", { input, pin });
+    return dbAcesso.criarPerfil(input, pin);
   },
 
   async updateProfile(profileId: number, input: SecurityProfileInput, adminPin: string): Promise<SensitiveAccessStatus> {
-    return sensitiveInvoke<SensitiveAccessStatus>("update_security_profile", { profileId, input, adminPin });
+    return dbAcesso.atualizarPerfil(profileId, input, adminPin);
   },
 
   async listProfiles(includeInactive = false): Promise<SecurityProfile[]> {
-    return sensitiveInvoke<SecurityProfile[]>("list_security_profiles", { includeInactive });
+    return dbAcesso.listarPerfis(includeInactive);
   },
 
   async deactivateProfile(profileId: number): Promise<SensitiveAccessStatus> {
-    return sensitiveInvoke<SensitiveAccessStatus>("deactivate_security_profile", { profileId });
+    return dbAcesso.desativarPerfil(profileId);
   },
 
   async reactivateProfile(profileId: number): Promise<SensitiveAccessStatus> {
-    return sensitiveInvoke<SensitiveAccessStatus>("reactivate_security_profile", { profileId });
+    return dbAcesso.reativarPerfil(profileId);
   },
 
   async deletarPerfil(profileId: number, adminPin: string, dbPassword: string): Promise<boolean> {
     // Destino vazio: o backend prova a senha só contra o banco ativo do aplicativo.
-    return sensitiveInvoke<boolean>("deletar_perfil", {
-      profileId,
-      adminPin,
-      dbUsername: "",
-      dbPassword,
-      dbHost: "",
-      dbPort: 0,
-      dbName: "",
-    });
+    return dbAcesso.deletarPerfil(profileId, adminPin, dbPassword);
   },
 
   async registerAuditExport(params: {
@@ -89,31 +74,26 @@ export const SensitiveAccessService = {
     profileId?: number;
     exportedCount: number;
   }): Promise<boolean> {
-    return sensitiveInvoke<boolean>("register_security_audit_export", {
-      search: params.search ?? null,
-      outcome: params.outcome ?? null,
-      profileId: params.profileId ?? null,
-      exportedCount: params.exportedCount,
-    });
+    return dbAcesso.registrarExportacaoAuditoria(params);
   },
 
   async listAuditEvents(limit = 20): Promise<SecurityAuditEvent[]> {
-    return sensitiveInvoke<SecurityAuditEvent[]>("list_security_audit_events", { limit });
+    return dbAcesso.listarEventosAuditoria(limit);
   },
 
   /** Cria o perfil sem PIN e devolve o código de primeiro acesso → Rust: criar_perfil_com_codigo */
   async createProfileWithCode(input: SecurityProfileInput, adminPin: string): Promise<CodigoPrimeiroAcesso> {
-    return sensitiveInvoke<CodigoPrimeiroAcesso>("criar_perfil_com_codigo", { input, adminPin });
+    return dbAcesso.criarPerfilComCodigo(input, adminPin);
   },
 
   /** Novo código para outro computador ou PIN esquecido → Rust: gerar_codigo_primeiro_acesso */
   async issueAccessCode(profileId: number, adminPin: string): Promise<CodigoPrimeiroAcesso> {
-    return sensitiveInvoke<CodigoPrimeiroAcesso>("gerar_codigo_primeiro_acesso", { profileId, adminPin });
+    return dbAcesso.gerarCodigoPrimeiroAcesso(profileId, adminPin);
   },
 
   /** Ativa o perfil neste computador com o código e o PIN escolhido → Rust: ativar_perfil_com_codigo */
   async redeemAccessCode(profileId: number, codigo: string, pin: string, confirmPin: string): Promise<SensitiveAccessStatus> {
-    return invoke<SensitiveAccessStatus>("ativar_perfil_com_codigo", { profileId, codigo, pin, confirmPin });
+    return dbAcesso.ativarPerfilComCodigo(profileId, codigo, pin, confirmPin);
   },
 
   /**
@@ -122,22 +102,22 @@ export const SensitiveAccessService = {
    * o primeiro acesso cobre a tela inteira e pede o PIN dentro do próprio fluxo.
    */
   async savePersonalization(input: PersonalizacaoPerfilInput, options?: { askPin?: boolean }): Promise<SensitiveAccessStatus> {
-    if (options?.askPin === false) return invoke<SensitiveAccessStatus>("salvar_personalizacao_perfil", { input });
-    return sensitiveInvoke<SensitiveAccessStatus>("salvar_personalizacao_perfil", { input });
+    if (options?.askPin === false) return dbAcesso.salvarPersonalizacaoSemPin(input);
+    return dbAcesso.salvarPersonalizacao(input);
   },
 
   /** Só o tema do perfil da sessão (Configurações › Geral) → Rust: salvar_tema_perfil */
   async saveTheme(tema: "light" | "dark" | "system"): Promise<SensitiveAccessStatus> {
-    return sensitiveInvoke<SensitiveAccessStatus>("salvar_tema_perfil", { tema });
+    return dbAcesso.salvarTema(tema);
   },
 
   /** Marca as permissões atuais como apresentadas pelo tour → Rust: registrar_tour_visto */
   async markTourSeen(): Promise<SensitiveAccessStatus> {
-    return sensitiveInvoke<SensitiveAccessStatus>("registrar_tour_visto");
+    return dbAcesso.registrarTourVisto();
   },
 
   /** Últimas ações do próprio perfil → Rust: listar_minhas_acoes */
   async listMyActivity(limit = 5): Promise<SecurityAuditEvent[]> {
-    return sensitiveInvoke<SecurityAuditEvent[]>("listar_minhas_acoes", { limit });
+    return dbAcesso.listarMinhasAcoes(limit);
   },
 };

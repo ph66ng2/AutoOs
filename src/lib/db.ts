@@ -111,6 +111,13 @@ import type {
   RespostaNovaSuporte,
   ResponderChamadoInput,
   AbrirChamadoInput,
+  CodigoPrimeiroAcesso,
+  PersonalizacaoPerfilInput,
+  PreparoDesbloqueio,
+  SecurityAuditEvent,
+  SecurityProfile,
+  SecurityProfileInput,
+  SensitiveAccessStatus,
 } from "@/types";
 
 export interface ImpressoraWindows {
@@ -129,6 +136,17 @@ const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> 
     throw error;
   });
 };
+
+/** Acesso sensível sem repetição: falha volta na hora, o diálogo de PIN não abre. */
+const acessoSemRepeticao = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  (args === undefined ? tauriInvoke<T>(command) : tauriInvoke<T>(command, args)).catch((error: unknown) => {
+    reportarFalhaDeComando(command, error);
+    throw error;
+  });
+
+/** Acesso sensível com repetição: se a sessão expirou, pede o PIN uma vez e repete o comando. */
+const acessoComRepeticao = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  withSensitiveAccessRetry(() => acessoSemRepeticao<T>(command, args));
 
 /** Payload esperado pelo Rust em `criar_cliente` / `atualizar_cliente` (parâmetro `input`). */
 function clientePersistenciaParaInput(cliente: Omit<Cliente, "id">) {
@@ -1293,4 +1311,89 @@ export const db = {
       profileName: params.profileName,
     });
   },
+};
+
+/**
+ * IPCs de acesso sensível (PIN, sessão, perfis, auditoria). `sensitive-access.ts` só delega aqui.
+ * Os modos são os de antes: os métodos "sem repetição" (status, PIN, desbloqueio, bloqueio,
+ * troca de perfil ativo, personalização sem PIN, código de primeiro acesso) nunca abrem o
+ * diálogo de PIN; os demais usam `acessoComRepeticao`.
+ */
+export const dbAcesso = {
+  status: () => acessoSemRepeticao<SensitiveAccessStatus>("get_sensitive_access_status"),
+
+  prepararDesbloqueio: () => acessoSemRepeticao<PreparoDesbloqueio>("preparar_desbloqueio"),
+
+  configurarPin: (pin: string, pinAtual?: string) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("configure_sensitive_pin", { pin, currentPin: pinAtual ?? null }),
+
+  desbloquear: (pin: string) => acessoSemRepeticao<SensitiveAccessStatus>("unlock_sensitive_access", { pin }),
+
+  desbloquearSemPin: () => acessoSemRepeticao<SensitiveAccessStatus>("unlock_session_without_pin"),
+
+  bloquear: () => acessoSemRepeticao<boolean>("lock_sensitive_access"),
+
+  definirPerfilAtivo: (profileId: number, pin: string, confirmPin?: string) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("set_active_security_profile", { profileId, pin, confirmPin: confirmPin ?? null }),
+
+  ativarPerfilComCodigo: (profileId: number, codigo: string, pin: string, confirmPin: string) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("ativar_perfil_com_codigo", { profileId, codigo, pin, confirmPin }),
+
+  salvarPersonalizacaoSemPin: (input: PersonalizacaoPerfilInput) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("salvar_personalizacao_perfil", { input }),
+
+  criarPerfil: (input: SecurityProfileInput, pin: string) =>
+    acessoComRepeticao<SensitiveAccessStatus>("create_security_profile", { input, pin }),
+
+  atualizarPerfil: (profileId: number, input: SecurityProfileInput, adminPin: string) =>
+    acessoComRepeticao<SensitiveAccessStatus>("update_security_profile", { profileId, input, adminPin }),
+
+  listarPerfis: (includeInactive: boolean) =>
+    acessoComRepeticao<SecurityProfile[]>("list_security_profiles", { includeInactive }),
+
+  desativarPerfil: (profileId: number) =>
+    acessoComRepeticao<SensitiveAccessStatus>("deactivate_security_profile", { profileId }),
+
+  reativarPerfil: (profileId: number) =>
+    acessoComRepeticao<SensitiveAccessStatus>("reactivate_security_profile", { profileId }),
+
+  // Destino vazio: o backend prova a senha só contra o banco ativo do aplicativo.
+  deletarPerfil: (profileId: number, adminPin: string, dbPassword: string) =>
+    acessoComRepeticao<boolean>("deletar_perfil", {
+      profileId,
+      adminPin,
+      dbUsername: "",
+      dbPassword,
+      dbHost: "",
+      dbPort: 0,
+      dbName: "",
+    }),
+
+  registrarExportacaoAuditoria: (params: { search?: string; outcome?: string; profileId?: number; exportedCount: number }) =>
+    acessoComRepeticao<boolean>("register_security_audit_export", {
+      search: params.search ?? null,
+      outcome: params.outcome ?? null,
+      profileId: params.profileId ?? null,
+      exportedCount: params.exportedCount,
+    }),
+
+  listarEventosAuditoria: (limit: number) =>
+    acessoComRepeticao<SecurityAuditEvent[]>("list_security_audit_events", { limit }),
+
+  criarPerfilComCodigo: (input: SecurityProfileInput, adminPin: string) =>
+    acessoComRepeticao<CodigoPrimeiroAcesso>("criar_perfil_com_codigo", { input, adminPin }),
+
+  gerarCodigoPrimeiroAcesso: (profileId: number, adminPin: string) =>
+    acessoComRepeticao<CodigoPrimeiroAcesso>("gerar_codigo_primeiro_acesso", { profileId, adminPin }),
+
+  salvarPersonalizacao: (input: PersonalizacaoPerfilInput) =>
+    acessoComRepeticao<SensitiveAccessStatus>("salvar_personalizacao_perfil", { input }),
+
+  salvarTema: (tema: "light" | "dark" | "system") =>
+    acessoComRepeticao<SensitiveAccessStatus>("salvar_tema_perfil", { tema }),
+
+  registrarTourVisto: () => acessoComRepeticao<SensitiveAccessStatus>("registrar_tour_visto"),
+
+  listarMinhasAcoes: (limit: number) =>
+    acessoComRepeticao<SecurityAuditEvent[]>("listar_minhas_acoes", { limit }),
 };
