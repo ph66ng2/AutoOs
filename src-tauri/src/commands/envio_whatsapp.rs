@@ -30,6 +30,13 @@ const PROVEDOR_CENTRAL: &str = "CENTRAL";
 /// Uma tentativa `PREPARANDO` mais antiga que isto é de uma instância que parou; vira `INCERTA`.
 const TENTATIVA_ABANDONADA_MINUTOS: i32 = 2;
 const ERRO_MAX_CHARS: usize = 300;
+const VALOR_EQUIPAMENTO_PARA_ENVIO: &str = "COALESCE(
+    valor_final,
+    valor_orcamento,
+    (SELECT v.custo_total FROM verificacoes v
+      WHERE v.equipamento_id = equipamentos.id
+      ORDER BY v.id DESC LIMIT 1)
+)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TipoEnvio {
@@ -390,7 +397,7 @@ async fn carregar_equipamento(
     equipamento_id: i32,
 ) -> Result<DadosEquipamento, String> {
     let map = super::operator_errors::mapear_erro_sql;
-    let row = sqlx::query(
+    let query = format!(
         "SELECT cliente_id, atualizado_em::TEXT AS atualizado_em, COALESCE(status, '') AS status, COALESCE(marca, '') AS marca, COALESCE(modelo, '') AS modelo,
                 COALESCE(serial_number, '') AS serial,
                 -- Nome e telefone vêm da mesma pessoa: sem telefone do responsável, a mensagem vai
@@ -400,20 +407,21 @@ async fn carregar_equipamento(
                      ELSE COALESCE(NULLIF(BTRIM(cliente_nome), ''), 'Cliente')
                 END AS nome,
                 COALESCE(NULLIF(BTRIM(responsavel_telefone), ''), NULLIF(BTRIM(cliente_telefone), '')) AS telefone,
-                COALESCE(valor_final, valor_orcamento)::FLOAT8 AS valor,
+                {VALOR_EQUIPAMENTO_PARA_ENVIO}::FLOAT8 AS valor,
                 prazo_aprovacao,
                 (EXTRACT(EPOCH FROM status_alterado_em) * 1000000)::BIGINT AS micros,
                 public.autoos_portal_respostas_ligadas(equipamentos.empresa_id) AS portal_ativo
          FROM equipamentos
          WHERE id = $1 AND empresa_id = $2
-         FOR UPDATE OF equipamentos",
-    )
-    .bind(equipamento_id)
-    .bind(empresa_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map)?
-    .ok_or_else(|| "Equipamento não encontrado na empresa do perfil ativo.".to_string())?;
+         FOR UPDATE OF equipamentos"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*query))
+        .bind(equipamento_id)
+        .bind(empresa_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map)?
+        .ok_or_else(|| "Equipamento não encontrado na empresa do perfil ativo.".to_string())?;
     Ok(DadosEquipamento {
         cliente_id: row.try_get("cliente_id").map_err(map)?,
         atualizado_em: row.try_get("atualizado_em").map_err(map)?,
@@ -1158,6 +1166,15 @@ async fn auditar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn valor_do_aviso_usa_a_verificacao_mais_recente_como_fallback() {
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("valor_final,"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("valor_orcamento,"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("FROM verificacoes v"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("ORDER BY v.id DESC LIMIT 1"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("v.equipamento_id = equipamentos.id"));
+    }
 
     #[test]
     fn retentativa_so_quando_todas_falharam() {
