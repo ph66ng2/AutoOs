@@ -1601,8 +1601,31 @@ async fn consultar_autorizacao_backup(
     Ok(true)
 }
 
+/// Compara o destino do pool com o da URL entregue ao pg_dump/pg_restore:
+/// host (sem diferenciar maiúsculas nem ponto final), porta, banco e usuário.
+/// Conexão por socket Unix nunca confere (fail-closed).
+fn destino_confere(
+    url: &sqlx::postgres::PgConnectOptions,
+    pool: &sqlx::postgres::PgConnectOptions,
+) -> bool {
+    fn host(valor: &str) -> String {
+        valor.trim_end_matches('.').to_ascii_lowercase()
+    }
+    fn banco(opcoes: &sqlx::postgres::PgConnectOptions) -> &str {
+        opcoes.get_database().unwrap_or_else(|| opcoes.get_username())
+    }
+    url.get_socket().is_none()
+        && pool.get_socket().is_none()
+        && !url.get_host().is_empty()
+        && host(url.get_host()) == host(pool.get_host())
+        && url.get_port() == pool.get_port()
+        && banco(url) == banco(pool)
+        && url.get_username() == pool.get_username()
+}
+
 async fn autorizar_backup_integral(actor: &SecurityProfileSummary) -> Result<(String, bool), String> {
-    use sqlx::{Connection, PgConnection};
+    use sqlx::postgres::PgConnectOptions;
+    use std::str::FromStr;
 
     if actor.role != "ADMIN" {
         return Err("Backup e restauração completos exigem um perfil Administrador.".into());
@@ -1610,10 +1633,15 @@ async fn autorizar_backup_integral(actor: &SecurityProfileSummary) -> Result<(St
     let pool = get_pool().await?;
     let empresa_id = require_active_session_company_id(&pool).await?;
     let database_url = current_database_url()?;
-    // Confere o mesmo destino entregue ao pg_dump/pg_restore.
+    // O pool precisa falar com o mesmo destino entregue ao pg_dump/pg_restore.
+    let opcoes_url = PgConnectOptions::from_str(&database_url).map_err(|_| ERRO_ESCOPO_BACKUP)?;
+    if !destino_confere(&opcoes_url, &pool.connect_options()) {
+        return Err(ERRO_ESCOPO_BACKUP.into());
+    }
     let exige_pin = tokio::time::timeout(Duration::from_secs(6), async {
-        let mut connection = PgConnection::connect(&database_url).await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
-        let mut tx = connection.begin().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        // A transação nunca é confirmada: termina sempre em rollback (ou drop),
+        // então os SET LOCAL não chegam à conexão devolvida ao pool.
+        let mut tx = pool.begin().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx).await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
         // Uma política que oculte outras empresas deve causar erro, nunca liberar a operação.
@@ -2264,8 +2292,27 @@ pub async fn exportar_pacote_suporte_local() -> Result<LocalSupportBundleResult,
 
 #[cfg(test)]
 mod testes_autorizacao_backup {
-    use super::{consultar_autorizacao_backup, pin_para_backup, ERRO_ADMIN_PLATAFORMA};
+    use super::{consultar_autorizacao_backup, destino_confere, pin_para_backup, ERRO_ADMIN_PLATAFORMA};
+    use sqlx::postgres::PgConnectOptions;
     use sqlx::{Acquire, Connection, PgConnection};
+    use std::str::FromStr;
+
+    fn opcoes(url: &str) -> PgConnectOptions {
+        PgConnectOptions::from_str(url).unwrap()
+    }
+
+    #[test]
+    fn destino_do_pool_precisa_ser_o_da_url() {
+        let base = opcoes("postgres://u:s@db.exemplo.com:5432/app");
+        assert!(destino_confere(&base, &opcoes("postgres://u:outra@db.exemplo.com:5432/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@outro.exemplo.com:5432/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:6543/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:5432/outro")));
+        assert!(!destino_confere(&base, &opcoes("postgres://v@db.exemplo.com:5432/app")));
+        assert!(destino_confere(&base, &opcoes("postgres://u@DB.Exemplo.COM./app")));
+        assert!(destino_confere(&base, &opcoes("postgres://u@db.exemplo.com/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com/app?host=/tmp")));
+    }
 
     #[test]
     fn backup_compartilhado_rejeita_pin_ausente() {
@@ -2358,6 +2405,28 @@ mod testes_autorizacao_backup {
         assert!(sqlx::query("INSERT INTO codigos_primeiro_acesso (profile_id) VALUES (1)")
             .execute(&mut *savepoint).await.is_err());
         savepoint.rollback().await.unwrap();
+
+        // (a) Empresa da concessão diferente da do perfil: recusada.
+        let mut savepoint = tx.begin().await.unwrap();
+        assert!(sqlx::query("INSERT INTO autoos_privado.administradores_plataforma (profile_id, empresa_id) VALUES (2, 2)")
+            .execute(&mut *savepoint).await.is_err());
+        savepoint.rollback().await.unwrap();
+
+        // (b) Mudar a empresa de um perfil concedido é recusado (RESTRICT), não seguido.
+        let mut savepoint = tx.begin().await.unwrap();
+        let erro = sqlx::query("UPDATE security_profiles SET empresa_id = 2 WHERE id = 1")
+            .execute(&mut *savepoint).await.unwrap_err();
+        assert_eq!(erro.as_database_error().and_then(|e| e.code()).as_deref(), Some("23503"));
+        savepoint.rollback().await.unwrap();
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Ok(true));
+
+        // (c) Excluir o perfil remove a concessão (CASCADE).
+        sqlx::query("DELETE FROM security_profiles WHERE id = 3").execute(&mut *tx).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM autoos_privado.administradores_plataforma WHERE profile_id = 3")
+                .fetch_one(&mut *tx).await.unwrap(),
+            0
+        );
 
         sqlx::query("UPDATE security_profiles SET ativo = false WHERE id = 1").execute(&mut *tx).await.unwrap();
         assert!(consultar_autorizacao_backup(&mut tx, 1, 1).await.is_err());
