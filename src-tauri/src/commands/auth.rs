@@ -3185,6 +3185,20 @@ pub async fn listar_minhas_acoes(limit: Option<i32>) -> Result<Vec<SecurityAudit
 mod tests {
     use super::*;
 
+    /// Pool dos testes que precisam de banco: lê `AUTOOS_FINANCAS_TEST_DATABASE_URL` (sem a variável, o
+    /// teste é ignorado) e só conecta em localhost. Ao contrário do pool de Finanças, aceita escrita
+    /// porque os testes criam tabelas TEMP.
+    async fn pool_de_teste() -> Option<PgPool> {
+        let url = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL").ok()?;
+        let parsed = url::Url::parse(&url).expect("URL do banco de teste");
+        let host = parsed.host_str().unwrap_or("");
+        assert!(
+            host.is_empty() || host == "localhost" || host == "127.0.0.1" || host == "::1",
+            "o teste só conecta em localhost"
+        );
+        Some(PgPool::connect(&url).await.expect("PostgreSQL local para os testes de auth"))
+    }
+
     #[test]
     fn prova_de_banco_aceita_apenas_o_alvo_do_pool() {
         let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
@@ -3233,15 +3247,9 @@ mod tests {
 
     #[tokio::test]
     async fn login_sem_sessao_lista_e_desbloqueia_perfis_das_empresas_ativas() {
-        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+        let Some(pool) = pool_de_teste().await else {
             return;
-        }
-        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
-            .host("127.0.0.1")
-            .port(5470)
-            .database("qa_fixo")
-            .username("postgres");
-        let pool = PgPool::connect_with(options).await.unwrap();
+        };
         let mut tx = pool.begin().await.unwrap();
         for sql in [
             "CREATE TEMP TABLE empresas (id integer PRIMARY KEY, status text)",
@@ -3351,15 +3359,9 @@ mod tests {
 
     #[tokio::test]
     async fn backfill_vincula_admin_legado_a_unica_empresa_ativa_e_libera_login_e_recuperacao() {
-        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+        let Some(pool) = pool_de_teste().await else {
             return;
-        }
-        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
-            .host("127.0.0.1")
-            .port(5470)
-            .database("qa_fixo")
-            .username("postgres");
-        let pool = PgPool::connect_with(options).await.unwrap();
+        };
 
         // Uma só empresa ativa (as outras não contam): antes, o admin legado some do login e da recuperação.
         let mut tx = banco_de_backfill(&pool, "(1, 'ativo'), (2, 'pendente'), (3, 'suspenso')").await;
@@ -3432,15 +3434,9 @@ mod tests {
 
     #[tokio::test]
     async fn configurar_pin_nao_cai_em_outro_perfil_nem_em_empresa_inativa() {
-        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+        let Some(pool) = pool_de_teste().await else {
             return;
-        }
-        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
-            .host("127.0.0.1")
-            .port(5470)
-            .database("qa_fixo")
-            .username("postgres");
-        let pool = PgPool::connect_with(options).await.unwrap();
+        };
         let mut tx = pool.begin().await.unwrap();
         for sql in [
             "CREATE TEMP TABLE empresas (id integer PRIMARY KEY, status text)",
@@ -3476,15 +3472,9 @@ mod tests {
 
     #[tokio::test]
     async fn exclusao_de_perfil_recusa_destino_alheio_parcial_ou_trust_e_so_apaga_na_empresa() {
-        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+        let Some(pool) = pool_de_teste().await else {
             return;
-        }
-        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
-            .host("127.0.0.1")
-            .port(5470)
-            .database("qa_fixo")
-            .username("postgres");
-        let pool = PgPool::connect_with(options).await.unwrap();
+        };
 
         // Host alheio, destino parcial e banco/usuário trocados nunca chegam a conectar.
         for (host, port, database, usuario) in [
@@ -3536,15 +3526,9 @@ mod tests {
 
     #[tokio::test]
     async fn perfil_matriculado_nasce_na_empresa_ativa_e_aparece_no_login() {
-        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+        let Some(pool) = pool_de_teste().await else {
             return;
-        }
-        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
-            .host("127.0.0.1")
-            .port(5470)
-            .database("qa_fixo")
-            .username("postgres");
-        let pool = PgPool::connect_with(options).await.unwrap();
+        };
         let mut tx = pool.begin().await.unwrap();
         for sql in [
             "CREATE TEMP TABLE empresas (id integer PRIMARY KEY, status text)",
