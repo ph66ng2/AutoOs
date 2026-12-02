@@ -233,6 +233,31 @@ describe("abertura da equipe com dados da sessão", () => {
     expect(screen.getByText("AAA-111")).toBeInTheDocument();
   });
 
+  it("preserva o código se a lista falhar após criar e mostra o erro ao fechar", async () => {
+    const user = userEvent.setup();
+    service.createProfileWithCode.mockResolvedValue({
+      profile_id: 9, nome: "Nova pessoa", codigo: "BBB-222", expira_em: "2026-12-01T00:00:00Z",
+    });
+    service.listProfiles.mockResolvedValueOnce(profiles).mockRejectedValueOnce(new Error("falha na recarga"));
+    render(<TeamAccessManager {...props} />);
+    await screen.findByRole("button", { name: /Novo perfil/ });
+    await user.click(screen.getByRole("button", { name: /Novo perfil/ }));
+    await user.type(screen.getByLabelText("Nome provisório"), "Nova pessoa");
+    await user.type(screen.getByLabelText("E-mail profissional"), "nova@empresa.test");
+    await user.click(screen.getByRole("button", { name: "Continuar" }));
+    await user.click(screen.getByRole("button", { name: "Continuar" }));
+    await user.type(screen.getByLabelText("Seu PIN de administrador"), "1234");
+    await user.click(screen.getByRole("button", { name: "Criar e gerar código" }));
+
+    expect(await screen.findByText("BBB-222")).toBeInTheDocument();
+    await waitFor(() => expect(service.listProfiles).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("BBB-222")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível carregar a equipe");
+  });
+
   it("invalida o cache ao desativar um perfil e mantém a lista durante a recarga", async () => {
     const user = userEvent.setup();
     let concluir!: (lista: typeof profiles) => void;

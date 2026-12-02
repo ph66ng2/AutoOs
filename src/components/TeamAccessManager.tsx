@@ -131,6 +131,7 @@ export function TeamAccessManager({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [criando, setCriando] = useState(false);
+  const [perfisDoDialogo, setPerfisDoDialogo] = useState<SecurityProfile[] | null>(null);
   const [criandoBusy, setCriandoBusy] = useState(false);
   const criandoRef = useRef(false);
 
@@ -352,6 +353,7 @@ export function TeamAccessManager({
         )}
         {catalogReady && (
           <Button className="ml-auto h-10" onClick={() => {
+            setPerfisDoDialogo(profiles);
             criandoRef.current = true;
             setCriando(true);
           }}>
@@ -499,10 +501,12 @@ export function TeamAccessManager({
         open={criando}
         onOpenChange={(aberto) => {
           if (!aberto && criandoBusy) return;
+          if (aberto) setPerfisDoDialogo(profiles);
           criandoRef.current = aberto;
           setCriando(aberto);
           if (!aberto) {
             setCriandoBusy(false);
+            setPerfisDoDialogo(null);
             if (listaInvalidada) setCatalogo(null);
           }
         }}
@@ -521,9 +525,9 @@ export function TeamAccessManager({
             <DialogDescription>Cadastrar uma pessoa da equipe.</DialogDescription>
           </DialogHeader>
           <DialogBody>
-            {catalogReady && (
+            {criando && perfisDoDialogo && (
               <CreateProfileCard
-                profiles={profiles}
+                profiles={perfisDoDialogo}
                 onBusyChange={setCriandoBusy}
                 onCreated={async () => {
                   await atualizarAposCriacao?.();
