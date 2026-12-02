@@ -13,3 +13,8 @@ it("envia as duas confirmações da restauração ao comando IPC", async () => {
     adminPin: "",
   });
 });
+
+it("preserva a chamada de backup local sem PIN", async () => {
+  await db.gerarBackupPostgres();
+  expect(invoke).toHaveBeenLastCalledWith("gerar_backup_postgres", { adminPin: undefined });
+});

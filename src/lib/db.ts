@@ -704,8 +704,8 @@ export const db = {
   },
 
   /** Gera um backup .dump do PostgreSQL usando pg_dump */
-  async gerarBackupPostgres(): Promise<PostgresBackupResult> {
-    return invoke<PostgresBackupResult>("gerar_backup_postgres");
+  async gerarBackupPostgres(adminPin?: string): Promise<PostgresBackupResult> {
+    return invoke<PostgresBackupResult>("gerar_backup_postgres", { adminPin });
   },
 
   /** Restaura um backup PostgreSQL .dump ou .sql */

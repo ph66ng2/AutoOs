@@ -8,14 +8,12 @@ use url::Url;
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
-const REQUIRED_PROMOTION_MIGRATIONS: [i64; 24] = [27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50];
-const EXPECTED_MIGRATION_COUNT: usize = 50;
-/// Piso já aplicado antes da promoção. O binário e o pós-apply exigem 0001–0050:
-/// `EXPECTED_MIGRATION_COUNT` e `verify_promoted_schema` recusam histórico incompleto.
-/// Subir este piso para 50 bloquearia a primeira aplicação de 0029–0050.
-/// Na `feature` a sequência SQLx é contínua (0045/0046 da linha SaaS + 0047–0050 da master);
-/// `sqlx-reserved-migrations.txt` fica vazio e o validador recusa buracos.
+const REQUIRED_PROMOTION_MIGRATIONS: [i64; 25] = [27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 66];
+const EXPECTED_MIGRATION_COUNT: usize = 51;
+// A feature inclui 0001–0050 e 0066. A lista compartilhada reserva temporariamente
+// as versões 0051–0065 até a próxima integração da master.
 const RESERVED_MIGRATION_VERSIONS_FILE: &str = include_str!("../../../scripts/sqlx-reserved-migrations.txt");
+// Piso do histórico antes da promoção das migrations restantes.
 const LAST_REQUIRED_APPLIED_MIGRATION: i64 = 28;
 
 fn required_env(name: &str) -> Result<String> {
@@ -217,21 +215,21 @@ mod tests {
     #[test]
     fn promotes_from_0028_with_the_expected_migration_set() {
         assert_eq!(LAST_REQUIRED_APPLIED_MIGRATION, 28);
-        assert_eq!(EXPECTED_MIGRATION_COUNT, 50);
-        assert_eq!(REQUIRED_PROMOTION_MIGRATIONS.last().copied(), Some(50));
+        assert_eq!(EXPECTED_MIGRATION_COUNT, 51);
+        assert_eq!(REQUIRED_PROMOTION_MIGRATIONS.last().copied(), Some(66));
         assert!(validate_migration_set().is_ok());
         assert!(require_expected_migrations().is_ok());
     }
 
     #[test]
     fn reserved_versions_come_from_the_shared_list() {
-        assert_eq!(reserved_migration_versions().unwrap(), Vec::<i64>::new());
+        assert_eq!(reserved_migration_versions().unwrap(), (51..=65).collect::<Vec<i64>>());
     }
 
     #[test]
     fn rejects_gaps_and_counts_actual_files() {
-        let complete: Vec<i64> = (1..=50).collect();
-        assert!(validate_migration_versions(complete.clone(), 50).is_ok());
+        let complete: Vec<i64> = (1..=50).chain([66]).collect();
+        assert!(validate_migration_versions(complete.clone(), 51).is_ok());
         assert!(validate_migration_versions(complete.clone(), 48).is_err());
         let missing_45: Vec<i64> = (1..=44).chain(46..=50).collect();
         assert!(validate_migration_versions(missing_45, 49).is_err());
@@ -507,7 +505,7 @@ async fn required_promotion_migrations_already_applied(pool: &PgPool) -> Result<
     .bind(REQUIRED_PROMOTION_MIGRATIONS.as_slice())
     .fetch_one(pool)
     .await
-    .context("não foi possível consultar o status inicial das migrations 0027–0050")?;
+    .context("não foi possível consultar o status inicial das migrations exigidas para a promoção")?;
     Ok(applied_count == REQUIRED_PROMOTION_MIGRATIONS.len() as i64)
 }
 

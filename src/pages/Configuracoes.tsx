@@ -540,7 +540,7 @@ export default function Configuracoes() {
     await loadSupportStatus();
   }
 
-  async function gerarBackupBanco() {
+  async function gerarBackupBanco(adminPin?: string) {
     const liberado = await ensureSensitiveAccess({
       title: "Gerar backup do banco",
       description: "Informe o PIN de administrador para gerar um backup PostgreSQL.",
@@ -555,7 +555,7 @@ export default function Configuracoes() {
     setBackupMessage(null);
 
     try {
-      const result = await db.gerarBackupPostgres();
+      const result = await db.gerarBackupPostgres(adminPin);
       setBackupMessage(`Backup gerado com sucesso em ${result.file_path}.`);
       await loadBackupToolsStatus();
     } catch (error: any) {
@@ -597,7 +597,10 @@ export default function Configuracoes() {
 
     try {
       const result = await db.restaurarBackupPostgres(restoreFilePath.trim(), restoreConfirmText, adminPin);
-      setRestoreMessage(`Restore concluído via ${result.restored_with} em ${new Date(result.restored_at).toLocaleString("pt-BR")}.`);
+      const concessao = backupToolsStatus?.exige_pin
+        ? " Confira a concessão de administrador da plataforma no banco restaurado."
+        : "";
+      setRestoreMessage(`Restore concluído via ${result.restored_with} em ${new Date(result.restored_at).toLocaleString("pt-BR")}.${concessao}`);
       setRestoreConfirmText("");
       await loadSchemaStatus();
       await loadBackupToolsStatus();

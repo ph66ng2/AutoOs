@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -44,13 +44,13 @@ function fixture(t, versions) {
   };
 }
 
-const completeVersions = Array.from({ length: 50 }, (_, i) => i + 1);
+const completeVersions = Array.from({ length: 50 }, (_, i) => i + 1).concat(66);
 
-test('arquivos aceitam a sequência contínua 0001–0050 da feature', (t) => {
+test('arquivos aceitam a 0066 com 0051–0065 reservadas da feature', (t) => {
   const f = fixture(t, completeVersions);
   const result = f.run('check-sqlx-migrations.mjs');
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /count=50\b/);
+  assert.match(result.stdout, /count=51\b/);
 });
 
 test('arquivos rejeitam buraco, mesmo que a master reserve 0045–0047', (t) => {
@@ -80,7 +80,7 @@ test('verificador do seed usa a mesma lista de reservas dos demais verificadores
   const f = fixture(t, completeVersions);
   const result = f.seedCheck();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /SEED_VERIFY_MIGRATIONS_OK count=50\b/);
+  assert.match(result.stdout, /SEED_VERIFY_MIGRATIONS_OK count=51\b/);
   assert.equal(f.run('check-sqlx-migrations.mjs').status, 0);
   const missing = fixture(t, completeVersions.filter((version) => version !== 44));
   assert.match(missing.seedCheck().stderr, /buraco não reservado em 0044/);
@@ -92,7 +92,7 @@ test('verificador do seed usa a mesma lista de reservas dos demais verificadores
 test('a reserva vem do arquivo compartilhado, não de constante em cada verificador', (t) => {
   const f = fixture(t, completeVersions.filter((version) => version !== 45));
   assert.match(f.run('check-sqlx-migrations.mjs').stderr, /0045 ausente/);
-  writeFileSync(join(f.root, 'scripts/sqlx-reserved-migrations.txt'), '# só uma\n45\n');
+  appendFileSync(join(f.root, 'scripts/sqlx-reserved-migrations.txt'), '\n45\n');
   assert.equal(f.run('check-sqlx-migrations.mjs').status, 0, 'reserva 45 volta a aceitar o buraco');
   for (const script of ['check-sqlx-migrations.mjs', 'verify-estoque-seed.sh']) {
     assert.doesNotMatch(readFileSync(new URL(`../${script}`, import.meta.url), 'utf8'), /\b45\b[^\n]*\b46\b/);
