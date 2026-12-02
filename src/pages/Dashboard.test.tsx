@@ -74,7 +74,7 @@ describe("Início", () => {
     // Em atendimento: tudo menos Entregue e Abandonado.
     expect(screen.getByRole("button", { name: /Em atendimento/ })).toHaveTextContent("32");
     expect(await screen.findByText("2 entraram hoje")).toBeInTheDocument();
-    expect(mocks.db.listarMovimentoBancada).toHaveBeenCalledWith(2024, 2027, false);
+    expect(mocks.db.listarMovimentoBancada).toHaveBeenCalledWith(2023, 2027, false);
   });
 
   it("entregas e reprovações do mês vêm das datas de todas as OS", async () => {

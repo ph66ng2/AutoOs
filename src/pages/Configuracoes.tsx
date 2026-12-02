@@ -436,7 +436,7 @@ export default function Configuracoes() {
   }, [managedProfile?.id, setSecurityMessage]);
 
   useEffect(() => {
-    if (tab === "seguranca") void loadAuditEvents();
+    if (tab === "observabilidade" || tab === "seguranca") void loadAuditEvents();
   }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
   useEffect(() => {
