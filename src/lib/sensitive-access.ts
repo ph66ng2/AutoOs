@@ -70,15 +70,16 @@ export const SensitiveAccessService = {
     return sensitiveInvoke<SensitiveAccessStatus>("reactivate_security_profile", { profileId });
   },
 
-  async deletarPerfil(profileId: number, adminPin: string, dbCreds: { host: string; port: number; database: string; username: string; password: string }): Promise<boolean> {
+  async deletarPerfil(profileId: number, adminPin: string, dbPassword: string): Promise<boolean> {
+    // Destino vazio: o backend prova a senha só contra o banco ativo do aplicativo.
     return sensitiveInvoke<boolean>("deletar_perfil", {
       profileId,
       adminPin,
-      dbUsername: dbCreds.username,
-      dbPassword: dbCreds.password,
-      dbHost: dbCreds.host,
-      dbPort: dbCreds.port,
-      dbName: dbCreds.database,
+      dbUsername: "",
+      dbPassword,
+      dbHost: "",
+      dbPort: 0,
+      dbName: "",
     });
   },
 

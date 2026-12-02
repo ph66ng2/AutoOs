@@ -1111,17 +1111,18 @@ export const db = {
   async deletarPerfil(
     profileId: number,
     adminPin: string,
-    dbCreds: DatabaseConnectionConfig
+    dbPassword: string
   ): Promise<{ success: boolean; error?: string }> {
     try {
+      // Destino vazio: o backend prova a senha só contra o banco ativo do aplicativo.
       const success = await invoke<boolean>("deletar_perfil", {
         profileId,
         adminPin,
-        dbUsername: dbCreds.username,
-        dbPassword: dbCreds.password,
-        dbHost: dbCreds.host,
-        dbPort: dbCreds.port,
-        dbName: dbCreds.database,
+        dbUsername: "",
+        dbPassword,
+        dbHost: "",
+        dbPort: 0,
+        dbName: "",
       });
       return { success };
     } catch (e) {
