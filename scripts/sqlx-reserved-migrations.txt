@@ -2,7 +2,21 @@
 # Fonte única, lida por scripts/check-sqlx-migrations.mjs, scripts/verify-estoque-seed.sh e
 # src-tauri/src/bin/production_migrate.rs. Uma versão por linha; "#" inicia comentário.
 #
-# Na feature, após o sync master → feature, 0001–0050 existem no disco (0045/0046 da
-# linha SaaS + 0047–0050 da master). A lista fica vazia: o validador exige sequência
-# sem buracos. A lista da master (45–47) vale só no build interno, onde 0045/0046 não
-# entram no pacote.
+# Reservas temporárias da feature até a integração das migrations 0051–0065 da master.
+51
+52
+53
+54
+55
+56
+57
+58
+59
+60
+61
+62
+63
+64
+65
+# 0066 (administradores_plataforma) é da PR #299 e ainda não está nesta branch.
+66
