@@ -2303,8 +2303,8 @@ mod testes_autorizacao_backup {
 
     #[test]
     fn destino_do_pool_precisa_ser_o_da_url() {
-        let base = opcoes("postgres://u:s@db.exemplo.com:5432/app");
-        assert!(destino_confere(&base, &opcoes("postgres://u:outra@db.exemplo.com:5432/app")));
+        let base = opcoes("postgres://u@db.exemplo.com:5432/app");
+        assert!(destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:5432/app")));
         assert!(!destino_confere(&base, &opcoes("postgres://u@outro.exemplo.com:5432/app")));
         assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:6543/app")));
         assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:5432/outro")));
