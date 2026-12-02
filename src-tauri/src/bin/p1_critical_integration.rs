@@ -615,13 +615,32 @@ async fn main() -> Result<()> {
     ])
     .context("serialize restricted permissions failed")?;
     let restricted_profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, NULL, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, $3, NOW()) RETURNING id",
     )
     .bind(format!("{} Restricted", prefix))
     .bind(restricted_profile_permissions)
+    .bind(empresa_id)
     .fetch_one(&pool)
     .await
     .context("create restricted profile failed")?;
+
+    // Perfil sem empresa nunca é utilizável: some do seletor e não pode ser selecionado.
+    let sem_empresa_id: i32 = sqlx::query_scalar(
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'OPERADOR', '[]', true, false, NULL, NOW()) RETURNING id",
+    )
+    .bind(format!("{} Sem empresa", prefix))
+    .fetch_one(&pool)
+    .await
+    .context("create profile without company failed")?;
+    let sem_empresa_resultado = auth::set_active_security_profile(sem_empresa_id, String::new(), None).await;
+    sqlx::query("DELETE FROM security_profiles WHERE id = $1")
+        .bind(sem_empresa_id)
+        .execute(&pool)
+        .await
+        .context("cleanup profile without company failed")?;
+    if sem_empresa_resultado.is_ok() {
+        return Err(anyhow!("profile without company was selectable"));
+    }
 
     sqlx::query(
         "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
@@ -637,15 +656,13 @@ async fn main() -> Result<()> {
         .await
         .map_err(|error| anyhow!(error))?;
 
-    let company_preview = legacy_regularization::previsualizar_vinculo_empresa_perfil()
+    // Perfil com empresa: a prévia do vínculo legado também recusa (só vale para perfil sem empresa,
+    // que agora nem chega a entrar na sessão).
+    if legacy_regularization::previsualizar_vinculo_empresa_perfil()
         .await
-        .map_err(|error| anyhow!(error))?;
-    if !company_preview
-        .empresas_ativas
-        .iter()
-        .any(|item| item.id == empresa_id)
+        .is_ok()
     {
-        return Err(anyhow!("company bootstrap preview omitted active company"));
+        return Err(anyhow!("company bootstrap preview accepted a profile that already has a company"));
     }
     let company_input = legacy_regularization::VinculoEmpresaPerfilInput {
         empresa_id: Some(empresa_id),
@@ -657,28 +674,29 @@ async fn main() -> Result<()> {
     {
         return Err(anyhow!("company bootstrap accepted invalid explicit PIN"));
     }
+    // O perfil já nasce com empresa ativa (perfil sem empresa não é utilizável, ver acima): o
+    // vínculo de perfil legado deve recusar sem alterar nada, nem com o PIN certo.
     let company_before: Option<i32> =
         sqlx::query_scalar("SELECT empresa_id FROM security_profiles WHERE id = $1")
             .bind(restricted_profile_id)
             .fetch_one(&pool)
             .await?;
-    if company_before.is_some() {
-        return Err(anyhow!(
-            "failed company bootstrap changed profile ownership"
-        ));
+    if company_before != Some(empresa_id) {
+        return Err(anyhow!("restricted profile lost its company"));
     }
-    let company_result =
-        legacy_regularization::vincular_perfil_ativo_empresa(company_input.clone(), "2468".into())
-            .await
-            .map_err(|error| anyhow!(error))?;
-    if company_result.empresa_id != empresa_id || company_result.empresa_criada {
-        return Err(anyhow!("company bootstrap returned unexpected company"));
-    }
-    if legacy_regularization::vincular_perfil_ativo_empresa(company_input, "2468".into())
+    if legacy_regularization::vincular_perfil_ativo_empresa(company_input.clone(), "2468".into())
         .await
         .is_ok()
     {
         return Err(anyhow!("company bootstrap overwrote an existing link"));
+    }
+    let company_after: Option<i32> =
+        sqlx::query_scalar("SELECT empresa_id FROM security_profiles WHERE id = $1")
+            .bind(restricted_profile_id)
+            .fetch_one(&pool)
+            .await?;
+    if company_after != Some(empresa_id) {
+        return Err(anyhow!("rejected company bootstrap changed profile ownership"));
     }
 
     // Regularização em lote: prévia/token, invalidação por concorrência e cadeia conflitante.
