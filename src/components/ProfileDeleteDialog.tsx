@@ -143,12 +143,8 @@ export function ProfileDeleteDialog({
     setBusy(true);
     setError(null);
 
-    const creds: DatabaseConnectionConfig = {
-      ...savedConfig,
-      password: dbPassword,
-    };
-
-    const result = await db.verificarCredenciaisBanco(creds);
+    // Só a senha: o backend confere contra o banco ao qual o AutoOS está conectado.
+    const result = await db.verificarCredenciaisBanco(dbPassword);
 
     if (!result.success) {
       setError(result.error || "Credenciais inválidas. Verifique os dados e tente novamente.");

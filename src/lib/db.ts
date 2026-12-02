@@ -844,16 +844,23 @@ export const db = {
 
   /** Testa credenciais PostgreSQL contra o banco → Rust: verificar_credenciais_banco */
   async verificarCredenciaisBanco(
-    creds: DatabaseConnectionConfig
+    creds: DatabaseConnectionConfig | string
   ): Promise<ResultadoVerificacaoCredenciais> {
     try {
-      const success = await invoke<boolean>("verificar_credenciais_banco", {
+      const credenciais = typeof creds === "string" ? {
+        host: "",
+        port: 0,
+        database: "",
+        username: "",
+        password: creds,
+      } : {
         host: creds.host,
         port: creds.port,
         database: creds.database,
         username: creds.username,
         password: creds.password,
-      });
+      };
+      const success = await invoke<boolean>("verificar_credenciais_banco", credenciais);
       return { success };
     } catch (e) {
       return { success: false, error: String(e) };
@@ -884,20 +891,25 @@ export const db = {
 
   /** Redefine PIN de um perfil via credenciais do banco → Rust: redefinir_pin_via_db */
   async redefinirPinViaDb(
-    creds: DatabaseConnectionConfig,
+    creds: DatabaseConnectionConfig | string,
     profileId: number,
     newPin: string
   ): Promise<ResultadoVerificacaoCredenciais> {
     try {
-      const success = await invoke<boolean>("redefinir_pin_via_db", {
+      const credenciais = typeof creds === "string" ? {
+        host: "",
+        port: 0,
+        database: "",
+        username: "",
+        password: creds,
+      } : {
         host: creds.host,
         port: creds.port,
         database: creds.database,
         username: creds.username,
         password: creds.password,
-        profileId,
-        newPin,
-      });
+      };
+      const success = await invoke<boolean>("redefinir_pin_via_db", { ...credenciais, profileId, newPin });
       return { success };
     } catch (e) {
       return { success: false, error: String(e) };
