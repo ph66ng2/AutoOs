@@ -1491,25 +1491,60 @@ pub async fn get_sensitive_access_status() -> Result<SensitiveAccessStatus, Stri
     status_snapshot().await
 }
 
+/// O que a troca/criação de PIN exige de quem chama, conforme o estado do perfil alvo.
+#[derive(Debug, PartialEq, Eq)]
+enum ExigenciaDoPin {
+    PinAtual,
+    GerenciarPerfis,
+    Nenhuma,
+}
+
+fn exigencia_para_configurar_pin(pin_local: bool, pin_required: bool, algum_pin_no_computador: bool) -> ExigenciaDoPin {
+    if pin_local {
+        ExigenciaDoPin::PinAtual
+    } else if pin_required || algum_pin_no_computador {
+        ExigenciaDoPin::GerenciarPerfis
+    } else {
+        ExigenciaDoPin::Nenhuma
+    }
+}
+
+/// Só o perfil explicitamente selecionado (e ativo, de empresa ativa) pode ter o PIN configurado
+/// por este comando. Ao contrário de `select_active_profile`, não cai no perfil padrão.
+fn perfil_selecionado_para_pin(records: &[SecurityProfileRecord], selected_id: i32) -> Result<SecurityProfileRecord, String> {
+    records.iter()
+        .find(|profile| profile.id == selected_id)
+        .cloned()
+        .ok_or_else(|| "O perfil selecionado não está mais disponível. Escolha o perfil novamente antes de configurar o PIN.".to_string())
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn configure_sensitive_pin(pin: String, current_pin: Option<String>) -> Result<SensitiveAccessStatus, String> {
     validate_new_pin(&pin)?;
 
-    let active_record = fetch_active_profile_record().await?;
+    let records = fetch_profile_records().await?;
+    let active_record = perfil_selecionado_para_pin(&records, SELECTED_PROFILE_ID.load(Ordering::Relaxed))?;
     let active_profile = to_profile_summary(active_record.clone()).await?;
-    if let Some(stored) = load_profile_pin_for_record_async(&active_record).await? {
-        let provided_pin = current_pin.ok_or_else(|| "Informe o PIN atual para alterar o acesso sensível.".to_string())?;
-        if !verify_pin(provided_pin.trim(), &stored) {
-            warn!("Tentativa de alteração de PIN com credencial inválida");
-            record_security_event("PIN_CHANGE_FAILED", Some(&active_profile), "PIN atual inválido", false).await;
-            return Err(format!(
-                "Não foi possível criar um PIN novo porque o perfil \"{}\" (ID {}) já possui um PIN local configurado. O PIN atual informado não confere. Use \"Esqueci minha senha\" para redefini-lo ou remova o PIN pelo administrador.",
-                active_profile.nome, active_profile.id
-            ));
+    let stored = load_profile_pin_for_record_async(&active_record).await?;
+    let algum_pin = if stored.is_some() || active_record.pin_required { true } else { any_profile_has_pin().await? };
+    match exigencia_para_configurar_pin(stored.is_some(), active_record.pin_required, algum_pin) {
+        ExigenciaDoPin::PinAtual => {
+            let stored = stored.as_ref().ok_or_else(|| "PIN local indisponível".to_string())?;
+            let provided_pin = current_pin.ok_or_else(|| "Informe o PIN atual para alterar o acesso sensível.".to_string())?;
+            if !verify_pin(provided_pin.trim(), stored) {
+                warn!("Tentativa de alteração de PIN com credencial inválida");
+                record_security_event("PIN_CHANGE_FAILED", Some(&active_profile), "PIN atual inválido", false).await;
+                return Err(format!(
+                    "Não foi possível criar um PIN novo porque o perfil \"{}\" (ID {}) já possui um PIN local configurado. O PIN atual informado não confere. Use \"Esqueci minha senha\" para redefini-lo ou remova o PIN pelo administrador.",
+                    active_profile.nome, active_profile.id
+                ));
+            }
         }
-    } else if active_record.pin_required || any_profile_has_pin().await? {
-        require_permission(PERMISSION_MANAGE_PROFILES)?;
+        ExigenciaDoPin::GerenciarPerfis => {
+            require_permission(PERMISSION_MANAGE_PROFILES)?;
+        }
+        ExigenciaDoPin::Nenhuma => {}
     }
 
     if pin.trim().is_empty() {
@@ -3174,6 +3209,74 @@ mod tests {
         }
         clear_session().unwrap();
         SELECTED_PROFILE_ID.store(selected_before, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn configurar_pin_exige_pin_atual_gerenciar_perfis_ou_nada() {
+        assert_eq!(exigencia_para_configurar_pin(true, false, true), ExigenciaDoPin::PinAtual);
+        assert_eq!(exigencia_para_configurar_pin(true, true, true), ExigenciaDoPin::PinAtual);
+        // Exige PIN no banco, mas sem PIN neste computador: só quem gerencia perfis.
+        assert_eq!(exigencia_para_configurar_pin(false, true, true), ExigenciaDoPin::GerenciarPerfis);
+        assert_eq!(exigencia_para_configurar_pin(false, true, false), ExigenciaDoPin::GerenciarPerfis);
+        // Outro perfil já tem PIN aqui: o primeiro PIN deste exige gerenciar perfis.
+        assert_eq!(exigencia_para_configurar_pin(false, false, true), ExigenciaDoPin::GerenciarPerfis);
+        // Computador novo, ninguém com PIN: primeiro PIN do perfil escolhido.
+        assert_eq!(exigencia_para_configurar_pin(false, false, false), ExigenciaDoPin::Nenhuma);
+    }
+
+    #[test]
+    fn pin_atual_errado_ou_ausente_nao_confere() {
+        let stored = StoredSensitivePin {
+            pin_hash: hash_pin("2580").unwrap(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        assert!(verify_pin("2580", &stored));
+        assert!(!verify_pin("0852", &stored));
+        assert!(!verify_pin("", &stored));
+    }
+
+    #[tokio::test]
+    async fn configurar_pin_nao_cai_em_outro_perfil_nem_em_empresa_inativa() {
+        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+            return;
+        }
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("127.0.0.1")
+            .port(5470)
+            .database("qa_fixo")
+            .username("postgres");
+        let pool = PgPool::connect_with(options).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        for sql in [
+            "CREATE TEMP TABLE empresas (id integer PRIMARY KEY, status text)",
+            "CREATE TEMP TABLE security_profiles (
+                id integer PRIMARY KEY, empresa_id integer, ativo boolean, pin_required boolean DEFAULT false,
+                nome text DEFAULT 'Perfil', role text DEFAULT 'ADMIN', permissions text DEFAULT '[]',
+                is_default boolean DEFAULT false, criado_em timestamp DEFAULT NOW(),
+                avatar_icone text, avatar_cor text, tema text, onboarding_concluido_em timestamptz,
+                tour_permissoes_vistas text, email_profissional text, atende_tecnico boolean DEFAULT false,
+                avisos_desligados text[] DEFAULT '{}'
+            )",
+            "INSERT INTO empresas VALUES (1, 'ativo'), (2, 'pendente')",
+            // 10 = padrão (ADMIN); 11 = técnico escolhido; 12 = técnico desativado; 13 = empresa pendente.
+            "INSERT INTO security_profiles (id, empresa_id, ativo, is_default, pin_required) VALUES
+                (10, 1, true, true, false), (11, 1, true, false, true),
+                (12, 1, false, false, true), (13, 2, true, false, true)",
+        ] {
+            sqlx::query(sql).execute(&mut *tx).await.unwrap();
+        }
+        let records = query_profile_records(&mut *tx, None, false).await.unwrap();
+
+        assert_eq!(perfil_selecionado_para_pin(&records, 11).unwrap().id, 11);
+        for indisponivel in [12, 13, 0, 999] {
+            // `select_active_profile` cairia no padrão (10); a configuração de PIN não pode.
+            assert_eq!(select_active_profile(&records, indisponivel).unwrap().id, 10);
+            assert!(perfil_selecionado_para_pin(&records, indisponivel).is_err(), "perfil {indisponivel}");
+        }
+        // Mesmo com o perfil escolhido válido, a marcação só vale para ele e para empresa ativa.
+        assert!(mark_profile_pin_required(&mut tx, 1, 12, false).await.is_err());
+        assert!(mark_profile_pin_required(&mut tx, 2, 13, false).await.is_err());
+        tx.rollback().await.unwrap();
     }
 
     #[test]
