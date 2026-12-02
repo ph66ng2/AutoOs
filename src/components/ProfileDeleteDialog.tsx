@@ -175,12 +175,7 @@ export function ProfileDeleteDialog({
     setError(null);
 
     try {
-      const creds: DatabaseConnectionConfig = {
-        ...savedConfig,
-        password: dbPassword,
-      };
-
-      await SensitiveAccessService.deletarPerfil(profile.id, adminPin, creds);
+      await SensitiveAccessService.deletarPerfil(profile.id, adminPin, dbPassword);
       toast.success("Perfil excluído permanentemente.");
       setStep("success");
     } catch (e: any) {

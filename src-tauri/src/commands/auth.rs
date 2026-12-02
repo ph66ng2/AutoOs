@@ -10,9 +10,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool, Row};
 use std::collections::{BTreeSet, HashMap};
-use native_tls::TlsConnector;
-use tokio_postgres::NoTls;
-use postgres_native_tls::MakeTlsConnector;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tracing::{debug, error, instrument, warn};
@@ -1667,36 +1664,6 @@ pub async fn update_security_profile(profile_id: i32, input: SecurityProfileInpu
     status_snapshot().await
 }
 
-/// Helper interno para conectar ao PostgreSQL via tokio-postgres.
-/// Quando `use_tls` é true, tenta TLS (necessário para conexões remotas/Supabase).
-/// Quando `use_tls` é false, conecta sem TLS (modo local).
-async fn try_connect_pg(conn_str: &str, use_tls: bool) -> Result<tokio_postgres::Client, String> {
-    if use_tls {
-        let connector = TlsConnector::new()
-            .map_err(|e| format!("Falha ao criar TLS connector: {}", e))?;
-        let tls = MakeTlsConnector::new(connector);
-        let (client, connection) = tokio_postgres::connect(conn_str, tls)
-            .await
-            .map_err(|e| format!("Falha na conexão TLS: {}", e))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                warn!("Erro na conexão TLS tokio-postgres: {}", e);
-            }
-        });
-        Ok(client)
-    } else {
-        let (client, connection) = tokio_postgres::connect(conn_str, NoTls)
-            .await
-            .map_err(|e| format!("Falha na conexão NoTls: {}", e))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                warn!("Erro na conexão NoTls tokio-postgres: {}", e);
-            }
-        });
-        Ok(client)
-    }
-}
-
 // IDs de perfis são positivos. O limite da prova de banco é por instalação e separado do PIN.
 const TENTATIVAS_CREDENCIAIS_BANCO: i32 = 0;
 static PROVA_BANCO_EM_ANDAMENTO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1984,6 +1951,21 @@ pub async fn reactivate_security_profile(profile_id: i32) -> Result<SensitiveAcc
     status_snapshot().await
 }
 
+const EXCLUIR_PERFIL_SQL: &str = "DELETE FROM security_profiles WHERE id = $1 AND empresa_id = $2";
+
+async fn excluir_perfil_da_empresa<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    empresa_id: i32,
+    profile_id: i32,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(EXCLUIR_PERFIL_SQL)
+        .bind(profile_id)
+        .bind(empresa_id)
+        .execute(executor)
+        .await
+        .map(|r| r.rows_affected())
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn deletar_perfil(
@@ -2012,35 +1994,22 @@ pub async fn deletar_perfil(
         return Err("O perfil administrador não possui PIN configurado".to_string());
     }
 
-    let conn_str = format!(
-        "host={} port={} dbname={} user={} password={}",
-        db_host, db_port, db_name, db_username, db_password
-    );
-
-    let client = match try_connect_pg(&conn_str, true).await {
-        Ok(client) => client,
-        Err(_) => {
-            match try_connect_pg(&conn_str, false).await {
-                Ok(client) => client,
-                Err(_) => {
-                    spawn_security_event(
-                        "PROFILE_DELETE_FAILED",
-                        Some(actor.clone()),
-                        "Credenciais do PostgreSQL inválidas".to_string(),
-                        false,
-                    );
-                    return Err("Credenciais do PostgreSQL inválidas".to_string());
-                }
-            }
-        }
-    };
-
-    drop(client);
+    // A prova vale só para o banco ativo do aplicativo: nunca abrimos conexão para um destino
+    // enviado pela interface.
+    let pool = get_pool().await.map_err(|_| "Banco ativo indisponível.".to_string())?;
+    if !provar_credenciais_banco(&pool, &db_host, db_port, &db_name, &db_username, &db_password).await? {
+        spawn_security_event(
+            "PROFILE_DELETE_FAILED",
+            Some(actor.clone()),
+            "Credenciais do PostgreSQL inválidas".to_string(),
+            false,
+        );
+        return Err("Credenciais do PostgreSQL inválidas".to_string());
+    }
 
     let profile = to_profile_summary(fetch_profile_record_by_id_any(profile_id).await?).await?;
 
-    let active = fetch_active_profile_record().await?;
-    if active.id == profile_id {
+    if actor.id == profile_id {
         return Err("Não é possível excluir o perfil atualmente ativo. Troque de perfil primeiro.".to_string());
     }
 
@@ -2048,15 +2017,14 @@ pub async fn deletar_perfil(
         return Err("Deve permanecer pelo menos um perfil ativo no sistema".to_string());
     }
 
-    let pool = get_pool().await.map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM security_profiles WHERE id = $1")
-        .bind(profile_id)
-        .execute(&pool)
-        .await
-        .map_err(|e| {
-            error!("Erro ao excluir perfil de segurança {}: {}", profile_id, e);
-            super::operator_errors::mapear_erro_sql(e)
-        })?;
+    let empresa_id = company_id_for_profile(&pool, &actor).await?;
+    let excluidos = excluir_perfil_da_empresa(&pool, empresa_id, profile_id).await.map_err(|e| {
+        error!("Erro ao excluir perfil de segurança {}: {}", profile_id, e);
+        super::operator_errors::mapear_erro_sql(e)
+    })?;
+    if excluidos != 1 {
+        return Err("Perfil de segurança indisponível".to_string());
+    }
 
     if let Ok(entry) = get_keyring_entry(&profile_keyring_user(profile_id)) {
         let _ = entry.delete_password();
@@ -3127,6 +3095,55 @@ mod tests {
         // Mesmo com o perfil escolhido válido, a marcação só vale para ele e para empresa ativa.
         assert!(mark_profile_pin_required(&mut tx, 1, 12, false).await.is_err());
         assert!(mark_profile_pin_required(&mut tx, 2, 13, false).await.is_err());
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn exclusao_de_perfil_recusa_destino_alheio_parcial_ou_trust_e_so_apaga_na_empresa() {
+        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+            return;
+        }
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("127.0.0.1")
+            .port(5470)
+            .database("qa_fixo")
+            .username("postgres");
+        let pool = PgPool::connect_with(options).await.unwrap();
+
+        // Host alheio, destino parcial e banco/usuário trocados nunca chegam a conectar.
+        for (host, port, database, usuario) in [
+            ("db.invalido.example", 5470, "qa_fixo", "postgres"),
+            ("127.0.0.1", 5470, "outro_banco", "postgres"),
+            ("127.0.0.1", 5470, "qa_fixo", "outro_usuario"),
+            ("127.0.0.1", 0, "", ""),
+            ("127.0.0.1 host=db.invalido.example", 5470, "qa_fixo", "postgres"),
+        ] {
+            reset_unlock_attempts(TENTATIVAS_CREDENCIAIS_BANCO);
+            let ok = provar_credenciais_banco(&pool, host, port, database, usuario, "qualquer").await.unwrap();
+            assert!(!ok, "destino {host}:{port}/{database}@{usuario} deveria ser recusado");
+        }
+        // Sem senha, e senha qualquer em banco que aceita conexão sem senha (trust): recusado.
+        reset_unlock_attempts(TENTATIVAS_CREDENCIAIS_BANCO);
+        assert!(!provar_credenciais_banco(&pool, "", 0, "", "", "").await.unwrap());
+        assert!(!provar_credenciais_banco(&pool, "", 0, "", "", "senha-qualquer").await.unwrap());
+        // Cada falha conta no limite compartilhado: ao esgotá-lo, a prova é barrada.
+        for _ in 0..MAX_UNLOCK_ATTEMPTS {
+            let _ = provar_credenciais_banco(&pool, "", 0, "", "", "").await;
+        }
+        assert!(provar_credenciais_banco(&pool, "", 0, "", "", "senha-qualquer").await.is_err());
+        reset_unlock_attempts(TENTATIVAS_CREDENCIAIS_BANCO);
+
+        // A exclusão só atinge o perfil da empresa da sessão.
+        let mut tx = pool.begin().await.unwrap();
+        for sql in [
+            "CREATE TEMP TABLE security_profiles (id integer PRIMARY KEY, empresa_id integer)",
+            "INSERT INTO security_profiles VALUES (1, 10), (2, 20)",
+        ] {
+            sqlx::query(sql).execute(&mut *tx).await.unwrap();
+        }
+        assert_eq!(excluir_perfil_da_empresa(&mut *tx, 10, 2).await.unwrap(), 0);
+        assert_eq!(excluir_perfil_da_empresa(&mut *tx, 10, 1).await.unwrap(), 1);
+        assert_eq!(excluir_perfil_da_empresa(&mut *tx, 10, 1).await.unwrap(), 0);
         tx.rollback().await.unwrap();
     }
 
