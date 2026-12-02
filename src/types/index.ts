@@ -1128,26 +1128,6 @@ export interface GastoVariavelInput {
   referencia_id?: number;
 }
 
-/**
- * Valor agregado por categoria (usado no resumo mensal).
- * Espelha a struct Rust `CategoriaValor`.
- */
-export interface CategoriaValor {
-  categoria: string;
-  valor: number;
-}
-
-/**
- * Resumo mensal de gastos (fixos + variáveis + por categoria).
- * Espelha a struct Rust `GastoResumoMensal`.
- */
-export interface GastoResumoMensal {
-  total_fixo: number;
-  total_variavel: number;
-  total_geral: number;
-  por_categoria: CategoriaValor[];
-}
-
 // ─── Checklist padrão ───────────────────────────────────
 
 /**
@@ -1473,14 +1453,17 @@ export interface AbrirChamadoInput {
   imagens: { nome: string; base64: string }[];
 }
 
-/** Faturado de Finanças, OS entregue: data de saída e valor final (ou orçamento, se o final for nulo). */
-export interface ReceitaOsEntregue {
-  data_saida: string | null;
-  valor: number | null;
+/** Um mês de Finanças vindo do banco (resumo_financas_ano). `faturado` é nulo quando o perfil não tem empresa ativa. */
+export interface MesFinancasLido {
+  ano: number;
+  mes: number;
+  faturado: number | null;
+  variavel: number;
 }
 
-/** Faturado de Finanças, venda de consumíveis entregue: dia da entrega (YYYY-MM-DD) e total. */
-export interface ReceitaConsumivelEntregue {
-  data: string;
-  valor_total: number;
+/** Abertura de Finanças numa só leitura (Rust: `carregar_financas`). */
+export interface CargaFinancas {
+  fixos: GastoFixo[];
+  variaveis: GastoVariavel[];
+  meses: MesFinancasLido[];
 }

@@ -96,8 +96,9 @@ registrarPrecargas({
   "/perfil": Perfil,
   "/balcao": Balcao,
 });
-/** Baixadas sozinhas depois da entrada, em ordem de uso: a primeira abertura não espera o pedaço. */
-const TELAS_PRECARREGADAS = ["/equipamentos", "/clientes", "/", "/vendas", "/servicos"];
+/** Baixadas sozinhas depois da entrada, em ordem de uso: a primeira abertura não espera o pedaço.
+ * Só JavaScript, sem dados: Finanças entra mesmo para quem não tem a permissão de gastos. */
+const TELAS_PRECARREGADAS = ["/equipamentos", "/clientes", "/", "/vendas", "/servicos", "/gastos"];
 
 function AppContent() {
   const { loading, bootProgress, status, pinPromptDismissed, openProfileSelector, refreshStatus, firstAccessOpen } = useSensitiveAccess();
