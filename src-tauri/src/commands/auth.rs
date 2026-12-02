@@ -2426,9 +2426,40 @@ pub async fn login_empresa(
     }
 }
 
+/// Empresa local do perfil criado por um código de matrícula. O código só carrega o UUID da
+/// empresa na nuvem e o banco local não guarda esse UUID; hoje todo código nasce com o UUID da
+/// instalação de uma empresa só (`DEFAULT_EMPRESA_ID`). Só esse caso tem mapeamento confiável:
+/// o UUID precisa ser o dessa instalação e existir exatamente uma empresa ativa. Qualquer outra
+/// situação recusa, em vez de adivinhar a empresa.
+fn empresa_local_do_codigo(empresa_nuvem: Option<&str>, empresas_ativas: &[i32]) -> Result<i32, String> {
+    use crate::commands::enrollment::DEFAULT_EMPRESA_ID;
+    match (empresa_nuvem, empresas_ativas) {
+        (Some(uuid), [unica]) if uuid.trim().eq_ignore_ascii_case(DEFAULT_EMPRESA_ID) => Ok(*unica),
+        (_, []) => Err("Nenhuma empresa ativa neste computador. Ative a empresa antes de usar o código.".to_string()),
+        (Some(uuid), [_, ..]) if uuid.trim().eq_ignore_ascii_case(DEFAULT_EMPRESA_ID) => Err(
+            "Este computador tem mais de uma empresa ativa e o código não indica qual delas. Peça ao administrador para criar o perfil em Equipe e acessos.".to_string(),
+        ),
+        _ => Err("O código pertence a uma empresa que não pôde ser associada a este computador. Peça ao administrador para criar o perfil em Equipe e acessos.".to_string()),
+    }
+}
+
+const INSERIR_PERFIL_MATRICULADO_SQL: &str = "INSERT INTO security_profiles
+        (nome, role, permissions, ativo, is_default, atualizado_em, empresa_id)
+    SELECT $1, 'TECNICO', '[]', true, false, NOW(), id
+    FROM empresas WHERE id = $2 AND LOWER(status) = 'ativo'
+    RETURNING id";
+
+async fn empresas_ativas_ids(pool: &PgPool) -> Result<Vec<i32>, String> {
+    sqlx::query_scalar::<_, i32>("SELECT id FROM empresas WHERE LOWER(status) = 'ativo' ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)
+}
+
 /// Provisions a PIN for a new machine using an enrollment code.
 ///
-/// Flow: validate enrollment code → create security profile (TECNICO role) → store PIN in keyring.
+/// Flow: validate enrollment code → create security profile (TECNICO role, empresa do código)
+/// → store PIN in keyring. A empresa vem do código validado, nunca do chamador.
 /// Called from the EnrollmentDialog when a new machine enters a code + sets a PIN.
 #[tauri::command]
 #[instrument(skip_all)]
@@ -2437,7 +2468,7 @@ pub async fn provision_pin_with_enrollment(
     pin: String,
     profile_name: String,
 ) -> Result<serde_json::Value, String> {
-    use crate::commands::enrollment::validate_enrollment_code;
+    use crate::commands::enrollment::validar_codigo_de_matricula;
 
     validate_new_pin(&pin)?;
 
@@ -2449,43 +2480,41 @@ pub async fn provision_pin_with_enrollment(
     // Falha antes de consumir o código: o perfil criado aqui nasce sem permissões.
     validar_perfil_ativo_056("TECNICO", &[])?;
 
-    // Validate the enrollment code (marks it as used in Supabase)
-    let validation = validate_enrollment_code(enrollment_code).await?;
-    let empresa_id = validation["empresa_id"]
-        .as_str()
-        .unwrap_or("00000000-0000-0000-0000-000000000001");
-
-    // Create a new security profile with TECNICO role (default for enrolled machines)
-    let role = "TECNICO";
-    let permissions: Vec<String> = Vec::new();
-    let permissions_json = serde_json::to_string(&permissions).map_err(|e| e.to_string())?;
-
+    // Também antes de consumir o código: sem empresa local associável, nada é gasto.
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let row = sqlx::query(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ($1, $2, $3, true, false, NOW()) RETURNING id",
-    )
-    .bind(nome)
-    .bind(role)
-    .bind(&permissions_json)
-    .fetch_one(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao criar perfil via enrollment: {}", e);
-        super::operator_errors::mapear_erro_sql(e)
-    })?;
+    let ativas = empresas_ativas_ids(&pool).await?;
+    empresa_local_do_codigo(Some(crate::commands::enrollment::DEFAULT_EMPRESA_ID), &ativas)?;
 
-    let profile_id: i32 = row.try_get("id").map_err(super::operator_errors::mapear_erro_sql)?;
+    // Valida o código (marca como usado no Supabase) só se a empresa dele também for associável.
+    let validation = validar_codigo_de_matricula(enrollment_code, |empresa| {
+        empresa_local_do_codigo(empresa.as_str(), &ativas).map(|_| ())
+    })
+    .await?;
+    let empresa_nuvem = validation["empresa_id"].as_str();
+    let empresa_id = empresa_local_do_codigo(empresa_nuvem, &ativas)?;
 
-    // Store PIN in keyring
+    let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    let profile_id: i32 = sqlx::query_scalar(INSERIR_PERFIL_MATRICULADO_SQL)
+        .bind(nome)
+        .bind(empresa_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            error!("Erro ao criar perfil via enrollment: {}", e);
+            super::operator_errors::mapear_erro_sql(e)
+        })?
+        .ok_or_else(|| "A empresa do código não está mais ativa neste computador.".to_string())?;
+
+    // Store PIN in keyring; se falhar, o perfil não fica órfão (a transação é desfeita).
     store_profile_pin(profile_id, &pin)?;
+    tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
 
     // Audit event (fire-and-forget)
     spawn_security_event(
         "ENROLLMENT_PROVISIONED",
         None,
         format!(
-            "Perfil '{}' (id={}) provisionado via enrollment code para empresa {}",
+            "Perfil '{}' (id={}) provisionado via enrollment code para a empresa local {}",
             nome, profile_id, empresa_id
         ),
         true,
@@ -3293,6 +3322,63 @@ mod tests {
         assert_eq!(excluir_perfil_da_empresa(&mut *tx, 10, 2).await.unwrap(), 0);
         assert_eq!(excluir_perfil_da_empresa(&mut *tx, 10, 1).await.unwrap(), 1);
         assert_eq!(excluir_perfil_da_empresa(&mut *tx, 10, 1).await.unwrap(), 0);
+        tx.rollback().await.unwrap();
+    }
+
+    #[test]
+    fn empresa_do_codigo_so_mapeia_a_instalacao_de_uma_empresa() {
+        use crate::commands::enrollment::DEFAULT_EMPRESA_ID;
+        assert_eq!(empresa_local_do_codigo(Some(DEFAULT_EMPRESA_ID), &[7]), Ok(7));
+        // Nunca adivinha: sem empresa, com várias, UUID de outra empresa ou ausente.
+        assert!(empresa_local_do_codigo(Some(DEFAULT_EMPRESA_ID), &[]).is_err());
+        assert!(empresa_local_do_codigo(Some(DEFAULT_EMPRESA_ID), &[1, 2]).is_err());
+        assert!(empresa_local_do_codigo(Some("11111111-1111-1111-1111-111111111111"), &[7]).is_err());
+        assert!(empresa_local_do_codigo(None, &[7]).is_err());
+    }
+
+    #[tokio::test]
+    async fn perfil_matriculado_nasce_na_empresa_ativa_e_aparece_no_login() {
+        if std::env::var_os("AUTOOS_FINANCAS_TEST_DATABASE_URL").is_none() {
+            return;
+        }
+        let options = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+            .host("127.0.0.1")
+            .port(5470)
+            .database("qa_fixo")
+            .username("postgres");
+        let pool = PgPool::connect_with(options).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        for sql in [
+            "CREATE TEMP TABLE empresas (id integer PRIMARY KEY, status text)",
+            "CREATE TEMP TABLE security_profiles (
+                id serial PRIMARY KEY, empresa_id integer, ativo boolean, pin_required boolean DEFAULT false,
+                nome text, role text, permissions text, atualizado_em timestamp,
+                is_default boolean DEFAULT false, criado_em timestamp DEFAULT NOW(),
+                avatar_icone text, avatar_cor text, tema text, onboarding_concluido_em timestamptz,
+                tour_permissoes_vistas text, email_profissional text, atende_tecnico boolean DEFAULT false,
+                avisos_desligados text[] DEFAULT '{}'
+            )",
+            "INSERT INTO empresas VALUES (1, 'ativo'), (2, 'pendente')",
+        ] {
+            sqlx::query(sql).execute(&mut *tx).await.unwrap();
+        }
+        let ativas = sqlx::query_scalar::<_, i32>("SELECT id FROM empresas WHERE LOWER(status) = 'ativo'")
+            .fetch_all(&mut *tx).await.unwrap();
+        assert_eq!(ativas, [1]);
+
+        let id: i32 = sqlx::query_scalar(INSERIR_PERFIL_MATRICULADO_SQL)
+            .bind("Técnico Novo").bind(1).fetch_one(&mut *tx).await.unwrap();
+        // O seletor de login (só empresas ativas) enxerga o perfil criado.
+        let visiveis = query_profile_records(&mut *tx, None, false).await.unwrap();
+        let criado = visiveis.iter().find(|p| p.id == id).expect("perfil no login");
+        assert_eq!((criado.empresa_id, criado.role.as_str()), (1, "TECNICO"));
+
+        // Empresa inativa ou inexistente: nada é criado.
+        for empresa in [2, 99] {
+            let nenhum = sqlx::query_scalar::<_, i32>(INSERIR_PERFIL_MATRICULADO_SQL)
+                .bind("Outro Técnico").bind(empresa).fetch_optional(&mut *tx).await.unwrap();
+            assert!(nenhum.is_none());
+        }
         tx.rollback().await.unwrap();
     }
 
