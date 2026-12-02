@@ -393,6 +393,7 @@ async fn create_temporary_stock_profile(
     suffix: &str,
     smoke_pin: &str,
 ) -> Result<TemporaryProfileCleanup> {
+    criar_empresa_de_teste(pool).await?;
     let previous_default_id: Option<i32> = sqlx::query_scalar(
         "SELECT id FROM security_profiles WHERE ativo = true AND is_default = true ORDER BY id LIMIT 1",
     )
@@ -423,10 +424,11 @@ async fn create_temporary_stock_profile(
     .context("Falha ao remover o perfil padrão anterior durante o smoke")?;
 
     let profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em) VALUES ($1, 'ADMIN', $2, true, true, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'ADMIN', $2, true, true, (SELECT id FROM empresas WHERE email = $3), NOW()) RETURNING id",
     )
     .bind(&profile_name)
     .bind(&permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(&mut *tx)
     .await
     .context("Falha ao criar o perfil temporário do smoke")?;
@@ -504,6 +506,7 @@ async fn cleanup_stock_command_access(
         }
     }
 
+    remover_empresa_de_teste(pool).await?;
     Ok(())
 }
 
@@ -634,5 +637,29 @@ async fn cleanup_smoke_data(pool: &PgPool, cliente_id: i32, equipamento_id: i32,
 
     tx.commit().await.context("Falha ao confirmar limpeza do runtime_smoke")?;
 
+    Ok(())
+}
+
+const EMPRESA_EMAIL: &str = "runtime-smoke@example.test";
+
+/// Perfis só entram no login e na recuperação se a empresa estiver ativa: o perfil temporário
+/// nasce nesta empresa, removida na limpeza (e antes de cada execução, caso a anterior tenha caído).
+async fn remover_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
+async fn criar_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    remover_empresa_de_teste(pool).await?;
+    sqlx::query("INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')")
+        .bind("Empresa de teste (runtime_smoke)")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao criar a empresa de teste")?;
     Ok(())
 }
