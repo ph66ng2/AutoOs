@@ -96,6 +96,7 @@ pub struct PostgresBackupToolsStatus {
     pub host: Option<String>,
     pub port: Option<u16>,
     pub backup_directory: String,
+    pub exige_pin: bool,
     pub pg_dump_available: bool,
     pub pg_restore_available: bool,
     pub psql_available: bool,
@@ -610,16 +611,6 @@ fn command_available(command_name: &str) -> bool {
         .output()
         .map(|output| output.status.success())
         .unwrap_or(false)
-}
-
-fn summarize_stderr(stderr: &[u8]) -> String {
-    let message = String::from_utf8_lossy(stderr).replace(['\r', '\n'], " ");
-    let trimmed = message.trim();
-    if trimmed.is_empty() {
-        return "sem detalhes adicionais retornados pelo pg_dump".to_string();
-    }
-
-    trimmed.chars().take(300).collect()
 }
 
 fn normalize_restore_file_path(file_path: &str) -> Result<PathBuf, String> {
@@ -1538,73 +1529,164 @@ pub async fn salvar_relatorio_status_pdf(bytes: Vec<u8>, empresa_nome: Option<St
     Ok(path_str)
 }
 
-fn validar_administracao_backup(role: &str, empresas: i64, administrador_da_empresa: bool) -> Result<(), String> {
-    if role == "ADMIN" && empresas == 1 && administrador_da_empresa {
-        return Ok(());
+const ERRO_ADMIN_PLATAFORMA: &str =
+    "Backup e restauração completos do banco compartilhado exigem o administrador da plataforma.";
+const ERRO_ESCOPO_BACKUP: &str =
+    "Não foi possível confirmar o escopo do banco para backup e restauração.";
+
+async fn consultar_autorizacao_backup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_id: i32,
+    empresa_id: i32,
+) -> Result<bool, String> {
+    use sqlx::Acquire;
+
+    // O savepoint permite consultar a concessão mesmo se a contagem falhar.
+    let mut contagem = tx.begin().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+    let empresas = match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM empresas")
+        .fetch_one(&mut *contagem)
+        .await
+    {
+        Ok(total) => {
+            contagem.commit().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+            Some(total)
+        }
+        Err(_) => {
+            contagem.rollback().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+            None
+        }
+    };
+    let administrador_da_empresa: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM security_profiles p
+            JOIN empresas e ON e.id = p.empresa_id
+            WHERE p.id = $1 AND p.ativo AND p.role = 'ADMIN'
+              AND e.id = $2 AND LOWER(e.status) = 'ativo'
+        )",
+    )
+    .bind(profile_id)
+    .bind(empresa_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ERRO_ESCOPO_BACKUP)?;
+
+    if !administrador_da_empresa {
+        return Err("Backup e restauração completos exigem um perfil Administrador ativo da empresa da sessão.".into());
     }
-    Err("Backup e restauração completos só estão disponíveis ao Administrador em um banco com uma única empresa cadastrada.".to_string())
+    if empresas == Some(1) {
+        return Ok(false);
+    }
+
+    let concedido = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT 1 FROM autoos_privado.administradores_plataforma a
+            JOIN security_profiles p ON p.id = a.profile_id
+            WHERE a.profile_id = $1 AND a.empresa_id = $2 AND p.pin_required
+        )",
+    )
+    .bind(profile_id)
+    .bind(empresa_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|erro| {
+        if erro.as_database_error().and_then(|e| e.code()).as_deref() == Some("42P01") {
+            format!("{ERRO_ADMIN_PLATAFORMA} A autorização da plataforma ainda não foi instalada.")
+        } else {
+            format!("{ERRO_ADMIN_PLATAFORMA} Não foi possível verificar a concessão.")
+        }
+    })?;
+    if !concedido {
+        return Err(ERRO_ADMIN_PLATAFORMA.into());
+    }
+    Ok(true)
 }
 
-async fn autorizar_backup_integral() -> Result<(SecurityProfileSummary, String), String> {
+async fn autorizar_backup_integral(actor: &SecurityProfileSummary) -> Result<(String, bool), String> {
     use sqlx::{Connection, PgConnection};
 
-    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
     if actor.role != "ADMIN" {
-        return Err("Backup e restauração completos exigem um perfil Administrador.".to_string());
+        return Err("Backup e restauração completos exigem um perfil Administrador.".into());
     }
     let pool = get_pool().await?;
     let empresa_id = require_active_session_company_id(&pool).await?;
     let database_url = current_database_url()?;
-    let erro_escopo = |_| "Não foi possível confirmar o escopo do banco para backup e restauração.".to_string();
-    // Confere o mesmo destino entregue ao pg_dump/pg_restore, inclusive se o pool
-    // da sessão foi inicializado por outra configuração.
-    let mut connection = tokio::time::timeout(Duration::from_secs(6), PgConnection::connect(&database_url))
-        .await
-        .map_err(|_| "Tempo esgotado ao confirmar o escopo do banco para backup e restauração.".to_string())?
-        .map_err(erro_escopo)?;
-    let mut tx = connection.begin().await.map_err(erro_escopo)?;
-    // Uma política que oculte outras empresas deve causar erro, nunca liberar a operação.
-    sqlx::query("SET LOCAL row_security = off").execute(&mut *tx).await.map_err(erro_escopo)?;
-    let (empresas, administrador_da_empresa): (i64, bool) = sqlx::query_as(
-        "SELECT (SELECT COUNT(*) FROM public.empresas),
-                EXISTS (
-                    SELECT 1 FROM public.security_profiles p
-                    JOIN public.empresas e ON e.id = p.empresa_id
-                    WHERE p.id = $1 AND p.ativo AND p.role = 'ADMIN'
-                      AND e.id = $2 AND LOWER(e.status) = 'ativo'
-                )",
-    )
-    .bind(actor.id)
-    .bind(empresa_id)
-    .fetch_one(&mut *tx)
+    // Confere o mesmo destino entregue ao pg_dump/pg_restore.
+    let exige_pin = tokio::time::timeout(Duration::from_secs(6), async {
+        let mut connection = PgConnection::connect(&database_url).await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        let mut tx = connection.begin().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx).await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        // Uma política que oculte outras empresas deve causar erro, nunca liberar a operação.
+        sqlx::raw_sql("SET LOCAL row_security = off; SET LOCAL search_path = pg_catalog, public, pg_temp")
+            .execute(&mut *tx).await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        let exige_pin = consultar_autorizacao_backup(&mut tx, actor.id, empresa_id).await?;
+        tx.rollback().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        Ok::<_, String>(exige_pin)
+    })
     .await
-    .map_err(erro_escopo)?;
-    tx.rollback().await.map_err(erro_escopo)?;
-    validar_administracao_backup(&actor.role, empresas, administrador_da_empresa)?;
-    if require_permission(PERMISSION_MANAGE_PROFILES)?.id != actor.id {
-        return Err("O perfil ativo mudou. Inicie a operação novamente.".to_string());
-    }
-    Ok((actor, database_url))
+    .map_err(|_| "Tempo esgotado ao confirmar o escopo do banco para backup e restauração.".to_string())??;
+    conferir_sessao_backup(actor)?;
+    Ok((database_url, exige_pin))
 }
 
-#[cfg(test)]
-#[test]
-fn backup_integral_exige_admin_da_unica_empresa_cadastrada() {
-    assert!(validar_administracao_backup("ADMIN", 1, true).is_ok());
-    assert!(validar_administracao_backup("CUSTOM", 1, true).is_err());
-    assert!(validar_administracao_backup("ADMIN", 1, false).is_err());
-    assert!(validar_administracao_backup("ADMIN", 0, false).is_err());
-    assert!(validar_administracao_backup("ADMIN", 2, true).is_err());
+fn conferir_sessao_backup(actor: &SecurityProfileSummary) -> Result<(), String> {
+    if require_permission(PERMISSION_MANAGE_PROFILES)?.id != actor.id {
+        return Err("O perfil ativo mudou. Inicie a operação novamente.".into());
+    }
+    Ok(())
+}
+
+fn pin_para_backup(exige_pin: bool, admin_pin: Option<&str>) -> Result<Option<&str>, String> {
+    if !exige_pin {
+        return Ok(None);
+    }
+    admin_pin.filter(|pin| !pin.trim().is_empty()).map(Some)
+        .ok_or_else(|| "Confirme o PIN do administrador para continuar.".into())
+}
+
+async fn autorizar_operacao_backup(
+    evento: &str,
+    admin_pin: Option<&str>,
+    confirmacao_restore: Option<&str>,
+) -> Result<(SecurityProfileSummary, String), String> {
+    let sessao = require_permission(PERMISSION_MANAGE_PROFILES);
+    let resultado = async {
+        let actor = sessao.as_ref().map_err(Clone::clone)?;
+        let (database_url, exige_pin) = autorizar_backup_integral(actor).await?;
+        if confirmacao_restore.is_some_and(|texto| !texto.trim().eq_ignore_ascii_case("RESTAURAR")) {
+            return Err("Digite RESTAURAR para confirmar a substituição da base atual.".into());
+        }
+        if let Some(pin) = pin_para_backup(exige_pin || confirmacao_restore.is_some(), admin_pin)? {
+            confirm_authenticated_profile_pin(actor, pin).await?;
+        }
+        conferir_sessao_backup(actor)?;
+        Ok((actor.clone(), database_url))
+    }
+    .await;
+    record_security_event(
+        evento,
+        sessao.as_ref().ok(),
+        if resultado.is_ok() { "Operação autorizada" } else { "Operação negada" },
+        resultado.is_ok(),
+    ).await;
+    if let Ok((actor, _)) = &resultado {
+        if let Err(erro) = conferir_sessao_backup(actor) {
+            record_security_event(evento, Some(actor), "Sessão mudou antes da execução", false).await;
+            return Err(erro);
+        }
+    }
+    resultado
 }
 
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn obter_status_ferramentas_backup_postgres() -> Result<PostgresBackupToolsStatus, String> {
-    autorizar_backup_integral().await?;
-    build_backup_tools_status().await
+    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
+    let (_, exige_pin) = autorizar_backup_integral(&actor).await?;
+    build_backup_tools_status(exige_pin).await
 }
 
-async fn build_backup_tools_status() -> Result<PostgresBackupToolsStatus, String> {
+async fn build_backup_tools_status(exige_pin: bool) -> Result<PostgresBackupToolsStatus, String> {
     let database_url = current_database_url()?;
     let parsed = parse_database_url(&database_url)?;
     let backup_directory = default_backup_directory()?;
@@ -1614,6 +1696,7 @@ async fn build_backup_tools_status() -> Result<PostgresBackupToolsStatus, String
         host: parsed.host,
         port: parsed.port,
         backup_directory: backup_directory.to_string_lossy().to_string(),
+        exige_pin,
         pg_dump_available: command_available("pg_dump"),
         pg_restore_available: command_available("pg_restore"),
         psql_available: command_available("psql"),
@@ -1622,8 +1705,10 @@ async fn build_backup_tools_status() -> Result<PostgresBackupToolsStatus, String
 
 #[tauri::command]
 #[instrument(skip_all)]
-pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
-    let (actor, database_url) = autorizar_backup_integral().await?;
+pub async fn gerar_backup_postgres(admin_pin: Option<String>) -> Result<PostgresBackupResult, String> {
+    let (actor, database_url) = autorizar_operacao_backup(
+        "BACKUP_GENERATE_ATTEMPT", admin_pin.as_deref(), None,
+    ).await?;
     let parsed = parse_database_url(&database_url)?;
     let backup_directory = default_backup_directory()?;
 
@@ -1641,22 +1726,23 @@ pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
     );
     let file_path = backup_directory.join(&file_name);
 
-    let output = Command::new("pg_dump")
+    let status = Command::new("pg_dump")
         .arg("--format=custom")
+        .arg("--exclude-table-data=autoos_privado.administradores_plataforma")
         .arg("--no-owner")
         .arg("--no-privileges")
         .arg("--file")
         .arg(&file_path)
         .arg("--dbname")
         .arg(&database_url)
+        .stderr(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("Falha ao iniciar pg_dump: {}", e))?;
 
-    if !output.status.success() {
-        let stderr = summarize_stderr(&output.stderr);
-        let details = format!("Falha no backup do banco {}: {}", parsed.database_name, stderr);
-        record_security_event("BACKUP_GENERATE_FAILED", Some(&actor), details, false).await;
-        return Err(format!("Falha ao gerar backup PostgreSQL: {}", stderr));
+    if !status.status.success() {
+        let details = format!("pg_dump falhou com status {}", status.status);
+        record_security_event("BACKUP_GENERATE_FAILED", Some(&actor), details.clone(), false).await;
+        return Err(format!("Falha ao gerar backup PostgreSQL. {details}."));
     }
 
     let details = format!("Backup PostgreSQL gerado em {}", file_path.to_string_lossy());
@@ -1672,15 +1758,10 @@ pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn restaurar_backup_postgres(file_path: String, confirmacao: String, admin_pin: String) -> Result<PostgresRestoreResult, String> {
-    let (actor, database_url) = autorizar_backup_integral().await?;
-    if !confirmacao.trim().eq_ignore_ascii_case("RESTAURAR") {
-        return Err("Digite RESTAURAR para confirmar a substituição da base atual.".to_string());
-    }
-    confirm_authenticated_profile_pin(&actor, &admin_pin).await?;
-    if require_permission(PERMISSION_MANAGE_PROFILES)?.id != actor.id {
-        return Err("O perfil ativo mudou. Inicie a operação novamente.".to_string());
-    }
-    let parsed = parse_database_url(&database_url)?;
+    let (actor, database_url) = autorizar_operacao_backup(
+        "BACKUP_RESTORE_ATTEMPT", Some(&admin_pin), Some(&confirmacao),
+    ).await?;
+    parse_database_url(&database_url)?;
     let restore_path = normalize_restore_file_path(&file_path)?;
     ensure_restore_path_in_backup_directory(&restore_path)?;
     let restore_tool = detect_restore_tool(&restore_path)?;
@@ -1694,8 +1775,9 @@ pub async fn restaurar_backup_postgres(file_path: String, confirmacao: String, a
         ));
     }
 
-    let output = if restore_tool == "pg_restore" {
+    let status = if restore_tool == "pg_restore" {
         Command::new("pg_restore")
+            .arg("--single-transaction")
             .arg("--clean")
             .arg("--if-exists")
             .arg("--no-owner")
@@ -1704,39 +1786,32 @@ pub async fn restaurar_backup_postgres(file_path: String, confirmacao: String, a
             .arg("--dbname")
             .arg(&database_url)
             .arg(&restore_path)
+            .stderr(std::process::Stdio::null())
             .output()
             .map_err(|e| format!("Falha ao iniciar pg_restore: {}", e))?
     } else {
         Command::new("psql")
             .arg("--no-psqlrc")
+            .arg("--single-transaction")
             .arg("--set")
             .arg("ON_ERROR_STOP=1")
             .arg("--dbname")
             .arg(&database_url)
             .arg("--file")
             .arg(&restore_path)
+            .stderr(std::process::Stdio::null())
             .output()
             .map_err(|e| format!("Falha ao iniciar psql: {}", e))?
     };
 
-    if !output.status.success() {
-        let stderr = summarize_stderr(&output.stderr);
-        let details = format!(
-            "Falha no restore do banco {} a partir de {}: {}",
-            parsed.database_name,
-            restore_path.to_string_lossy(),
-            stderr
-        );
-        record_security_event("BACKUP_RESTORE_FAILED", Some(&actor), details, false).await;
-        return Err(format!("Falha ao restaurar backup PostgreSQL: {}", stderr));
+    if !status.status.success() {
+        let details = format!("{} falhou com status {}", restore_tool, status.status);
+        record_security_event("BACKUP_RESTORE_FAILED", Some(&actor), details.clone(), false).await;
+        return Err(format!("Falha ao restaurar backup PostgreSQL. {details}."));
     }
 
     if let Err(error_value) = validate_connected_migration_history().await {
-        let details = format!(
-            "Restore concluído, mas o schema restaurado é incompatível em {}: {}",
-            parsed.database_name,
-            error_value
-        );
+        let details = "Restore concluído, mas o schema restaurado é incompatível.";
         record_security_event("BACKUP_RESTORE_FAILED", Some(&actor), details, false).await;
         return Err(format!(
             "Restore concluído, mas o schema restaurado é incompatível: {}",
@@ -1870,7 +1945,7 @@ pub(crate) async fn collect_local_support_status() -> Result<LocalSupportStatus,
     let schema_error = schema_snapshot.as_ref().err().cloned();
     let schema_status = schema_snapshot.ok();
 
-    let backup_snapshot = build_backup_tools_status().await;
+    let backup_snapshot = build_backup_tools_status(false).await;
     let backup_tools_error = backup_snapshot.as_ref().err().cloned();
     let backup_tools_status = backup_snapshot.ok();
 
@@ -2185,4 +2260,107 @@ pub async fn exportar_pacote_suporte_local() -> Result<LocalSupportBundleResult,
     )
     .await;
     Ok(result)
+}
+
+#[cfg(test)]
+mod testes_autorizacao_backup {
+    use super::{consultar_autorizacao_backup, pin_para_backup, ERRO_ADMIN_PLATAFORMA};
+    use sqlx::{Acquire, Connection, PgConnection};
+
+    #[test]
+    fn backup_compartilhado_rejeita_pin_ausente() {
+        assert!(pin_para_backup(true, None).is_err());
+        assert!(pin_para_backup(true, Some(" ")).is_err());
+        assert_eq!(pin_para_backup(false, None), Ok(None));
+    }
+
+    #[test]
+    fn nenhum_comando_escreve_na_lista_de_administradores() {
+        fn verificar(diretorio: &std::path::Path) {
+            for entrada in std::fs::read_dir(diretorio).unwrap() {
+                let caminho = entrada.unwrap().path();
+                if caminho.is_dir() {
+                    verificar(&caminho);
+                } else if caminho.extension().is_some_and(|ext| ext == "rs") {
+                    let fonte = std::fs::read_to_string(&caminho).unwrap();
+                    // O SQL de preparação do teste abaixo não é código do aplicativo.
+                    let codigo = fonte.split("#[cfg(test)]\nmod testes_autorizacao_backup").next().unwrap();
+                    let sql = codigo.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+                    for acao in ["insert into", "update", "delete from", "truncate", "merge into"] {
+                        for esquema in ["", "public.", "autoos_privado."] {
+                            assert!(
+                                !sql.contains(&format!("{acao} {esquema}administradores_plataforma")),
+                                "Operação de escrita em {}",
+                                caminho.display(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        verificar(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    }
+
+    #[tokio::test]
+    async fn escopo_e_concessao_do_backup_integral() {
+        let Ok(url) = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL") else { return; };
+        assert!(url == "postgres://postgres@127.0.0.1:5470/qa_fixo", "Banco de teste não autorizado");
+        let mut connection = PgConnection::connect(&url).await.expect("Conexão local de QA");
+        let mut tx = Connection::begin(&mut connection).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE SCHEMA qa_autorizacao_backup_integral;
+             SET LOCAL search_path = pg_catalog, qa_autorizacao_backup_integral, pg_temp;
+             SET LOCAL row_security = off;
+             CREATE TABLE qa_autorizacao_backup_integral.empresas (id integer PRIMARY KEY, status text);
+             CREATE TABLE qa_autorizacao_backup_integral.security_profiles (
+                id integer PRIMARY KEY, empresa_id integer, role text, ativo boolean, pin_required boolean
+             );
+             CREATE TABLE qa_autorizacao_backup_integral.codigos_primeiro_acesso (
+                profile_id integer, usado_em timestamptz, revogado_em timestamptz
+             );
+             INSERT INTO empresas VALUES (1, 'ativo');
+             INSERT INTO security_profiles VALUES (1, 1, 'ADMIN', true, true), (2, 1, 'ADMIN', true, true),
+                (3, 2, 'ADMIN', true, true), (4, 1, 'CUSTOM', true, true), (5, 1, 'ADMIN', true, false);
+             INSERT INTO codigos_primeiro_acesso (profile_id) VALUES (1);",
+        ).execute(&mut *tx).await.unwrap();
+
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Ok(false));
+        assert!(consultar_autorizacao_backup(&mut tx, 4, 1).await.is_err());
+        sqlx::query("INSERT INTO empresas VALUES (2, 'ativo')").execute(&mut *tx).await.unwrap();
+        let mut savepoint = tx.begin().await.unwrap();
+        let erro = consultar_autorizacao_backup(&mut savepoint, 1, 1).await.unwrap_err();
+        assert!(erro.contains("ainda não foi instalada"));
+        savepoint.rollback().await.unwrap();
+
+        let migracao = include_str!("../../migrations/0066_administradores_plataforma.sql")
+            .replace("public.", "qa_autorizacao_backup_integral.");
+        for _ in 0..2 {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(migracao.as_str())).execute(&mut *tx).await.unwrap();
+        }
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Err(ERRO_ADMIN_PLATAFORMA.into()));
+
+        for perfil in [3, 4, 5] {
+            let mut savepoint = tx.begin().await.unwrap();
+            assert!(sqlx::query("INSERT INTO autoos_privado.administradores_plataforma (profile_id, empresa_id) VALUES ($1, 1)")
+                .bind(perfil).execute(&mut *savepoint).await.is_err());
+            savepoint.rollback().await.unwrap();
+        }
+
+        sqlx::query("INSERT INTO autoos_privado.administradores_plataforma (profile_id, empresa_id) VALUES (1, 1), (3, 2)")
+            .execute(&mut *tx).await.unwrap();
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Ok(true));
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 2, 1).await, Err(ERRO_ADMIN_PLATAFORMA.into()));
+        assert!(consultar_autorizacao_backup(&mut tx, 3, 1).await.is_err());
+        assert!(sqlx::query_scalar::<_, bool>("SELECT revogado_em IS NOT NULL FROM codigos_primeiro_acesso WHERE profile_id = 1")
+            .fetch_one(&mut *tx).await.unwrap());
+
+        let mut savepoint = tx.begin().await.unwrap();
+        assert!(sqlx::query("INSERT INTO codigos_primeiro_acesso (profile_id) VALUES (1)")
+            .execute(&mut *savepoint).await.is_err());
+        savepoint.rollback().await.unwrap();
+
+        sqlx::query("UPDATE security_profiles SET ativo = false WHERE id = 1").execute(&mut *tx).await.unwrap();
+        assert!(consultar_autorizacao_backup(&mut tx, 1, 1).await.is_err());
+        tx.rollback().await.unwrap();
+    }
 }
