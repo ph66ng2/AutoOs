@@ -132,6 +132,7 @@ export function TeamAccessManager({
   const [notice, setNotice] = useState<string | null>(null);
   const [criando, setCriando] = useState(false);
   const [criandoBusy, setCriandoBusy] = useState(false);
+  const criandoRef = useRef(false);
 
   useEffect(() => {
     const cache = cacheDaEquipe(sessao);
@@ -146,7 +147,9 @@ export function TeamAccessManager({
       const atual = () => id === pedido && mesmaSessao();
       setLoadError(null);
       if (segundoPlano) {
-        setCatalogo(null);
+        // Keep the catalog backing the mounted creation form until the dialog closes.
+        // Live invalidation updates the list state, but must not erase onboarding data.
+        if (!criandoRef.current) setCatalogo(null);
         setListaInvalidada(true);
         return;
       }
@@ -348,7 +351,10 @@ export function TeamAccessManager({
           </Button>
         )}
         {catalogReady && (
-          <Button className="ml-auto h-10" onClick={() => setCriando(true)}>
+          <Button className="ml-auto h-10" onClick={() => {
+            criandoRef.current = true;
+            setCriando(true);
+          }}>
             <Plus className="mr-1.5 h-4 w-4" /> Novo perfil
           </Button>
         )}
@@ -493,8 +499,12 @@ export function TeamAccessManager({
         open={criando}
         onOpenChange={(aberto) => {
           if (!aberto && criandoBusy) return;
+          criandoRef.current = aberto;
           setCriando(aberto);
-          if (!aberto) setCriandoBusy(false);
+          if (!aberto) {
+            setCriandoBusy(false);
+            if (listaInvalidada) setCatalogo(null);
+          }
         }}
       >
         <DialogContent

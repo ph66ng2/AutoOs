@@ -196,6 +196,43 @@ describe("abertura da equipe com dados da sessão", () => {
     expect(service.listProfiles).toHaveBeenCalledTimes(2);
   });
 
+  it("mantém o formulário de novo perfil aberto durante invalidação ao vivo", async () => {
+    const user = userEvent.setup();
+    render(<TeamAccessManager {...props} />);
+    await screen.findByRole("button", { name: /Novo perfil/ });
+    await user.click(screen.getByRole("button", { name: /Novo perfil/ }));
+    await user.type(screen.getByLabelText("Nome provisório"), "Nova pessoa");
+    await user.type(screen.getByLabelText("E-mail profissional"), "nova@empresa.test");
+
+    await act(async () => { await invalidarEquipe(cacheDaEquipe(sessao), true); });
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByLabelText("Nome provisório")).toHaveValue("Nova pessoa");
+    expect(screen.getByLabelText("E-mail profissional")).toHaveValue("nova@empresa.test");
+  });
+
+  it("preserva o código gerado no diálogo durante invalidação ao vivo", async () => {
+    const user = userEvent.setup();
+    service.createProfileWithCode.mockResolvedValue({
+      profile_id: 9, nome: "Nova pessoa", codigo: "AAA-111", expira_em: "2026-12-01T00:00:00Z",
+    });
+    render(<TeamAccessManager {...props} />);
+    await screen.findByRole("button", { name: /Novo perfil/ });
+    await user.click(screen.getByRole("button", { name: /Novo perfil/ }));
+    await user.type(screen.getByLabelText("Nome provisório"), "Nova pessoa");
+    await user.type(screen.getByLabelText("E-mail profissional"), "nova@empresa.test");
+    await user.click(screen.getByRole("button", { name: "Continuar" }));
+    await user.click(screen.getByRole("button", { name: "Continuar" }));
+    await user.type(screen.getByLabelText("Seu PIN de administrador"), "1234");
+    await user.click(screen.getByRole("button", { name: "Criar e gerar código" }));
+    expect(await screen.findByText("AAA-111")).toBeInTheDocument();
+
+    await act(async () => { await invalidarEquipe(cacheDaEquipe(sessao), true); });
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("AAA-111")).toBeInTheDocument();
+  });
+
   it("invalida o cache ao desativar um perfil e mantém a lista durante a recarga", async () => {
     const user = userEvent.setup();
     let concluir!: (lista: typeof profiles) => void;
