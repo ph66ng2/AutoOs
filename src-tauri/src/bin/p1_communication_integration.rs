@@ -40,6 +40,7 @@ struct KeyringBackup {
 struct CleanupState {
     previous_default_id: Option<i32>,
     profile_id: Option<i32>,
+    empresa_id: Option<i32>,
     keyring_backup: KeyringBackup,
 }
 
@@ -67,8 +68,9 @@ async fn main() -> Result<()> {
     cleanup.previous_default_id = current_default_profile_id(&pool).await?;
 
     let run_result: Result<()> = async {
-        let profile_id = create_temporary_profile(&pool).await?;
+        let (profile_id, empresa_id) = create_temporary_profile(&pool).await?;
         cleanup.profile_id = Some(profile_id);
+        cleanup.empresa_id = Some(empresa_id);
         set_default_profile(&pool, profile_id).await?;
 
         // A protected fixture must have a credential before authenticating.
@@ -240,28 +242,40 @@ async fn current_default_profile_id(pool: &PgPool) -> Result<Option<i32>> {
     .context("failed to read current default profile")
 }
 
-async fn create_temporary_profile(pool: &PgPool) -> Result<i32> {
+/// Cria a empresa ativa e o perfil temporário vinculado a ela: perfil sem empresa ativa
+/// não é utilizável (listagem e desbloqueio só enxergam perfis de empresas ativas).
+async fn create_temporary_profile(pool: &PgPool) -> Result<(i32, i32)> {
+    let sufixo = Utc::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let empresa_id: i32 = sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo') RETURNING id",
+    )
+    .bind(format!("P1 Communication {} Empresa", sufixo))
+    .bind(format!("p1-communication-{}@example.test", sufixo))
+    .fetch_one(pool)
+    .await
+    .context("failed to create temporary communication company")?;
+
     let permissions = serde_json::to_string(&vec![
         auth::PERMISSION_COMMUNICATION_SETTINGS.to_string(),
     ])
     .context("failed to serialize temp profile permissions")?;
 
-    sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ($1, 'OPERADOR', $2, true, false, NOW())
+    let profile_id: i32 = sqlx::query_scalar(
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
+         VALUES ($1, 'OPERADOR', $2, true, false, $3, NOW())
          RETURNING id",
     )
     .bind(format!("P1 Communication {}", Utc::now().format("%Y%m%d%H%M%S")))
     .bind(permissions)
+    .bind(empresa_id)
     .fetch_one(pool)
     .await
-    .context("failed to create temporary communication profile")
+    .context("failed to create temporary communication profile")?;
+    Ok((profile_id, empresa_id))
 }
 
 async fn set_default_profile(pool: &PgPool, profile_id: i32) -> Result<()> {
-    sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
-        .bind(profile_id)
-        .execute(pool)
+    definir_perfil_padrao(pool, profile_id)
         .await
         .context("failed to switch default profile")?;
     let _ = auth::lock_sensitive_access().await;
@@ -283,10 +297,16 @@ async fn cleanup_state(pool: &PgPool, cleanup: CleanupState) -> Result<()> {
         }
     }
 
-    if let Some(previous_default_id) = cleanup.previous_default_id {
-        sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
-            .bind(previous_default_id)
+    if let Some(empresa_id) = cleanup.empresa_id {
+        sqlx::query("DELETE FROM empresas WHERE id = $1")
+            .bind(empresa_id)
             .execute(pool)
+            .await
+            .context("failed to delete temporary communication company")?;
+    }
+
+    if let Some(previous_default_id) = cleanup.previous_default_id {
+        definir_perfil_padrao(pool, previous_default_id)
             .await
             .context("failed to restore previous default profile")?;
     }
@@ -500,4 +520,20 @@ fn parse_http_header(buffer: &[u8]) -> Option<(usize, usize)> {
         })
         .unwrap_or(0);
     Some((header_end, content_length))
+}
+
+/// Troca o perfil padrão em dois passos: o índice único de perfil padrão ativo é checado linha a
+/// linha, então um único UPDATE em massa falha ou passa conforme a ordem física das linhas.
+async fn definir_perfil_padrao(
+    pool: &PgPool,
+    profile_id: i32,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query("UPDATE security_profiles SET is_default = false, atualizado_em = NOW() WHERE ativo = true AND is_default = true AND id <> $1")
+        .bind(profile_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE security_profiles SET is_default = true, atualizado_em = NOW() WHERE ativo = true AND id = $1")
+        .bind(profile_id)
+        .execute(pool)
+        .await
 }
