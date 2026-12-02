@@ -1,6 +1,6 @@
 [package]
 name = "autoos"
-version = "0.7.0"
+version = "0.7.1"
 description = "Sistema de Gestão de Impressoras e Estoque de Insumos"
 authors = ["BMITAG"]
 edition = "2021"
@@ -40,6 +40,10 @@ path = "src/bin/production_migrate.rs"
 [[bin]]
 name = "p1_critical_integration"
 path = "src/bin/p1_critical_integration.rs"
+
+[[bin]]
+name = "test_aviso_pronto_grupo"
+path = "src/bin/test_aviso_pronto_grupo.rs"
 
 [[bin]]
 name = "test_whatsapp_queue"

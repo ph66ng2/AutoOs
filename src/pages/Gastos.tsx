@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback } from "react";
 import { CalendarDays, ChevronRight, DollarSign, Download, Eye, EyeOff, Plus, RefreshCw } from "lucide-react";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { COR_ENTRA, COR_FIXO, CartaoNumero, CartaoVariaveis, ComposicaoGastos, GraficoFaturamento, LancamentosDoMes, MedidorTracos, PesoNoFaturamento, PorCategoria } from "@/components/financas/PainelFinancas";
@@ -23,7 +23,6 @@ import type { GastoFixo, GastoVariavel, GastoVariavelInput } from "@/types";
 import {
   useGastosFixos,
   useGastosVariaveis,
-  useResumoMensal,
 } from "@/hooks/useGastos";
 import { GastosTable } from "@/components/gastos/GastosTable";
 import { GastosFormFixo } from "@/components/gastos/GastosFormFixo";
@@ -61,14 +60,10 @@ export default function Gastos() {
     recarregar: recarregarVariaveis,
   } = useGastosVariaveis(mes, ano);
 
-  const {
-    loading: loadingResumo,
-    error: errorResumo,
-    recarregar: recarregarResumo,
-  } = useResumoMensal(mes, ano);
-
-  const loading = loadingFixos || loadingVariaveis || loadingResumo;
-  const error = errorFixos || errorVariaveis || errorResumo;
+  // O resumo do mês sai das listas acima e de useFinancasAno (o mês a mês do ano). A leitura
+  // `resumo_mensal` não era mostrada e custava 4 idas ao banco a cada abertura e mudança ao vivo.
+  const loading = loadingFixos || loadingVariaveis;
+  const error = errorFixos || errorVariaveis;
   const lancamentosProntos = !loadingFixos && !loadingVariaveis && !errorFixos && !errorVariaveis;
   const totais = totaisDoMes(gastosFixos, gastosVariaveis);
   const { meses, anterior, loading: loadingAno, error: erroAno, recarregar: recarregarAno } = useFinancasAno(ano, totais.fixo);
@@ -76,13 +71,8 @@ export default function Gastos() {
   const recarregarTudo = useCallback(() => {
     recarregarFixos();
     recarregarVariaveis();
-    recarregarResumo();
     recarregarAno();
-  }, [recarregarFixos, recarregarVariaveis, recarregarResumo, recarregarAno]);
-
-  useEffect(() => {
-    void recarregarTudo();
-  }, [mes, ano, recarregarTudo]);
+  }, [recarregarFixos, recarregarVariaveis, recarregarAno]);
 
   async function abrirNovoFixo() {
     const liberado = await ensureSensitiveAccess({
@@ -137,7 +127,6 @@ export default function Gastos() {
       if (!resultado.sucesso) {
         throw new Error(resultado.erro || "Não foi possível salvar o gasto fixo.");
       }
-      recarregarResumo();
       recarregarAno();
       setFixoDialogOpen(false);
       setEditandoFixo(null);
@@ -156,7 +145,6 @@ export default function Gastos() {
       if (!resultado.sucesso) {
         throw new Error(resultado.erro || "Não foi possível salvar o gasto variável.");
       }
-      recarregarResumo();
       recarregarAno();
       setVariavelDialogOpen(false);
       setEditandoVariavel(null);

@@ -47,6 +47,11 @@ export function podeIrPara(eq: Equipamento, etapa: EtapaEmLote): boolean {
   return getProximosStatus(eq.status).includes(etapa);
 }
 
+/** Marcar Pronto em lote vale só para quem está Em Manutenção (o mesmo passo do botão da OS). */
+export function podeMarcarPronto(eq: Equipamento): boolean {
+  return eq.status === "EM_MANUTENCAO" && getProximosStatus(eq.status).includes("PRONTO");
+}
+
 /** Arquivo da OS em lote: número da OS e cliente, sem colidir quando saem no mesmo segundo. */
 export function nomeArquivoOrdem(eq: Equipamento): string {
   const cliente = (eq.cliente_nome || "Cliente").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "") || "Cliente";
@@ -114,5 +119,25 @@ export function useAcoesEmLote() {
     return resultado;
   }, []);
 
-  return useMemo(() => ({ exportar, baixarOrdens, avisarPronto, moverEtapa }), [exportar, baixarOrdens, avisarPronto, moverEtapa]);
+  /**
+   * Marca como Pronto as OS em Manutenção. Só muda a etapa (auditada no backend como
+   * EQUIPMENT_STATUS_UPDATED, com o token de concorrência de cada OS): nenhum aviso sai daqui,
+   * então funciona com o WhatsApp desligado. O aviso é um passo à parte (por OS ou agrupado).
+   */
+  const marcarPronto = useCallback(async (itens: Equipamento[]): Promise<ResultadoLote> => {
+    const frescas = await Promise.all(itens.map(atual));
+    const aptas = frescas.filter(podeMarcarPronto);
+    const resultado: ResultadoLote = { feitos: 0, falhas: [], idsComFalha: [], ignoradas: frescas.length - aptas.length };
+    for (const eq of aptas) {
+      try {
+        await db.atualizarStatusEquipamento(eq.id!, "PRONTO", undefined, undefined, undefined, eq.atualizado_em);
+        resultado.feitos += 1;
+      } catch (erro) {
+        falhar(resultado, eq, `${motivo(erro)}`);
+      }
+    }
+    return resultado;
+  }, []);
+
+  return useMemo(() => ({ exportar, baixarOrdens, avisarPronto, moverEtapa, marcarPronto }), [exportar, baixarOrdens, avisarPronto, moverEtapa, marcarPronto]);
 }

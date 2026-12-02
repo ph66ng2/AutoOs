@@ -1,6 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
-import { db } from "@/lib/db";
-import type { Equipamento } from "@/types";
+import type { ReceitaConsumivelEntregue, ReceitaOsEntregue } from "@/types";
 
 export interface ReceitaMes {
   chave: string;
@@ -8,47 +6,38 @@ export interface ReceitaMes {
   valor: number;
 }
 
-/**
- * Receita aprovada por mês (valor do orçamento, ou o final, na data de aprovação).
- * Mesmo cálculo que o Início fazia; saiu de lá porque o Início não mostra R$.
- */
-export function receitaPorMes(equipamentos: ReadonlyArray<Pick<Equipamento, "data_aprovacao" | "valor_orcamento" | "valor_final">>): ReceitaMes[] {
-  const mapa = new Map<string, ReceitaMes>();
-  for (const eq of equipamentos) {
-    if (!eq.data_aprovacao) continue;
-    const data = new Date(eq.data_aprovacao.length === 10 ? `${eq.data_aprovacao}T12:00:00` : eq.data_aprovacao);
-    if (Number.isNaN(data.getTime())) continue;
-    const valor = eq.valor_orcamento ?? eq.valor_final ?? 0;
-    if (!valor) continue;
-    const chave = `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, "0")}`;
-    const rotulo = new Intl.DateTimeFormat("pt-BR", { month: "short", year: "2-digit" }).format(data).replace(".", "");
-    const atual = mapa.get(chave) ?? { chave, rotulo, valor: 0 };
-    atual.valor += valor;
-    mapa.set(chave, atual);
-  }
-  return [...mapa.values()].sort((a, b) => a.chave.localeCompare(b.chave));
+const formatoMes = new Intl.DateTimeFormat("pt-BR", { month: "short", year: "2-digit" });
+
+/** Mês de uma data (YYYY-MM-DD ou timestamp). Data ausente ou inválida não tem mês e fica de fora. */
+function mesDaData(texto: string | null | undefined): Omit<ReceitaMes, "valor"> | null {
+  if (!texto) return null;
+  const data = new Date(texto.length === 10 ? `${texto}T12:00:00` : texto);
+  if (Number.isNaN(data.getTime())) return null;
+  const chave = `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, "0")}`;
+  const rotulo = formatoMes.format(data).replace(".", "");
+  return { chave, rotulo };
 }
 
-export function useReceitaPorMes() {
-  const [data, setData] = useState<ReceitaMes[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const carregar = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setData(receitaPorMes(await db.listarEquipamentos()));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void carregar();
-  }, [carregar]);
-
-  return { data, loading, error, recarregar: carregar };
+/**
+ * Faturado de Finanças por mês: OS entregues (na data de saída) mais vendas de consumíveis
+ * entregues (na data da entrega). A regra de quais entram está na consulta (SQL_RECEITA_OS_ENTREGUE
+ * e SQL_RECEITA_CONSUMIVEIS_ENTREGUES). Aqui só o valor: `valor` já vem como valor final ou, se
+ * ele for nulo, do orçamento; zero continua zero. Valor nulo ou data sem mês não é somado.
+ */
+export function receitaPorMes(
+  os: ReadonlyArray<ReceitaOsEntregue>,
+  consumiveis: ReadonlyArray<ReceitaConsumivelEntregue> = [],
+): ReceitaMes[] {
+  const mapa = new Map<string, ReceitaMes>();
+  const somar = (data: string | null | undefined, valor: number | null | undefined) => {
+    if (valor == null || !Number.isFinite(valor)) return;
+    const mes = mesDaData(data);
+    if (!mes) return;
+    const atual = mapa.get(mes.chave) ?? { ...mes, valor: 0 };
+    atual.valor += valor;
+    mapa.set(mes.chave, atual);
+  };
+  for (const eq of os) somar(eq.data_saida, eq.valor);
+  for (const venda of consumiveis) somar(venda.data, venda.valor_total);
+  return [...mapa.values()].sort((a, b) => a.chave.localeCompare(b.chave));
 }

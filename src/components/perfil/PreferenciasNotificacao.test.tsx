@@ -16,11 +16,11 @@ describe("PreferenciasNotificacao", () => {
     const user = userEvent.setup();
     const onSaved = vi.fn();
     render(<PreferenciasNotificacao desligados={["portal"]} onSaved={onSaved} />);
-    expect(screen.getByRole("checkbox", { name: "Respostas do Portal do Cliente" })).not.toBeChecked();
-    await user.click(screen.getByRole("checkbox", { name: "Estoque baixo" }));
+    expect(screen.getByRole("switch", { name: "Respostas do Portal do Cliente" })).not.toBeChecked();
+    await user.click(screen.getByRole("switch", { name: "Estoque baixo" }));
     await waitFor(() => expect(m.salvar).toHaveBeenLastCalledWith(["portal", "estoque-baixo"]));
     expect(onSaved).toHaveBeenCalled();
-    await user.click(screen.getByRole("checkbox", { name: "Respostas do Portal do Cliente" }));
+    await user.click(screen.getByRole("switch", { name: "Respostas do Portal do Cliente" }));
     await waitFor(() => expect(m.salvar).toHaveBeenLastCalledWith(["estoque-baixo"]));
   });
 
@@ -28,8 +28,8 @@ describe("PreferenciasNotificacao", () => {
     const user = userEvent.setup();
     m.salvar.mockRejectedValue(new Error("Sem conexão"));
     render(<PreferenciasNotificacao desligados={[]} onSaved={vi.fn()} />);
-    await user.click(screen.getByRole("checkbox", { name: "Nova OS para mim" }));
+    await user.click(screen.getByRole("switch", { name: "Nova OS para mim" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Sem conexão");
-    expect(screen.getByRole("checkbox", { name: "Nova OS para mim" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Nova OS para mim" })).toBeChecked();
   });
 });

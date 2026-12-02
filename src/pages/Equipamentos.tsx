@@ -83,7 +83,6 @@ import {
 import {
   Table,
   TableBody,
-  TableCell,
   TableHead,
   TableHeader,
   TableRow,
@@ -156,8 +155,7 @@ import {
 import {
   MARCA_EQUIPAMENTO_OPTIONS,
   STATUS_COM_ORCAMENTO,
-  FILTRO_STATUS_OUTROS,
-  FILTRO_STATUS_PRINCIPAIS,
+  FILTRO_STATUS_GRUPOS,
   TIPO_OPTIONS,
 } from "@/pages/equipamentos/equipamentos-page-constants";
 import { GaleriaImagensEquipamento } from "@/pages/equipamentos/EquipamentosPageGallery";
@@ -224,15 +222,15 @@ import { totalPages } from "@/lib/pagination";
 import { acoesPorStatus, type AcaoStatus } from "@/lib/acoes-por-status";
 import { PageHeader } from "@/components/PageHeader";
 import { useLarguraMinima } from "@/hooks/useLarguraMinima";
-import { BarraDeEtapas } from "@/components/equipamentos/BarraDeEtapas";
-import { FiltroDeStatus, PilulaFiltro } from "@/components/equipamentos/FiltroDeStatus";
+import { PilulaFiltro } from "@/components/equipamentos/FiltroDeStatus";
+import { FiltroStatusMenu } from "@/components/equipamentos/FiltroStatusMenu";
+import { criarAtualizacaoSelecao, modoDoClique } from "@/pages/equipamentos/selecao-lote";
 import { useExportarEquipamentos } from "@/hooks/useExportarEquipamentos";
 import { useNomesFiltroTecnico, useTecnicos } from "@/hooks/useTecnicos";
 import { useEstadoLembrado, usePrimeiraPaginaAoFiltrar } from "@/hooks/useEstadoLembrado";
 import { useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import { useEscSai } from "@/hooks/useEscSai";
 import { TeclaNoBotao } from "@/components/ui/tecla-no-botao";
-import { classeDestaque } from "@/lib/ao-vivo";
 import { useDeslizeDaLista } from "@/hooks/useDeslizeDaLista";
 import { useAtualizacaoAoVivo } from "@/hooks/useAtualizacaoAoVivo";
 import { cn } from "@/lib/utils";
@@ -242,6 +240,7 @@ import { AcoesEmLote, type RelatorioLote } from "@/components/equipamentos/Acoes
 import { Checkbox } from "@/components/ui/checkbox";
 import { AVISO_ENTRADA_SEM_TECNICOS, emailDoTecnico, erroTecnicoDaEntrada, linhaTecnicoInicial, tecnicoPadrao } from "@/lib/tecnicos";
 import { usePecasBaixaPendente } from "@/hooks/usePecasBaixaPendente";
+import { CartaoEquipamento, LinhaEquipamento, type AcoesDaLinhaEquipamento } from "@/pages/equipamentos/LinhaEquipamento";
 import { ResumoComunicacoes } from "@/components/equipamentos/ResumoComunicacoes";
 import { BarraDeEtapasGrande } from "@/components/equipamentos/BarraDeEtapasGrande";
 import { OrcamentoDaOs } from "@/components/equipamentos/OrcamentoDaOs";
@@ -249,16 +248,6 @@ import { CartaoCliente } from "@/components/detalhe/CartaoCliente";
 import { HistoricoOs } from "@/components/equipamentos/HistoricoOs";
 import { CarregandoSkeleton, Skeleton, SkeletonFormulario, SkeletonLista, SkeletonPagina, SkeletonTabela, SkeletonTexto } from "@/components/ui/skeleton";
 
-// O anel é a borda de um ::after dentro da célula. O box-shadow fica por baixo
-// do divisor colapsado e, na Ações sticky, o fundo branco cobre o topo.
-// border-separate deixa esse divisor fora do anel. O anel segue só o
-// :focus-visible do botão .equipment-row-open, então o clique do mouse não
-// acende e os botões de Ações continuam fora de um role=button.
-const EQUIPMENT_ROW_FOCUS_RING =
-  "border-b group-has-[.equipment-row-open:focus-visible]:z-[30] group-has-[.equipment-row-open:focus-visible]:bg-status-work-bg group-has-[.equipment-row-open:focus-visible]:after:pointer-events-none group-has-[.equipment-row-open:focus-visible]:after:absolute group-has-[.equipment-row-open:focus-visible]:after:inset-0 group-has-[.equipment-row-open:focus-visible]:after:z-[1] group-has-[.equipment-row-open:focus-visible]:after:border-y-[3px] group-has-[.equipment-row-open:focus-visible]:after:border-ring group-has-[.equipment-row-open:focus-visible]:after:content-['']";
-const EQUIPMENT_ROW_FOCUS_EDGE = `relative ${EQUIPMENT_ROW_FOCUS_RING}`;
-const EQUIPMENT_ROW_FOCUS_FIRST = `relative ${EQUIPMENT_ROW_FOCUS_RING} group-has-[.equipment-row-open:focus-visible]:after:border-l-[3px]`;
-const EQUIPMENT_ROW_FOCUS_LAST = `${EQUIPMENT_ROW_FOCUS_RING} group-has-[.equipment-row-open:focus-visible]:after:border-r-[3px]`;
 
 export default function Equipamentos() {
   // Filtro, busca, ordenação e página voltam como estavam ao reabrir a lista (na mesma sessão).
@@ -266,6 +255,9 @@ export default function Equipamentos() {
   const [statusFiltro, setStatusFiltro] = useEstadoLembrado("equipamentos:status", "TODOS");
   const [ordenacao, setOrdenacao] = useEstadoLembrado<"ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE">("equipamentos:ordenacao", "ATUALIZACAO_RECENTE");
   const [paginaEquipamentos, setPaginaEquipamentos] = useEstadoLembrado("equipamentos:pagina", 1);
+  // Período pela data de entrada da OS (YYYY-MM-DD, as duas pontas inclusive); vazio = sem limite.
+  const [entradaDe, setEntradaDe] = useEstadoLembrado("equipamentos:entradaDe", "");
+  const [entradaAte, setEntradaAte] = useEstadoLembrado("equipamentos:entradaAte", "");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   // Detalhes da OS: a rota /equipamentos/:id manda, e o estado local acompanha
@@ -389,12 +381,17 @@ export default function Equipamentos() {
   const [selecaoLote, setSelecaoLote] = useState<Map<number, Equipamento>>(() => new Map());
   const [loteOcupado, setLoteOcupado] = useState(false);
   const [relatorioLote, setRelatorioLote] = useState<RelatorioLote | null>(null);
-  const alternarSelecao = (eq: Equipamento, marcar: boolean) => setSelecaoLote((atual) => {
-    const proxima = new Map(atual);
-    if (marcar && eq.id != null) proxima.set(eq.id, eq);
-    else if (eq.id != null) proxima.delete(eq.id);
-    return proxima;
-  });
+  // Última OS clicada na seleção: ponto de partida do Shift+clique (na ordem visível da página).
+  const ancoraSelecaoRef = useRef<number | null>(null);
+  const alternarSelecao = (eq: Equipamento, marcar: boolean) => {
+    if (eq.id != null) ancoraSelecaoRef.current = eq.id;
+    setSelecaoLote((atual) => {
+      const proxima = new Map(atual);
+      if (marcar && eq.id != null) proxima.set(eq.id, eq);
+      else if (eq.id != null) proxima.delete(eq.id);
+      return proxima;
+    });
+  };
   const [tecnicoNovoEquipamento, setTecnicoNovoEquipamento] = useState<TecnicoDisponivel>("");
   const [marcaOutroOpen, setMarcaOutroOpen] = useState(false);
   const [tipoOutroOpen, setTipoOutroOpen] = useState(false);
@@ -451,7 +448,7 @@ export default function Equipamentos() {
   async function baixarCsv() {
     setExportando(true);
     try {
-      const nome = await exportarEquipamentos({ busca: busca || undefined, status: statusFiltro, tecnico: tecnicoFiltro === "TODOS" ? undefined : tecnicoFiltro, ordenacao });
+      const nome = await exportarEquipamentos({ busca: busca || undefined, status: statusFiltro, tecnico: tecnicoFiltro === "TODOS" ? undefined : tecnicoFiltro, entradaDe: entradaDe || undefined, entradaAte: entradaAte || undefined, ordenacao });
       success("Equipamentos", `Lista salva em ${nome}.`);
     } catch (err) {
       showError("Equipamentos", "Exportar lista", err);
@@ -460,7 +457,7 @@ export default function Equipamentos() {
     }
   }
   const { equipamentos, total: totalEquipamentos, contagens: contagensStatus, loading, error: erroListaEquipamentos, avisoAtualizacao, criar, atualizar, deletar, atualizarStatus, recarregar, atualizarEmSegundoPlano, destaques: destaquesAoVivo } =
-    useEquipamentos({ busca: busca || undefined, status: statusFiltro, tecnico: tecnicoFiltro === "TODOS" ? undefined : tecnicoFiltro, ordenacao, page: paginaEquipamentos });
+    useEquipamentos({ busca: busca || undefined, status: statusFiltro, tecnico: tecnicoFiltro === "TODOS" ? undefined : tecnicoFiltro, entradaDe: entradaDe || undefined, entradaAte: entradaAte || undefined, ordenacao, page: paginaEquipamentos });
   // OS nova vinda de outra máquina: as linhas descem deslizando (cartões no celular, tabela na tela larga).
   const listaCartoesRef = useRef<HTMLUListElement>(null);
   const listaTabelaRef = useRef<HTMLTableSectionElement>(null);
@@ -469,7 +466,12 @@ export default function Equipamentos() {
   const totalPaginasEquipamentos = totalPages(totalEquipamentos);
   const paginaEquipamentosExibida = Math.min(paginaEquipamentos, totalPaginasEquipamentos);
   const equipamentosExibidos = equipamentos;
+  // Sem nada selecionado não há o que atualizar: o setState com a mesma seleção ainda
+  // reexecutava a página inteira a cada lista nova (atualização ao vivo).
+  const selecaoLoteRef = useRef(selecaoLote);
+  selecaoLoteRef.current = selecaoLote;
   useEffect(() => {
+    if (selecaoLoteRef.current.size === 0) return;
     setSelecaoLote((atual) => {
       if (atual.size === 0) return atual;
       let mudou = false;
@@ -484,7 +486,40 @@ export default function Equipamentos() {
     });
   }, [equipamentos]);
 
-  usePrimeiraPaginaAoFiltrar([busca, statusFiltro, ordenacao, tecnicoFiltro], () => setPaginaEquipamentos(1));
+  usePrimeiraPaginaAoFiltrar([busca, statusFiltro, ordenacao, tecnicoFiltro, entradaDe, entradaAte], () => setPaginaEquipamentos(1));
+  const comPeriodo = !!(entradaDe || entradaAte);
+
+  /**
+   * Ctrl+clique (alterna) e Shift+clique (intervalo) na linha ou no nome do equipamento.
+   * Devolve true quando o clique virou seleção; clique simples segue abrindo a OS.
+   */
+  const cliqueDeSelecao = (event: React.MouseEvent, eq: Equipamento, indice: number) => {
+    const modo = modoDoClique(event);
+    if (modo === "normal") return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const ancoraAnterior = ancoraSelecaoRef.current;
+    const equipamentosDaSelecao = equipamentosExibidos;
+    setSelecaoLote(criarAtualizacaoSelecao(equipamentosDaSelecao, indice, modo, ancoraAnterior));
+    if (eq.id != null) ancoraSelecaoRef.current = eq.id;
+    return true;
+  };
+  // Shift+clique no checkbox também marca o intervalo; Ctrl+clique nele é o clique de sempre.
+  const cliqueNoCheckbox = (event: React.MouseEvent<HTMLInputElement>, eq: Equipamento, indice: number) => {
+    if (!event.shiftKey) return;
+    event.preventDefault();
+    cliqueDeSelecao(event, eq, indice);
+  };
+  // Linhas memoizadas: recebem um objeto de ações estável que chama a versão atual de cada função
+  // (o `.current` é preenchido mais abaixo, depois de renderAcoes).
+  const acoesLinhaRef = useRef<(AcoesDaLinhaEquipamento & { acionar: (eq: Equipamento, id: string) => void }) | null>(null);
+  const acoesLinha = useMemo<AcoesDaLinhaEquipamento>(() => ({
+    abrirDetalhes: (eq) => acoesLinhaRef.current?.abrirDetalhes(eq),
+    alternarSelecao: (eq, marcar) => acoesLinhaRef.current?.alternarSelecao(eq, marcar),
+    cliqueDeSelecao: (event, eq) => acoesLinhaRef.current?.cliqueDeSelecao(event, eq) ?? false,
+    cliqueNoCheckbox: (event, eq) => acoesLinhaRef.current?.cliqueNoCheckbox(event, eq),
+    renderAcoes: (eq) => acoesLinhaRef.current?.renderAcoes(eq) ?? null,
+  }), []);
 
   // Só limita a página depois de o total chegar: antes dele, a página lembrada valeria 1.
   useEffect(() => {
@@ -574,6 +609,8 @@ export default function Equipamentos() {
       setStatusFiltro(state.statusFiltro);
       setBusca("");
       setTecnicoFiltro("TODOS");
+      setEntradaDe("");
+      setEntradaAte("");
       return;
     }
     // "+ Nova entrada" do Início: abre o cadastro direto.
@@ -3237,7 +3274,7 @@ export default function Equipamentos() {
    * Cada status tem ações específicas (ex: RECEBIDO → "Iniciar Verificação").
    * Conecta-se a: acaoRapida, abrirVerificacao, abrirMudarStatus, handleMarcarPronto, WhatsApp
    */
-  function renderAcoes(eq: Equipamento, naPagina = false) {
+  function montarAcoes(eq: Equipamento, naPagina = false) {
     const classeAcaoPrincipal = "min-w-[170px] justify-center";
 
     const acaoStatus: PriorityAction = {
@@ -3394,11 +3431,21 @@ export default function Equipamentos() {
       overflow.splice(editarIndex >= 0 ? editarIndex : overflow.length, 0, acaoCorrigirStatus);
     }
 
+    // Na própria página de Detalhes, "Status" (abrir os detalhes) não faz sentido.
+    return { primary, overflow: agruparAcoesOs(naPagina ? overflow.filter((acao) => acao.id !== "status") : overflow) };
+  }
+
+  /**
+   * `aoAcionar`: a linha memoizada pode ficar renders sem atualizar; o clique então refaz as ações
+   * com o estado atual da página e executa a de mesmo id (nada de closure antiga).
+   */
+  function renderAcoes(eq: Equipamento, naPagina = false, aoAcionar?: (id: string) => void) {
+    const { primary, overflow } = montarAcoes(eq, naPagina);
+    const ligar = (acao: PriorityAction): PriorityAction => (aoAcionar ? { ...acao, onClick: () => aoAcionar(acao.id) } : acao);
     return (
       <ActionPriorityRow
-        primary={primary}
-        // Na própria página de Detalhes, "Status" (abrir os detalhes) não faz sentido.
-        overflow={agruparAcoesOs(naPagina ? overflow.filter((acao) => acao.id !== "status") : overflow)}
+        primary={ligar(primary)}
+        overflow={overflow.map(ligar)}
         acaoDaLinha
         destaque={naPagina}
         semPrincipal={naPagina && primary.id === "status"}
@@ -3406,6 +3453,32 @@ export default function Equipamentos() {
       />
     );
   }
+  const posicaoNaPagina = (eq: Equipamento) => {
+    const posicao = equipamentosExibidos.indexOf(eq);
+    return posicao >= 0 ? posicao : equipamentosExibidos.findIndex((item) => item.id === eq.id);
+  };
+  const acionarAcaoAtual = (eq: Equipamento, id: string) => {
+    const { primary, overflow } = montarAcoes(eq);
+    const acao = [primary, ...overflow].find((item) => item.id === id);
+    if (acao && !acao.disabled) acao.onClick();
+  };
+  acoesLinhaRef.current = {
+    abrirDetalhes: (eq) => void abrirDetalhes(eq),
+    alternarSelecao,
+    // Posição na ordem visível da página, procurada na hora do clique.
+    cliqueDeSelecao: (event, eq) => cliqueDeSelecao(event, eq, posicaoNaPagina(eq)),
+    cliqueNoCheckbox: (event, eq) => cliqueNoCheckbox(event, eq, posicaoNaPagina(eq)),
+    renderAcoes: (eq) => renderAcoes(eq, false, (id) => acoesLinhaRef.current?.acionar(eq, id)),
+    acionar: acionarAcaoAtual,
+  };
+  // O que os botões das linhas mostram fora da própria OS: mudou, as linhas renderizam de novo.
+  const versaoAcoesLinha = [
+    salvando,
+    loadingAutomacao,
+    hasPermission(SENSITIVE_PERMISSIONS.FINANCIAL_ACTIONS),
+    hasPermission(SENSITIVE_PERMISSIONS.PREPARE_QUOTES),
+    hasPermission(SENSITIVE_PERMISSIONS.DELETE_RECORDS),
+  ].join("|");
 
   // ─── Sub-renders para abas do drawer de detalhes ──────
 
@@ -3701,7 +3774,7 @@ export default function Equipamentos() {
         titulo="Equipamentos"
         descricao={loading
           ? "Carregando…"
-          : `${totalEquipamentos} ${totalEquipamentos === 1 ? "equipamento" : "equipamentos"}${busca || statusFiltro !== "TODOS" ? " neste filtro" : ""}`}
+          : `${totalEquipamentos} ${totalEquipamentos === 1 ? "equipamento" : "equipamentos"}${busca || statusFiltro !== "TODOS" || comPeriodo ? " neste filtro" : ""}${comPeriodo ? ` · entrada ${entradaDe ? `de ${formatDatePtBr(entradaDe)}` : ""}${entradaDe && entradaAte ? " " : ""}${entradaAte ? `até ${formatDatePtBr(entradaAte)}` : ""}` : ""}`}
       >
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={() => void baixarCsv()} disabled={exportando}>{exportando ? "Exportando…" : "Exportar"}</Button>
@@ -3723,17 +3796,25 @@ export default function Equipamentos() {
       <Card className="rounded-2xl">
         <CardContent className="space-y-4 p-5">
           <div className="flex flex-wrap items-center gap-2">
-            <FiltroDeStatus
+            <FiltroStatusMenu
               rotulo="Filtrar equipamentos por status"
-              principais={FILTRO_STATUS_PRINCIPAIS}
-              outros={FILTRO_STATUS_OUTROS}
+              grupos={FILTRO_STATUS_GRUPOS}
               valor={statusFiltro}
               contagens={contagensStatus}
               onChange={setStatusFiltro}
-              multiplo
             />
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
+            {/* Período pela data de entrada da OS; compõe com status, busca, técnico e paginação. */}
+            <div role="group" aria-label="Período pela data de entrada" className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium text-muted-foreground">Entrada</span>
+              <DateIsoInput aria-label="Entrada de" value={entradaDe} onValueChange={setEntradaDe} max={entradaAte || undefined} wrapperClassName="w-[9.5rem]" className="h-10" />
+              <span className="text-sm text-muted-foreground">até</span>
+              <DateIsoInput aria-label="Entrada até" value={entradaAte} onValueChange={setEntradaAte} min={entradaDe || undefined} wrapperClassName="w-[9.5rem]" className="h-10" />
+              {comPeriodo && (
+                <Button type="button" variant="ghost" size="icon" aria-label="Limpar período" title="Limpar período" className="h-10 w-10" onClick={() => { setEntradaDe(""); setEntradaAte(""); }}>
+                  <X className="h-4 w-4" />
+                </Button>
+              )}
+            </div>
             {/* "Minhas": as OS em que este perfil é o técnico. Só aparece para quem já tem alguma. */}
             {meuNomeTecnico && (
               <PilulaFiltro
@@ -3743,6 +3824,8 @@ export default function Equipamentos() {
                 onClick={() => setTecnicoFiltro(tecnicoFiltro === meuNomeTecnico ? "TODOS" : meuNomeTecnico)}
               />
             )}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
             <div className="relative min-w-48 flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input aria-label="Pesquisar equipamentos" placeholder="Série, patrimônio, equipamento, cliente, contato ou CPF/CNPJ" value={busca} onChange={e => setBusca(e.target.value)} className="h-10 bg-muted pl-9 pr-10" />
@@ -3782,46 +3865,15 @@ export default function Equipamentos() {
           ) : equipamentos.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <Printer className="h-16 w-16 mx-auto mb-4 opacity-20" />
-              <p className="text-lg font-medium mb-1">Nenhum equipamento encontrado</p>
-              <p className="text-sm">{busca || statusFiltro !== "TODOS" ? "Tente ajustar os filtros" : "Clique em 'Nova entrada' para cadastrar"}</p>
+              <p className="text-lg font-medium mb-1">{busca || statusFiltro !== "TODOS" || comPeriodo ? "Nenhum equipamento encontrado" : "Nenhum equipamento cadastrado"}</p>
             </div>
           ) : (
             <>
               {/* Celular: um cartão por equipamento; a tabela larga com a coluna fixa só a partir de md. */}
               {!telaLarga ? (
               <ul ref={listaCartoesRef} className="space-y-3" aria-label="Equipamentos">
-                {equipamentosExibidos.map(eq => (
-                  <li key={eq.id} data-chave-ao-vivo={eq.id ?? undefined} className={cn("space-y-3 rounded-xl border p-4 transition-colors duration-lenta", classeDestaque(eq.id != null ? destaquesAoVivo?.get(eq.id) : undefined))}>
-                    <div className="flex items-start justify-between gap-3">
-                      <Checkbox
-                        className="mt-1"
-                        aria-label={`Selecionar OS #${eq.id} (${eq.marca} ${eq.modelo})`}
-                        checked={eq.id != null && selecaoLote.has(eq.id)}
-                        onCheckedChange={(marcado) => alternarSelecao(eq, marcado)}
-                      />
-                      <button
-                        type="button"
-                        className="min-w-0 text-left"
-                        aria-label={`Abrir detalhes de ${eq.marca} ${eq.modelo}`}
-                        onClick={() => void abrirDetalhes(eq)}
-                      >
-                        <span className="block truncate font-semibold">{eq.marca} {eq.modelo}</span>
-                        <span className="block truncate font-mono text-xs text-muted-foreground">{eq.serial_number}</span>
-                      </button>
-                      <span className="shrink-0 text-sm font-semibold tabular-nums">
-                        {eq.valor_orcamento != null && eq.valor_orcamento > 0 ? formatCurrency(eq.valor_orcamento) : <span className="font-normal text-muted-foreground">—</span>}
-                      </span>
-                    </div>
-                    <div className="space-y-1.5">
-                      <p className="truncate text-sm">
-                        {eq.cliente_nome || "—"}
-                        <span className="text-muted-foreground"> · entrada {formatDatePtBr(eq.data_entrada)}</span>
-                      </p>
-                      <p className="text-sm font-medium">{STATUS_LABELS[eq.status as StatusEquipamento] || eq.status}</p>
-                      <BarraDeEtapas status={eq.status} />
-                    </div>
-                    <div className="flex justify-end">{renderAcoes(eq)}</div>
-                  </li>
+                {equipamentosExibidos.map((eq) => (
+                  <CartaoEquipamento key={eq.id} eq={eq} selecionado={eq.id != null && selecaoLote.has(eq.id)} destaque={eq.id != null ? destaquesAoVivo?.get(eq.id) : undefined} versaoAcoes={versaoAcoesLinha} acoes={acoesLinha} />
                 ))}
               </ul>
               ) : (
@@ -3846,83 +3898,8 @@ export default function Equipamentos() {
                   </TableRow>
                 </TableHeader>
                 <TableBody ref={listaTabelaRef} className="[&_tr]:!border-b-0 [&_tr:last-child_td]:border-b-0 [&_td]:py-2.5">
-                  {equipamentosExibidos.map(eq => (
-                    <TableRow
-                      key={eq.id}
-                      data-chave-ao-vivo={eq.id ?? undefined}
-                      className={cn("group cursor-pointer transition-colors duration-lenta", classeDestaque(eq.id != null ? destaquesAoVivo?.get(eq.id) : undefined))}
-                      onClick={() => void abrirDetalhes(eq)}
-                    >
-                      <TableCell className={`w-10 pr-0 ${EQUIPMENT_ROW_FOCUS_FIRST}`} onClick={(event) => event.stopPropagation()}>
-                        <Checkbox
-                          aria-label={`Selecionar OS #${eq.id} (${eq.marca} ${eq.modelo})`}
-                          checked={eq.id != null && selecaoLote.has(eq.id)}
-                          onCheckedChange={(marcado) => alternarSelecao(eq, marcado)}
-                        />
-                      </TableCell>
-                      <TableCell className={`overflow-hidden ${EQUIPMENT_ROW_FOCUS_EDGE}`}>
-                        <div className="min-w-0">
-                          <button
-                            type="button"
-                            className="equipment-row-open block w-full min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left font-semibold text-inherit focus-visible:outline-none"
-                            aria-label={`Abrir detalhes de ${eq.marca} ${eq.modelo}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void abrirDetalhes(eq);
-                            }}
-                          >
-                            <span className="block truncate" title={`${eq.marca} ${eq.modelo} · ${eq.tipo}`}>{eq.marca} {eq.modelo}</span>
-                          </button>
-                          <p className="truncate font-mono text-xs text-muted-foreground" title={eq.serial_number}>{eq.serial_number}</p>
-                        </div>
-                      </TableCell>
-                      <TableCell className={`overflow-hidden ${EQUIPMENT_ROW_FOCUS_EDGE}`}>
-                        {eq.cliente_nome ? (
-                          <div className="min-w-0">
-                            <span className="block truncate text-sm" title={eq.cliente_nome}>{eq.cliente_nome}</span>
-                            {(eq.responsavel_nome || eq.cliente_telefone) && (
-                              <p className="truncate text-xs text-muted-foreground" title={eq.responsavel_nome || eq.cliente_telefone || undefined}>{eq.responsavel_nome || eq.cliente_telefone}</p>
-                            )}
-                          </div>
-                        ) : <span className="text-muted-foreground">—</span>}
-                      </TableCell>
-                      <TableCell className={`overflow-hidden ${EQUIPMENT_ROW_FOCUS_EDGE}`}>
-                        <div className="min-w-0 space-y-1.5">
-                          <span className="block truncate text-sm font-medium">
-                            {STATUS_LABELS[eq.status as StatusEquipamento] || eq.status}
-                          </span>
-                          <BarraDeEtapas status={eq.status} />
-                          {eq.status === "AGUARDANDO_APROVACAO" &&
-                            (eq.resposta_cliente === "APROVAR" || eq.resposta_cliente === "RECUSAR") && (
-                              <div className="inline-flex max-w-full items-center truncate rounded-full border border-status-work/30 bg-status-work-bg px-2 py-0.5 text-xs font-medium text-status-work">
-                                Cliente respondeu: {eq.resposta_cliente === "APROVAR" ? "aprovou" : "recusou"} — {
-                                  eq.resposta_cliente_situacao === "EM_CORRECAO" ? "em prazo de correção"
-                                    : eq.resposta_cliente_situacao === "PROCESSANDO" ? "aguardando efetivação automática"
-                                      : eq.resposta_cliente_situacao === "PENDENTE_EQUIPE" ? "efetivação falhou, confira"
-                                        : "aguardando conferência"}
-                              </div>
-                            )}
-                        </div>
-                      </TableCell>
-                      <TableCell className={`overflow-hidden text-sm text-muted-foreground ${EQUIPMENT_ROW_FOCUS_EDGE}`}>
-                        <span className="block break-words" title={eq.tecnico_nome ?? undefined}>{eq.tecnico_nome || "—"}</span>
-                      </TableCell>
-                      <TableCell className={`overflow-hidden text-sm text-muted-foreground tabular-nums ${EQUIPMENT_ROW_FOCUS_EDGE}`}>
-                        <span className="block truncate" title={`Entrada em ${formatDatePtBr(eq.data_entrada)} · última alteração: ${formatDatePtBr(eq.atualizado_em || eq.criado_em)}`}>{formatDatePtBr(eq.data_entrada).slice(0, 5)}</span>
-                      </TableCell>
-                      <TableCell className={`overflow-hidden text-right text-sm font-semibold tabular-nums ${EQUIPMENT_ROW_FOCUS_EDGE}`}>
-                        {eq.valor_orcamento != null && eq.valor_orcamento > 0 ? formatCurrency(eq.valor_orcamento) : <span className="font-normal text-muted-foreground">—</span>}
-                      </TableCell>
-                      <TableCell
-                        className={`sticky right-0 z-10 w-[15.5rem] min-w-[15.5rem] bg-card text-right group-hover:bg-muted/50 ${EQUIPMENT_ROW_FOCUS_LAST}`}
-                        onClick={(event) => event.stopPropagation()}
-                        onKeyDown={(event) => event.stopPropagation()}
-                      >
-                        <div className="flex justify-end">
-                          {renderAcoes(eq)}
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                  {equipamentosExibidos.map((eq) => (
+                    <LinhaEquipamento key={eq.id} eq={eq} selecionado={eq.id != null && selecaoLote.has(eq.id)} destaque={eq.id != null ? destaquesAoVivo?.get(eq.id) : undefined} versaoAcoes={versaoAcoesLinha} acoes={acoesLinha} />
                   ))}
                 </TableBody>
                 </Table>
@@ -4461,8 +4438,8 @@ export default function Equipamentos() {
                             <GaleriaImagensEquipamento
                               imagens={filtrarImagensPorCategoria(imagensDetalhes, categoria)}
                               mensagemVazia={categoria === "ENTRADA"
-                                ? "Nenhuma foto da entrada. Clique aqui e use Ctrl+V para colar uma imagem."
-                                : "Nenhuma foto da saída. Clique aqui e use Ctrl+V para colar uma imagem."}
+                                ? "Sem foto da entrada. Cole com Ctrl+V."
+                                : "Sem foto da saída. Cole com Ctrl+V."}
                               onVisualizar={setImagemExpandida}
                               onExportar={(imagem) => void exportarImagemEquipamento(imagem)}
                               onRemover={(imagem) => void removerImagemDetalhes(imagem)}

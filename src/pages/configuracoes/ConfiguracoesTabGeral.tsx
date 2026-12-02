@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { TabsContent } from "@/components/ui/tabs";
 import { UpdateChecker } from "@/components/UpdateChecker";
 import { getAppMode, setAppMode, type AppMode } from "@/lib/app-mode";
@@ -236,7 +236,7 @@ function Opcao({
         <span className="block text-sm font-medium">{titulo}</span>
         {detalhe && <span className="block text-xs text-muted-foreground">{detalhe}</span>}
       </span>
-      <Checkbox id={id} aria-label={titulo} checked={marcado} onCheckedChange={(valor) => aoMudar(valor === true)} />
+      <Switch id={id} label={titulo} checked={marcado} onCheckedChange={aoMudar} />
     </label>
   );
 }

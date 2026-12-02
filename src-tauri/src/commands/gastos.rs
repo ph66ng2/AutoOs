@@ -316,6 +316,51 @@ async fn buscar_gasto_variavel(id: i32) -> Result<GastoVariavelRow, String> {
     Ok(row)
 }
 
+/// Total de gastos variáveis de um mês (Finanças, gráfico do ano).
+#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+pub struct TotalVariavelMes {
+    pub ano: i32,
+    pub mes: i32,
+    pub total_variavel: f64,
+}
+
+/// Total de gastos variáveis por mês entre `ano_inicio` e `ano_fim` (inclusive), numa só leitura.
+/// Substitui 24 chamadas de `resumo_mensal` do gráfico de Finanças; o critério de mês é o mesmo
+/// (`data` do lançamento), mas por faixa de datas, que usa o índice em `data`. Meses sem
+/// lançamento não vêm na lista (o total é zero).
+#[tauri::command]
+#[instrument(skip_all, fields(ano_inicio = ano_inicio, ano_fim = ano_fim))]
+pub async fn total_variavel_por_mes(
+    ano_inicio: i32,
+    ano_fim: i32,
+    segundo_plano: Option<bool>,
+) -> Result<Vec<TotalVariavelMes>, String> {
+    super::auth::require_permission_para_leitura(PERMISSION_VIEW_EXPENSES, segundo_plano)?;
+    if !(1900..=9998).contains(&ano_inicio) || !(1900..=9998).contains(&ano_fim) || ano_inicio > ano_fim {
+        return Err("Período inválido para os gastos.".to_string());
+    }
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    sqlx::query_as::<_, TotalVariavelMes>(
+        r#"
+        SELECT EXTRACT(YEAR FROM data)::INT4 AS ano,
+               EXTRACT(MONTH FROM data)::INT4 AS mes,
+               SUM(valor)::FLOAT8 AS total_variavel
+          FROM gastos_variaveis
+         WHERE data >= make_date($1, 1, 1) AND data < make_date($2 + 1, 1, 1)
+         GROUP BY 1, 2
+         ORDER BY 1, 2
+        "#,
+    )
+    .bind(ano_inicio)
+    .bind(ano_fim)
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| {
+        error!("Erro ao somar variáveis por mês: {}", e);
+        super::operator_errors::mapear_erro_sql(e)
+    })
+}
+
 /// Resumo mensal de gastos (fixos + variáveis + por categoria).
 #[tauri::command]
 #[instrument(skip_all, fields(mes = mes, ano = ano))]

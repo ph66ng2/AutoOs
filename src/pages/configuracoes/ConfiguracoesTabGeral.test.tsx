@@ -66,18 +66,18 @@ describe("ConfiguracoesTabGeral", () => {
   it("reduzir animações marca o documento", async () => {
     const user = userEvent.setup();
     renderizar();
-    await user.click(screen.getByRole("checkbox", { name: "Reduzir animações" }));
+    await user.click(screen.getByRole("switch", { name: "Reduzir animações" }));
     expect(document.documentElement.dataset.movimento).toBe("reduzido");
-    await user.click(screen.getByRole("checkbox", { name: "Reduzir animações" }));
+    await user.click(screen.getByRole("switch", { name: "Reduzir animações" }));
     expect(document.documentElement.dataset.movimento).toBeUndefined();
   });
 
   it("sons, aviso do Windows e tela inicial ficam no localStorage", async () => {
     const user = userEvent.setup();
     renderizar();
-    await user.click(screen.getByRole("checkbox", { name: "Sons da interface" }));
+    await user.click(screen.getByRole("switch", { name: "Sons da interface" }));
     expect(localStorage.getItem("autoos:ui-sounds")).toBe("off");
-    await user.click(screen.getByRole("checkbox", { name: "Avisar no Windows" }));
+    await user.click(screen.getByRole("switch", { name: "Avisar no Windows" }));
     expect(localStorage.getItem("autoos:avisos-windows")).toBe("off");
     await user.click(screen.getByRole("radio", { name: "Equipamentos" }));
     expect(localStorage.getItem("autoos:tela-inicial")).toBe("equipamentos");

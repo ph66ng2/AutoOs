@@ -94,4 +94,16 @@ export const FILTRO_STATUS_PRINCIPAIS = OPCOES_FILTRO_STATUS
   .map((opcao) => ({ ...opcao, titulo: opcao.label, label: ROTULO_PILULA[opcao.value] ?? opcao.label }));
 export const FILTRO_STATUS_OUTROS = OPCOES_FILTRO_STATUS.filter((opcao) => STATUS_FILTRO_OUTROS.has(opcao.value));
 
+/** Todos os 12 status no menu único, na ordem do atendimento (entrada → orçamento → bancada → saída). */
+const GRUPOS_STATUS: Array<{ titulo: string; status: StatusEquipamento[] }> = [
+  { titulo: "Entrada e orçamento", status: ["RECEBIDO", "EM_VERIFICACAO", "VERIFICADO", "AGUARDANDO_APROVACAO"] },
+  { titulo: "Bancada", status: ["APROVADO", "EM_MANUTENCAO", "AGUARDANDO_PECA"] },
+  { titulo: "Saída", status: ["PRONTO", "ENTREGUE"] },
+  { titulo: "Encerrados sem serviço", status: ["REPROVADO", "ORCAMENTO_VENCIDO", "ABANDONADO"] },
+];
+export const FILTRO_STATUS_GRUPOS = GRUPOS_STATUS.map((grupo) => ({
+  titulo: grupo.titulo,
+  opcoes: grupo.status.map((value) => ({ value, label: STATUS_LABELS[value] })),
+}));
+
 

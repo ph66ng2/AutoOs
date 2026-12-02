@@ -1350,6 +1350,9 @@ export interface FiltrosOrcamentosInsumos {
   page?: number;
   /** "Minhas": só os orçamentos criados por este perfil. */
   criado_por_profile_id?: number | null;
+  /** Período pela data de registro (YYYY-MM-DD), incluso nos dois limites. */
+  criado_de?: string | null;
+  criado_ate?: string | null;
 }
 
 /** Onde uma peça ainda é usada antes de ser excluída (inativada). */
@@ -1468,4 +1471,16 @@ export interface AbrirChamadoInput {
   relatorio_erro?: string | null;
   /** Prints em base64 (sem o prefixo data:), até 3. */
   imagens: { nome: string; base64: string }[];
+}
+
+/** Faturado de Finanças, OS entregue: data de saída e valor final (ou orçamento, se o final for nulo). */
+export interface ReceitaOsEntregue {
+  data_saida: string | null;
+  valor: number | null;
+}
+
+/** Faturado de Finanças, venda de consumíveis entregue: dia da entrega (YYYY-MM-DD) e total. */
+export interface ReceitaConsumivelEntregue {
+  data: string;
+  valor_total: number;
 }

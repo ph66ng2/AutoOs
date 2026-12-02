@@ -18,8 +18,8 @@ export interface MesFinancas {
 }
 
 /**
- * Finanças de um ano e do anterior, mês a mês: faturado (orçamentos aprovados, mesmo cálculo
- * que o Início fazia), gastos variáveis do resumo mensal e o total dos fixos ativos. O app não
+ * Finanças de um ano e do anterior, mês a mês: faturado (OS entregues na data de saída e
+ * vendas de consumíveis entregues na data da entrega), gastos variáveis do resumo mensal e o total dos fixos ativos. O app não
  * guarda histórico dos fixos, então todo mês passado usa o total de hoje, como o gráfico antigo.
  */
 export function useFinancasAno(ano: number, totalFixo: number, hoje = new Date()) {
@@ -51,40 +51,35 @@ export function useFinancasAno(ano: number, totalFixo: number, hoje = new Date()
     const lista = [ano - 1, ano].flatMap((a) => Array.from({ length: 12 }, (_, i) => ({ mes: i + 1, ano: a })));
     const futuro = (m: { mes: number; ano: number }) => m.ano > anoAtual || (m.ano === anoAtual && m.mes > mesAtual);
     try {
-      const [receita, resumos] = await Promise.all([
-        // Todas as OS aprovadas no período (sem o limite de 50 da lista). Um ano a mais de cada
-        // lado: `data_aprovacao` com hora pode cair em outro ano no fuso local.
-        db.listarReceitaAprovada(ano - 2, ano + 1, ...argSegundoPlano(silencioso)).then(receitaPorMes).catch(() => null),
-        Promise.all(
-          lista.map(async (m) => {
-            if (futuro(m)) return { ok: true as const, total_variavel: 0 };
-            try {
-              const resumo = await db.resumoMensal(m.mes, m.ano, ...argSegundoPlano(silencioso));
-              return { ok: true as const, total_variavel: resumo?.total_variavel ?? 0 };
-            } catch {
-              return { ok: false as const, total_variavel: 0 };
-            }
-          }),
-        ),
+      const [os, consumiveis, variaveis] = await Promise.all([
+        // Todas as OS entregues no período (sem o limite de 50 da lista). Um ano a mais de cada
+        // lado: a data com hora pode cair em outro ano no fuso local.
+        db.listarReceitaOsEntregue(ano - 2, ano + 1, ...argSegundoPlano(silencioso)).catch(() => null),
+        // Vendas de consumíveis entregues, pelo dia da entrega.
+        db.listarReceitaConsumiveisEntregues(ano - 2, ano + 1, ...argSegundoPlano(silencioso)).catch(() => null),
+        // Uma leitura para os 24 meses (antes eram 24 chamadas de resumo mensal).
+        db.totalVariavelPorMes(ano - 1, ano, ...argSegundoPlano(silencioso)).then((linhas) => ({ ok: true as const, linhas })).catch(() => ({ ok: false as const, linhas: [] })),
       ]);
       if (meu !== pedido.current) return;
+      const receita = os && consumiveis ? receitaPorMes(os, consumiveis) : null;
       const preservarDados = silencioso && carregouUmaVez.current;
       if (preservarDados && receita == null) return;
-      if (resumos.some((item) => !item.ok)) {
+      if (!variaveis.ok) {
         if (preservarDados) return;
         setAnterior([]);
         setMeses([]);
         setError("Não foi possível carregar os gastos de alguns meses.");
         return;
       }
+      const variavelPorMes = new Map(variaveis.linhas.map((l) => [`${l.ano}-${String(l.mes).padStart(2, "0")}`, l.total_variavel]));
       const porChave = new Map((receita ?? []).map((item) => [item.chave, item.valor]));
-      const todos = lista.map((m, indice) => {
+      const todos = lista.map((m) => {
         const ehFuturo = futuro(m);
         return {
           ...m,
           futuro: ehFuturo,
           faturado: ehFuturo ? 0 : porChave.get(`${m.ano}-${String(m.mes).padStart(2, "0")}`) ?? 0,
-          variavel: ehFuturo ? 0 : resumos[indice].total_variavel,
+          variavel: ehFuturo ? 0 : variavelPorMes.get(`${m.ano}-${String(m.mes).padStart(2, "0")}`) ?? 0,
         };
       });
       if (receita != null) carregouUmaVez.current = true;
@@ -112,7 +107,7 @@ export function useFinancasAno(ano: number, totalFixo: number, hoje = new Date()
     };
   }, [carregar, tick]);
 
-  useAtualizacaoAoVivo(["equipamentos", "verificacoes", "gastos_variaveis"], () => {
+  useAtualizacaoAoVivo(["equipamentos", "verificacoes", "gastos_variaveis", "orcamentos_insumos"], () => {
     void carregar({ silencioso: true });
   });
 

@@ -30,6 +30,8 @@ import { reportarFalhaDeComando } from "@/lib/database-health";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
+  ReceitaConsumivelEntregue,
+  ReceitaOsEntregue,
   DatabaseInitError,
   AjusteOrcamentoInput,
   AlertaPortal,
@@ -157,6 +159,19 @@ function clientePersistenciaParaInput(cliente: Omit<Cliente, "id">) {
 }
 
 /** Só leva o sinal de leitura em segundo plano quando ele vale (não renovar a sessão). */
+/** Período pela data de entrada da OS (YYYY-MM-DD, as duas pontas inclusive). */
+export interface PeriodoEntrada {
+  de?: string;
+  ate?: string;
+}
+
+/** Só manda as pontas preenchidas: chamadas sem período continuam com os mesmos argumentos. */
+function argsPeriodoEntrada(periodo?: PeriodoEntrada): { entradaDe?: string; entradaAte?: string } {
+  const de = periodo?.de?.trim();
+  const ate = periodo?.ate?.trim();
+  return { ...(de ? { entradaDe: de } : {}), ...(ate ? { entradaAte: ate } : {}) };
+}
+
 function seSegundoPlano(segundoPlano: boolean): { segundoPlano?: true } {
   return segundoPlano ? { segundoPlano: true } : {};
 }
@@ -187,8 +202,9 @@ export const db = {
     return invoke<Equipamento[]>("listar_equipamentos_cliente", { clienteId, nomes, completo: true, ...seSegundoPlano(segundoPlano) });
   },
 
-  async listarEquipamentosPaginados(busca: string | undefined, status: string | undefined, page: number, ordenacao: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE" = "ATUALIZACAO_RECENTE", tecnico?: string, segundoPlano = false): Promise<PaginatedResult<Equipamento>> {
-    return invoke<PaginatedResult<Equipamento>>("listar_equipamentos_paginados", { busca: busca ?? null, status: status ?? null, page, ordenacao, tecnico: tecnico ?? null, ...seSegundoPlano(segundoPlano) });
+  /** `periodo`: data de entrada entre `de` e `ate` (YYYY-MM-DD, inclusive); só vai ao backend quando há alguma ponta. */
+  async listarEquipamentosPaginados(busca: string | undefined, status: string | undefined, page: number, ordenacao: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE" = "ATUALIZACAO_RECENTE", tecnico?: string, segundoPlano = false, periodo?: PeriodoEntrada): Promise<PaginatedResult<Equipamento>> {
+    return invoke<PaginatedResult<Equipamento>>("listar_equipamentos_paginados", { busca: busca ?? null, status: status ?? null, page, ordenacao, tecnico: tecnico ?? null, ...argsPeriodoEntrada(periodo), ...seSegundoPlano(segundoPlano) });
   },
 
   /** Nome da empresa da sessão (topo do menu) → Rust: obter_empresa_ativa */
@@ -197,8 +213,8 @@ export const db = {
   },
 
   /** Total por status com a mesma busca/técnico da lista (números das pílulas) → Rust: contar_equipamentos_por_status */
-  async contarEquipamentosPorStatus(busca?: string, tecnico?: string, segundoPlano = false): Promise<Record<string, number>> {
-    const linhas = await invoke<Array<{ status: string; total: number }>>("contar_equipamentos_por_status", { busca: busca ?? null, tecnico: tecnico ?? null, ...seSegundoPlano(segundoPlano) });
+  async contarEquipamentosPorStatus(busca?: string, tecnico?: string, segundoPlano = false, periodo?: PeriodoEntrada): Promise<Record<string, number>> {
+    const linhas = await invoke<Array<{ status: string; total: number }>>("contar_equipamentos_por_status", { busca: busca ?? null, tecnico: tecnico ?? null, ...argsPeriodoEntrada(periodo), ...seSegundoPlano(segundoPlano) });
     return Object.fromEntries(linhas.map((linha) => [linha.status, Number(linha.total)]));
   },
 
@@ -218,9 +234,14 @@ export const db = {
     return invoke<boolean>("copia_gerencia_da_empresa");
   },
 
-  /** Todas as OS aprovadas da empresa entre os anos (inclusive), sem paginação: faturado de Finanças. */
-  async listarReceitaAprovada(anoInicio: number, anoFim: number, segundoPlano = false): Promise<Pick<Equipamento, "data_aprovacao" | "valor_orcamento" | "valor_final">[]> {
-    return invoke("listar_receita_aprovada", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
+  /** OS entregues com saída entre os anos (inclusive), sem paginação: faturado de Finanças → Rust: listar_receita_os_entregue */
+  async listarReceitaOsEntregue(anoInicio: number, anoFim: number, segundoPlano = false): Promise<ReceitaOsEntregue[]> {
+    return invoke("listar_receita_os_entregue", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
+  },
+
+  /** Vendas de consumíveis entregues com entrega entre os anos (inclusive): faturado de Finanças → Rust: listar_receita_consumiveis_entregues */
+  async listarReceitaConsumiveisEntregues(anoInicio: number, anoFim: number, segundoPlano = false): Promise<ReceitaConsumivelEntregue[]> {
+    return invoke("listar_receita_consumiveis_entregues", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Datas de entrada/entrega/reprovação de todas as OS com movimento nos anos pedidos (Início, sem paginação) → Rust: listar_movimento_bancada */
@@ -525,6 +546,10 @@ export const db = {
     return resultado;
   },
 
+  async solicitarAvisoProntoGrupo(input: { equipamentos: { id: number; atualizado_em?: string }[]; cliente_id: number; telefone: string; retentar?: boolean }): Promise<ResultadoEnvioWhatsapp> {
+    return invoke<ResultadoEnvioWhatsapp>("solicitar_aviso_pronto_grupo", { input });
+  },
+
   async marcarSolicitacaoOrcamentoTratada(solicitacaoId: number): Promise<boolean> {
     return invoke<boolean>("marcar_solicitacao_orcamento_tratada", { solicitacaoId });
   },
@@ -687,15 +712,30 @@ export const db = {
         busca: filtros.busca?.trim() || null,
         page: filtros.page ?? 0,
         criado_por_profile_id: filtros.criado_por_profile_id ?? null,
+        criado_de: filtros.criado_de || null,
+        criado_ate: filtros.criado_ate || null,
       },
       ...seSegundoPlano(segundoPlano),
     });
   },
 
-  /** Total por situação com a mesma busca da lista (números das pílulas) → Rust: contar_orcamentos_insumos_por_status */
-  async contarOrcamentosInsumosPorStatus(busca?: string, segundoPlano = false, criadoPor: number | null = null): Promise<Record<string, number>> {
+  /** Total por situação com a mesma busca e período da lista (números das pílulas) → Rust: contar_orcamentos_insumos_por_status */
+  async contarOrcamentosInsumosPorStatus(
+    busca?: string,
+    segundoPlano = false,
+    criadoPor: number | null = null,
+    periodo: { criado_de?: string | null; criado_ate?: string | null } = {},
+  ): Promise<Record<string, number>> {
     const linhas = await invoke<Array<{ status: string; total: number }>>("contar_orcamentos_insumos_por_status", {
-      filtros: { status: null, cliente_id: null, busca: busca?.trim() || null, page: 0, criado_por_profile_id: criadoPor },
+      filtros: {
+        status: null,
+        cliente_id: null,
+        busca: busca?.trim() || null,
+        page: 0,
+        criado_por_profile_id: criadoPor,
+        criado_de: periodo.criado_de || null,
+        criado_ate: periodo.criado_ate || null,
+      },
       ...seSegundoPlano(segundoPlano),
     });
     return Object.fromEntries(linhas.map((linha) => [linha.status, Number(linha.total)]));
@@ -857,6 +897,11 @@ export const db = {
   /** Resumo mensal de gastos (fixos + variáveis + por categoria) → Rust: resumo_mensal */
   async resumoMensal(mes: number, ano: number, segundoPlano = false): Promise<GastoResumoMensal> {
     return invoke<GastoResumoMensal>("resumo_mensal", { mes, ano, ...seSegundoPlano(segundoPlano) });
+  },
+
+  /** Total de gastos variáveis por mês entre os anos (inclusive), numa só leitura → Rust: total_variavel_por_mes */
+  async totalVariavelPorMes(anoInicio: number, anoFim: number, segundoPlano = false): Promise<{ ano: number; mes: number; total_variavel: number }[]> {
+    return invoke("total_variavel_por_mes", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Consulta a versão do schema e as migrações conhecidas/aplicadas → Rust: obter_status_schema_banco */

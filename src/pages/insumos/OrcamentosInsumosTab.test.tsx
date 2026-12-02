@@ -167,7 +167,7 @@ describe("OrcamentosInsumosTab", () => {
   it("estado vazio e erro de carga", async () => {
     mocks.listar.mockResolvedValueOnce({ items: [], total: 0 });
     const { unmount } = render(<OrcamentosInsumosTab />);
-    expect(await screen.findByText("Nenhuma venda de insumos ainda")).toBeInTheDocument();
+    expect(await screen.findByText("Nenhuma venda ainda")).toBeInTheDocument();
     unmount();
 
     mocks.listar.mockRejectedValueOnce("Falha ao consultar o banco");
