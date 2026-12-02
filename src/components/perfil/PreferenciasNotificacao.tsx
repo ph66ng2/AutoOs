@@ -1,6 +1,6 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { useAvisosDesligados } from "@/hooks/useAvisosDesligados";
+import { cn } from "@/lib/utils";
 
 const TIPOS: { tipo: string; rotulo: string; quem?: string }[] = [
   { tipo: "os-nova", rotulo: "Nova OS para mim" },
@@ -8,7 +8,7 @@ const TIPOS: { tipo: string; rotulo: string; quem?: string }[] = [
   { tipo: "pronto-parado", rotulo: "Pronto há 7 dias sem retirada" },
   { tipo: "peca-chegou", rotulo: "Peça disponível para OS aguardando peça" },
   { tipo: "estoque-baixo", rotulo: "Estoque baixo", quem: "quem cuida do estoque" },
-  { tipo: "venda-aprovada", rotulo: "Venda de insumos aprovada", quem: "quem tem ações financeiras" },
+  { tipo: "venda-aprovada", rotulo: "Venda de consumíveis aprovada", quem: "quem tem ações financeiras" },
   { tipo: "portal", rotulo: "Respostas do Portal do Cliente" },
 ];
 
@@ -32,12 +32,25 @@ export function PreferenciasNotificacao({ desligados: iniciais, onSaved }: { des
                     <span className="block text-sm font-medium">{rotulo}</span>
                     {quem && <span className="block text-xs text-muted-foreground">Chega só para {quem}.</span>}
                   </span>
-                  <Checkbox
+                  {/* Mesmo desenho do interruptor de Serviços e do Portal: liga/desliga independente, salva na hora. */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={!desligados.includes(tipo)}
                     aria-label={rotulo}
-                    checked={!desligados.includes(tipo)}
                     disabled={salvando}
-                    onCheckedChange={(ligado) => void alternar(tipo, ligado)}
-                  />
+                    onClick={() => void alternar(tipo, desligados.includes(tipo))}
+                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                  >
+                    <span className={cn("absolute inset-0 rounded-full transition-colors duration-rapida", desligados.includes(tipo) ? "bg-track" : "bg-primary")} aria-hidden="true" />
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "relative inline-block h-5 w-5 rounded-full bg-card shadow-sm transition-transform duration-rapida ease-saida",
+                        desligados.includes(tipo) ? "translate-x-0.5" : "translate-x-5",
+                      )}
+                    />
+                  </button>
                 </label>
               </li>
             ))}

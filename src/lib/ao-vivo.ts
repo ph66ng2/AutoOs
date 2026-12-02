@@ -95,6 +95,54 @@ export function calcularDestaques<T>(
   return destaques;
 }
 
+/** Mesmos campos com os mesmos valores (comparação rasa: valores que não são primitivos, por referência). */
+export function mesmoConteudoRaso(a: object, b: object): boolean {
+  if (a === b) return true;
+  const ca = Object.keys(a);
+  if (ca.length !== Object.keys(b).length) return false;
+  for (const campo of ca) {
+    if (!Object.prototype.hasOwnProperty.call(b, campo)) return false;
+    if (!Object.is((a as Record<string, unknown>)[campo], (b as Record<string, unknown>)[campo])) return false;
+  }
+  return true;
+}
+
+/**
+ * Lista recarregada reaproveitando os objetos da anterior que não mudaram (mesma chave, mesmo
+ * conteúdo raso). Se nada mudou nem de ordem, devolve a própria `antes`: o setState não
+ * re-renderiza e as linhas memoizadas só renderizam o que mudou de fato. O(n) com um Map.
+ */
+export function reaproveitarIguais<T extends object>(
+  antes: readonly T[],
+  depois: readonly T[],
+  chave: (item: T) => number | string | null | undefined,
+): readonly T[] {
+  if (antes === depois || antes.length === 0) return depois;
+  const porChave = new Map<number | string, T>();
+  for (const item of antes) {
+    const id = chave(item);
+    if (id != null) porChave.set(id, item);
+  }
+  let tudoIgual = antes.length === depois.length;
+  const saida = depois.map((item, indice) => {
+    const id = chave(item);
+    const anterior = id != null ? porChave.get(id) : undefined;
+    const final = anterior && mesmoConteudoRaso(anterior, item) ? anterior : item;
+    if (final !== antes[indice]) tudoIgual = false;
+    return final;
+  });
+  return tudoIgual ? antes : saida;
+}
+
+/** Mesmas chaves com os mesmos números (contagens das pílulas): devolve a anterior se nada mudou. */
+export function reaproveitarContagens(
+  antes: Record<string, number> | null,
+  depois: Record<string, number> | null,
+): Record<string, number> | null {
+  if (!antes || !depois) return depois;
+  return mesmoConteudoRaso(antes, depois) ? antes : depois;
+}
+
 /**
  * Classes da linha destacada: o fundo some devagar. A nova ganha também um feixe de luz que a
  * atravessa uma vez (`destaque-novo`, em index.css); o deslize da lista fica com `useDeslizeDaLista`.

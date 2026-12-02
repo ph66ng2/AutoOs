@@ -197,6 +197,60 @@ fn add_equipment_filters(
     }
 }
 
+/// Período por data de entrada (inclusive nas duas pontas), em YYYY-MM-DD. Sem as duas, não filtra.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct PeriodoEntrada {
+    pub de: Option<String>,
+    pub ate: Option<String>,
+}
+
+fn data_iso_valida(valor: &str) -> bool {
+    let b = valor.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    if !valor.chars().enumerate().all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit()) {
+        return false;
+    }
+    chrono::NaiveDate::parse_from_str(valor, "%Y-%m-%d").is_ok()
+}
+
+impl PeriodoEntrada {
+    /// Valida as datas vindas da tela: formato YYYY-MM-DD e início antes do fim.
+    pub(crate) fn de_entrada(de: Option<String>, ate: Option<String>) -> Result<Self, String> {
+        let limpar = |valor: Option<String>| valor.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let (de, ate) = (limpar(de), limpar(ate));
+        for valor in [&de, &ate].into_iter().flatten() {
+            if !data_iso_valida(valor) {
+                return Err(format!("Data de entrada inválida no filtro: {valor}"));
+            }
+        }
+        if let (Some(inicio), Some(fim)) = (&de, &ate) {
+            if inicio > fim {
+                return Err("No filtro de período, a data inicial vem depois da final.".to_string());
+            }
+        }
+        Ok(Self { de, ate })
+    }
+}
+
+/// `data_entrada` é TEXT: ISO (com ou sem hora) ou dd/mm/aaaa dos legados. Outros formatos ficam
+/// fora quando há período (não dá para dizer em que dia entraram).
+const DATA_ENTRADA_ISO_SQL: &str = "(CASE
+      WHEN BTRIM(COALESCE(data_entrada, '')) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN LEFT(BTRIM(data_entrada), 10)
+      WHEN BTRIM(COALESCE(data_entrada, '')) ~ '^[0-9]{2}/[0-9]{2}/[0-9]{4}' THEN
+        SUBSTRING(BTRIM(data_entrada) FROM 7 FOR 4) || '-' || SUBSTRING(BTRIM(data_entrada) FROM 4 FOR 2) || '-' || SUBSTRING(BTRIM(data_entrada) FROM 1 FOR 2)
+    END)";
+
+fn add_entrada_filter(query: &mut QueryBuilder<Postgres>, periodo: &PeriodoEntrada) {
+    if let Some(de) = &periodo.de {
+        query.push(" AND ").push(DATA_ENTRADA_ISO_SQL).push(" >= ").push_bind(de.clone());
+    }
+    if let Some(ate) = &periodo.ate {
+        query.push(" AND ").push(DATA_ENTRADA_ISO_SQL).push(" <= ").push_bind(ate.clone());
+    }
+}
+
 fn equipment_order_clause(ordenacao: Option<&str>) -> &'static str {
     match ordenacao {
         Some("CADASTRO_RECENTE") => " ORDER BY criado_em DESC NULLS LAST, id DESC",
@@ -215,7 +269,7 @@ pub(crate) async fn query_equipment_page_on_connection(
     ordenacao: Option<&str>,
     page_size: i32,
 ) -> Result<PaginatedResult<EquipamentoRow>, String> {
-    query_equipment_page_filtered(connection, empresa_id, page, busca, status, None, ordenacao, page_size).await
+    query_equipment_page_filtered(connection, empresa_id, page, busca, status, None, &PeriodoEntrada::default(), ordenacao, page_size).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -226,11 +280,13 @@ pub(crate) async fn query_equipment_page_filtered(
     busca: Option<&str>,
     status: Option<&str>,
     tecnico: Option<&str>,
+    entrada: &PeriodoEntrada,
     ordenacao: Option<&str>,
     page_size: i32,
 ) -> Result<PaginatedResult<EquipamentoRow>, String> {
     let mut count_query = QueryBuilder::<Postgres>::new("SELECT COUNT(*) FROM equipamentos");
     add_equipment_filters(&mut count_query, empresa_id, busca, status, tecnico);
+    add_entrada_filter(&mut count_query, entrada);
     let total = count_query
         .build_query_scalar::<i64>()
         .fetch_one(&mut *connection)
@@ -240,6 +296,7 @@ pub(crate) async fn query_equipment_page_filtered(
     let safe_page = page.unwrap_or(0).max(0) as i64;
     let mut items_query = QueryBuilder::<Postgres>::new(EQUIPAMENTO_SELECT);
     add_equipment_filters(&mut items_query, empresa_id, busca, status, tecnico);
+    add_entrada_filter(&mut items_query, entrada);
     items_query
         .push(equipment_order_clause(ordenacao))
         .push(" LIMIT ")
@@ -632,17 +689,9 @@ pub(crate) async fn listar_equipamentos_on_connection(
     Ok(rows)
 }
 
-/// Aprovação de uma OS para o faturado de Finanças: só os campos que o cálculo usa.
-#[derive(Debug, serde::Serialize, sqlx::FromRow)]
-pub struct ReceitaAprovadaRow {
-    pub data_aprovacao: Option<String>,
-    pub valor_orcamento: Option<f64>,
-    pub valor_final: Option<f64>,
-}
-
-/// Faixa de anos (texto de 4 dígitos) para filtrar `data_aprovacao`, que é TEXT em formatos
-/// variados: a comparação por prefixo não converte nada, então um valor legado estranho não
-/// derruba a consulta (o frontend descarta o que não for data).
+/// Faixa de anos (texto de 4 dígitos) para filtrar datas TEXT em formatos variados: a
+/// comparação por prefixo não converte nada, então um valor legado estranho não derruba a
+/// consulta (o frontend descarta o que não for data).
 pub(crate) fn faixa_de_anos_receita(ano_inicio: i32, ano_fim: i32) -> Result<(String, String), String> {
     if !(1900..=9999).contains(&ano_inicio) || !(1900..=9999).contains(&ano_fim) || ano_inicio > ano_fim {
         return Err("Período inválido para o faturado.".to_string());
@@ -650,57 +699,17 @@ pub(crate) fn faixa_de_anos_receita(ano_inicio: i32, ano_fim: i32) -> Result<(St
     Ok((format!("{ano_inicio:04}"), format!("{ano_fim:04}")))
 }
 
-/// Todas as OS aprovadas da empresa da sessão com aprovação entre `ano_inicio` e `ano_fim`
-/// (inclusive), sem paginação: o saldo de Finanças não pode depender das últimas 50 OS.
-/// O valor segue o de `EQUIPAMENTO_SELECT` (orçamento, ou o custo da última verificação).
-#[tauri::command]
-#[instrument(skip_all, fields(ano_inicio = ano_inicio, ano_fim = ano_fim))]
-pub async fn listar_receita_aprovada(
-    ano_inicio: i32,
-    ano_fim: i32,
-    segundo_plano: Option<bool>,
-) -> Result<Vec<ReceitaAprovadaRow>, String> {
-    super::auth::require_permission_para_leitura(super::auth::PERMISSION_VIEW_EXPENSES, segundo_plano)?;
-    let (inicio, fim) = faixa_de_anos_receita(ano_inicio, ano_fim)?;
-    let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
-    sqlx::query_as::<_, ReceitaAprovadaRow>(
-        "SELECT data_aprovacao,
-                COALESCE(
-                    valor_orcamento,
-                    (SELECT v.custo_total FROM verificacoes v
-                      WHERE v.equipamento_id = equipamentos.id
-                      ORDER BY v.id DESC LIMIT 1)
-                )::FLOAT8 AS valor_orcamento,
-                valor_final::FLOAT8 AS valor_final
-           FROM equipamentos
-          WHERE empresa_id = $1
-            AND data_aprovacao IS NOT NULL
-            AND LEFT(BTRIM(data_aprovacao), 4) BETWEEN $2 AND $3",
-    )
-    .bind(empresa_id)
-    .bind(inicio)
-    .bind(fim)
-    .fetch_all(&pool)
-    .await
-    .map_err(|e| {
-        error!("Erro ao listar o faturado: {}", e);
-        super::operator_errors::mapear_erro_sql(e)
-    })
-}
-
-/// Datas de uma OS para o "Movimento da bancada" do Início: só o que a contagem usa.
+/// Totais por data original. A data ainda precisa ser interpretada no fuso da operação.
 #[derive(Debug, serde::Serialize, sqlx::FromRow)]
 pub struct MovimentoBancadaRow {
-    pub status: String,
-    pub data_entrada: Option<String>,
-    pub data_saida: Option<String>,
-    pub data_reprovacao: Option<String>,
+    pub data: String,
+    pub entraram: i64,
+    pub entregues: i64,
+    pub reprovados: i64,
 }
 
-/// Entradas, entregas e reprovações da empresa da sessão com alguma dessas datas entre
-/// `ano_inicio` e `ano_fim` (inclusive), sem paginação: o Início não pode contar só as
-/// últimas 50 OS. O mês no fuso da operação é calculado no frontend (`movimentoDaBancada`).
+/// Entradas, entregas e reprovações da empresa da sessão, agrupadas por data antes do IPC.
+/// Mantém o mesmo recorte pela data gravada; o mês operacional é resolvido no frontend.
 #[tauri::command]
 #[instrument(skip_all, fields(ano_inicio = ano_inicio, ano_fim = ano_fim))]
 pub async fn listar_movimento_bancada(
@@ -712,12 +721,22 @@ pub async fn listar_movimento_bancada(
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
     sqlx::query_as::<_, MovimentoBancadaRow>(
-        "SELECT COALESCE(status, '') AS status, data_entrada, data_saida, data_reprovacao
+        "SELECT movimento.data,
+                COUNT(*) FILTER (WHERE movimento.tipo = 'entrada') AS entraram,
+                COUNT(*) FILTER (WHERE movimento.tipo = 'entrega') AS entregues,
+                COUNT(*) FILTER (WHERE movimento.tipo = 'reprovacao') AS reprovados
            FROM equipamentos
+           CROSS JOIN LATERAL (VALUES
+                ('entrada', data_entrada),
+                ('entrega', CASE WHEN status = 'ENTREGUE' THEN data_saida END),
+                ('reprovacao', data_reprovacao)
+           ) AS movimento(tipo, data)
           WHERE empresa_id = $1
             AND (LEFT(BTRIM(COALESCE(data_entrada, '')), 4) BETWEEN $2 AND $3
               OR LEFT(BTRIM(COALESCE(data_saida, '')), 4) BETWEEN $2 AND $3
-              OR LEFT(BTRIM(COALESCE(data_reprovacao, '')), 4) BETWEEN $2 AND $3)",
+              OR LEFT(BTRIM(COALESCE(data_reprovacao, '')), 4) BETWEEN $2 AND $3)
+            AND movimento.data IS NOT NULL AND movimento.data <> ''
+          GROUP BY movimento.data",
     )
     .bind(empresa_id)
     .bind(inicio)
@@ -735,22 +754,26 @@ const LIMITE_EQUIPAMENTOS_CLIENTE: i64 = 200;
 
 /// Lista os equipamentos de um cliente pelo `cliente_id`. Equipamentos antigos sem
 /// `cliente_id` entram apenas se o `cliente_nome` gravado for igual (sem diferenciar
-/// maiúsculas) a um dos `nomes` informados. Sem `completo`, traz só as 200 OS mais
-/// recentes (painel de Clientes, seletor da Nova entrada); com `completo = true`, traz o
-/// histórico inteiro, para a tela que soma passagens e serviços por aparelho.
+/// maiúsculas) a um dos `nomes` informados. Traz as 200 OS mais recentes para
+/// o painel de Clientes e o seletor da Nova entrada.
 #[tauri::command]
 #[instrument(skip_all, fields(cliente_id = cliente_id))]
 pub async fn listar_equipamentos_cliente(
     cliente_id: i32,
     nomes: Option<Vec<String>>,
-    completo: Option<bool>,
     segundo_plano: Option<bool>,
 ) -> Result<Vec<EquipamentoRow>, String> {
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
     let mut connection = pool.acquire().await.map_err(super::operator_errors::mapear_erro_sql)?;
-    let limite = if completo.unwrap_or(false) { None } else { Some(LIMITE_EQUIPAMENTOS_CLIENTE) };
-    listar_equipamentos_cliente_on_connection(&mut connection, empresa_id, cliente_id, nomes.unwrap_or_default(), limite).await
+    listar_equipamentos_cliente_on_connection(
+        &mut connection,
+        empresa_id,
+        cliente_id,
+        nomes.unwrap_or_default(),
+        Some(LIMITE_EQUIPAMENTOS_CLIENTE),
+    )
+    .await
 }
 
 fn consulta_equipamentos_cliente(
@@ -807,8 +830,11 @@ pub async fn listar_equipamentos_paginados(
     status: Option<String>,
     ordenacao: Option<String>,
     tecnico: Option<String>,
+    entrada_de: Option<String>,
+    entrada_ate: Option<String>,
     segundo_plano: Option<bool>,
 ) -> Result<PaginatedResult<EquipamentoRow>, String> {
+    let entrada = PeriodoEntrada::de_entrada(entrada_de, entrada_ate)?;
     let pool = get_pool().await.map_err(|error| error.to_string())?;
     let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
     let mut connection = pool.acquire().await.map_err(super::operator_errors::mapear_erro_sql)?;
@@ -819,6 +845,7 @@ pub async fn listar_equipamentos_paginados(
         busca.as_deref(),
         status.as_deref(),
         tecnico.as_deref(),
+        &entrada,
         ordenacao.as_deref(),
         UI_PAGE_SIZE,
     )
@@ -831,12 +858,16 @@ pub async fn listar_equipamentos_paginados(
 pub async fn contar_equipamentos_por_status(
     busca: Option<String>,
     tecnico: Option<String>,
+    entrada_de: Option<String>,
+    entrada_ate: Option<String>,
     segundo_plano: Option<bool>,
 ) -> Result<Vec<ContagemStatusRow>, String> {
+    let entrada = PeriodoEntrada::de_entrada(entrada_de, entrada_ate)?;
     let pool = get_pool().await.map_err(|error| error.to_string())?;
     let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
     let mut query = QueryBuilder::<Postgres>::new("SELECT COALESCE(status, '') AS status, COUNT(*) AS total FROM equipamentos");
     add_equipment_filters(&mut query, empresa_id, busca.as_deref(), None, tecnico.as_deref());
+    add_entrada_filter(&mut query, &entrada);
     query.push(" GROUP BY status");
     query
         .build_query_as::<ContagemStatusRow>()
@@ -1727,6 +1758,33 @@ pub async fn aprovar_orcamento(input: AprovarOrcamentoInput) -> Result<Equipamen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodo_de_entrada_valida_formato_e_ordem() {
+        assert_eq!(PeriodoEntrada::de_entrada(None, Some(" ".into())).unwrap(), PeriodoEntrada::default());
+        let p = PeriodoEntrada::de_entrada(Some("2026-11-01".into()), Some("2026-11-30".into())).unwrap();
+        assert_eq!(p.de.as_deref(), Some("2026-11-01"));
+        assert_eq!(p.ate.as_deref(), Some("2026-11-30"));
+        assert!(PeriodoEntrada::de_entrada(Some("2026-11-30".into()), Some("2026-11-01".into())).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("01/11/2026".into()), None).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("2026-13-01".into()), None).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("2026-02-31".into()), None).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("2026-02-29".into()), None).is_err());
+        assert!(PeriodoEntrada::de_entrada(Some("2028-02-29".into()), None).is_ok());
+        assert!(PeriodoEntrada::de_entrada(Some("2026-11-01'; --".into()), None).is_err());
+    }
+
+    #[test]
+    fn periodo_de_entrada_entra_no_sql_como_parametro() {
+        let mut q = QueryBuilder::<Postgres>::new("SELECT 1 FROM equipamentos WHERE true");
+        add_entrada_filter(&mut q, &PeriodoEntrada { de: Some("2026-11-01".into()), ate: Some("2026-11-30".into()) });
+        let sql = q.sql().as_str().to_string();
+        assert!(sql.contains(">= $1") && sql.contains("<= $2"));
+        assert!(!sql.contains("2026-11"));
+        let mut vazio = QueryBuilder::<Postgres>::new("SELECT 1");
+        add_entrada_filter(&mut vazio, &PeriodoEntrada::default());
+        assert_eq!(vazio.sql().as_str(), "SELECT 1");
+    }
 
     #[test]
     fn faixa_de_anos_do_faturado_e_texto_de_quatro_digitos() {

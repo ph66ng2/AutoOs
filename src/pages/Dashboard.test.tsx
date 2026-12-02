@@ -24,6 +24,8 @@ vi.mock("recharts", async (original) => {
 import Dashboard from "./Dashboard";
 
 beforeAll(() => {
+  HTMLElement.prototype.hasPointerCapture = () => false;
+  HTMLElement.prototype.scrollIntoView = () => undefined;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-22T12:00:00"));
 });
@@ -41,12 +43,28 @@ beforeEach(() => {
     APROVADO: 4, EM_MANUTENCAO: 2, AGUARDANDO_PECA: 3, PRONTO: 5, ENTREGUE: 40, ABANDONADO: 1,
   });
   mocks.db.listarMovimentoBancada.mockResolvedValue([
-    { status: "ENTREGUE", data_entrada: "2026-11-01", data_saida: "2026-11-22 11:36:00.123456+00", data_reprovacao: null },
-    { status: "REPROVADO", data_entrada: "2026-11-02", data_saida: null, data_reprovacao: "2026-11-10 10:00:00+00" },
+    { data: "2026-11-22", entraram: 2, entregues: 0, reprovados: 0 },
+    { data: "2026-11-22 11:36:00.123456+00", entraram: 0, entregues: 1, reprovados: 0 },
+    { data: "2026-11-10 10:00:00+00", entraram: 0, entregues: 0, reprovados: 1 },
   ]);
 });
 
 describe("Início", () => {
+  it("mostra os indicadores antes de concluir a leitura de estoque", async () => {
+    let concluirEstoque: (valor: []) => void = () => undefined;
+    mocks.db.listarProdutos.mockImplementationOnce(() => new Promise((resolve) => {
+      concluirEstoque = resolve;
+    }));
+    render(<Dashboard />);
+
+    expect(await screen.findByRole("button", { name: /Aguardando aprovação/ })).toHaveTextContent("12");
+    expect(screen.getByLabelText("Carregando o estoque")).toBeInTheDocument();
+    expect(screen.queryByText("Nenhum item com estoque baixo.")).not.toBeInTheDocument();
+
+    await act(async () => { concluirEstoque([]); });
+    expect(screen.getByText("Nenhum item com estoque baixo.")).toBeInTheDocument();
+  });
+
   it("conta pelas mesmas contagens por status das pílulas, não pela lista de 50", async () => {
     render(<Dashboard />);
     const aprovacao = await screen.findByRole("button", { name: /Aguardando aprovação/ });
@@ -55,7 +73,8 @@ describe("Início", () => {
     expect(screen.getByRole("button", { name: /Aguardando peça/ })).toHaveTextContent("3");
     // Em atendimento: tudo menos Entregue e Abandonado.
     expect(screen.getByRole("button", { name: /Em atendimento/ })).toHaveTextContent("32");
-    expect(mocks.db.listarMovimentoBancada).toHaveBeenCalledWith(2024, 2027, false);
+    expect(await screen.findByText("2 entraram hoje")).toBeInTheDocument();
+    expect(mocks.db.listarMovimentoBancada).toHaveBeenCalledWith(2023, 2027, false);
   });
 
   it("entregas e reprovações do mês vêm das datas de todas as OS", async () => {
@@ -132,5 +151,41 @@ describe("Início", () => {
     expect(mocks.db.contarEquipamentosPorStatus).toHaveBeenCalledTimes(2);
     expect(mocks.db.contarEquipamentosPorStatus).toHaveBeenLastCalledWith(undefined, undefined, true);
     expect(await screen.findByRole("button", { name: /Aguardando aprovação/ })).toHaveTextContent("9");
+  });
+
+  it("em novembro de 2026 o gráfico para em novembro e o ano está no título do painel", async () => {
+    render(<Dashboard />);
+    expect(await screen.findByText("Movimento da bancada em 2026")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Movimento da bancada, Jan a Nov de 2026" })).toBeInTheDocument();
+  });
+
+  it("o seletor lista os anos do mais novo ao mais antigo, sem dezembro de 2026", async () => {
+    render(<Dashboard />);
+    await userEvent.click(await screen.findByRole("combobox", { name: "Mês" }));
+    const opcoes = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(opcoes[0]).toBe("Novembro, 2026");
+    expect(opcoes).not.toContain("Dezembro, 2026");
+    expect(opcoes.indexOf("Janeiro, 2026")).toBe(10);
+    expect(opcoes[11]).toBe("Dezembro, 2025");
+    expect(opcoes.at(-1)).toBe("Janeiro, 2024");
+    await userEvent.click(screen.getByRole("option", { name: "Dezembro, 2025" }));
+    expect(await screen.findByText("Movimento da bancada em 2025")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Movimento da bancada, Jan a Dez de 2025" })).toBeInTheDocument();
+  });
+
+  it("em janeiro o painel mostra só janeiro e compara com dezembro do ano anterior", async () => {
+    vi.setSystemTime(new Date("2026-01-05T03:00:00"));
+    mocks.db.listarMovimentoBancada.mockResolvedValue([
+      { data: "2025-12-20", entraram: 1, entregues: 0, reprovados: 0 },
+      { data: "2026-01-02", entraram: 2, entregues: 0, reprovados: 0 },
+    ]);
+    try {
+      render(<Dashboard />);
+      expect(await screen.findByText("Movimento da bancada em 2026")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Movimento da bancada, Jan a Jan de 2026" })).toBeInTheDocument();
+      expect(screen.getByText("Entraram em janeiro").parentElement).toHaveTextContent("2+100%");
+    } finally {
+      vi.setSystemTime(new Date("2026-11-22T12:00:00"));
+    }
   });
 });

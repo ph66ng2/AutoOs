@@ -1,3 +1,4 @@
+import { preparoDoStatus } from "./preparo-desbloqueio";
 /** Demonstration-only IPC for the team UI. Never used by production builds. */
 import { invoke as baseInvoke } from "./tauri-core";
 import { SENSITIVE_PERMISSIONS, type SecurityProfile, type SecurityProfileInput } from "../../src/types";
@@ -21,6 +22,7 @@ let active = profiles[0];
 function status() { return { pin_configured: active.pin_configured, unlocked: true, active_profile_id: active.id, active_profile_name: active.nome, active_role: active.role, permissions: active.permissions, can_manage_profiles: active.permissions.includes("MANAGE_PROFILES"), expires_at: null, profiles: profiles.filter(p => p.ativo) }; }
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (command === "unlock_sensitive_access") return structuredClone(status()) as T;
+  if (command === "preparar_desbloqueio") return preparoDoStatus(status()) as T;
   if (command === "get_sensitive_access_status") return structuredClone(status()) as T;
   if (command === "list_security_profiles") return structuredClone(profiles) as T;
   if (command === "listar_tecnicos_da_empresa") return structuredClone(profiles.filter(p => p.ativo && p.atende_tecnico)) as T;

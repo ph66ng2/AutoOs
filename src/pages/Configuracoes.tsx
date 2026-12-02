@@ -25,7 +25,7 @@ import { useForm, useWatch } from "react-hook-form";
 import { EscopoAvisoAoSair, useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import { useEscSai } from "@/hooks/useEscSai";
 import { toast } from "sonner";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TabsContent, Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { db } from "@/lib/db";
 import { SmtpConfigService } from "@/lib/smtp-config";
 import { WhatsappConfigService } from "@/lib/whatsapp-config";
@@ -44,7 +44,7 @@ import { ABAS_CONFIGURACOES, abasConfiguracoes, type AbaConfiguracoesId } from "
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Lock } from "lucide-react";
-import { CarregandoSkeleton, SkeletonFormulario, SkeletonPagina } from "@/components/ui/skeleton";
+import { CarregandoSkeleton, SkeletonFormulario } from "@/components/ui/skeleton";
 import {
   SENSITIVE_PERMISSIONS,
   type SensitivePermission,
@@ -300,6 +300,8 @@ export default function Configuracoes() {
   }
 
   useEffect(() => {
+    if (tab !== "smtp") return;
+    let vigente = true;
     async function loadConfig() {
       if (!canConfigureSmtp) {
         setLoading(false);
@@ -310,24 +312,29 @@ export default function Configuracoes() {
 
       try {
         const config = await SmtpConfigService.buscar();
+        if (!vigente) return;
         const valores = config ?? SMTP_DEFAULTS;
         setSmtpSalvo(valores);
         resetSmtp({ ...valores, password: "" });
         setHasPassword(!!config?.has_password);
       } catch (error) {
+        if (!vigente) return;
         console.error("Erro ao carregar config SMTP:", error);
         setSmtpSalvo(SMTP_DEFAULTS);
         resetSmtp({ ...SMTP_DEFAULTS, password: "" });
         setHasPassword(false);
       } finally {
-        setLoading(false);
+        if (vigente) setLoading(false);
       }
     }
 
     void loadConfig();
-  }, [canConfigureSmtp, resetSmtp, accessStatus?.active_profile_id]);
+    return () => { vigente = false; };
+  }, [tab, canConfigureSmtp, resetSmtp, accessStatus?.active_profile_id]);
 
   useEffect(() => {
+    if (tab !== "smtp") return;
+    let vigente = true;
     async function loadWhatsappConfig() {
       if (!canConfigureWhatsapp) {
         setWhatsappLoading(false);
@@ -338,6 +345,7 @@ export default function Configuracoes() {
 
       try {
         const config = await WhatsappConfigService.buscar();
+        if (!vigente) return;
         if (config) {
           setWhatsappValue("provider", config.provider);
           setWhatsappValue("api_url", config.api_url);
@@ -345,16 +353,20 @@ export default function Configuracoes() {
           setWhatsappHasToken(!!config.has_token);
         }
       } catch (error) {
+        if (!vigente) return;
         console.error("Erro ao carregar config WhatsApp:", error);
       } finally {
-        setWhatsappLoading(false);
+        if (vigente) setWhatsappLoading(false);
       }
     }
 
     void loadWhatsappConfig();
-  }, [canConfigureWhatsapp, setWhatsappValue, accessStatus?.active_profile_id]);
+    return () => { vigente = false; };
+  }, [tab, canConfigureWhatsapp, setWhatsappValue, accessStatus?.active_profile_id]);
 
   useEffect(() => {
+    if (tab !== "smtp") return;
+    let vigente = true;
     async function loadPhotoTunnelConfig() {
       if (!canConfigurePhotoTunnel) {
         setPhotoTunnelLoading(false);
@@ -365,21 +377,24 @@ export default function Configuracoes() {
 
       try {
         const config = await PhotoTunnelConfigService.buscar();
+        if (!vigente) return;
         setPhotoTunnelHasToken(!!config?.has_token);
         setPhotoTunnelEnvOverride(!!config?.env_override);
         setPhotoTunnelPublicHost(config?.public_host || "fotos.bmitag.com.br");
         setPhotoTunnelToken("");
       } catch (error) {
+        if (!vigente) return;
         console.error("Erro ao carregar config do tunel de fotos:", error);
         setPhotoTunnelHasToken(false);
         setPhotoTunnelEnvOverride(false);
       } finally {
-        setPhotoTunnelLoading(false);
+        if (vigente) setPhotoTunnelLoading(false);
       }
     }
 
     void loadPhotoTunnelConfig();
-  }, [canConfigurePhotoTunnel, accessStatus?.active_profile_id]);
+    return () => { vigente = false; };
+  }, [tab, canConfigurePhotoTunnel, accessStatus?.active_profile_id]);
 
   // Aba pedida no endereço (/configuracoes?aba=portal), se o perfil puder vê-la.
   const location = useLocation();
@@ -421,36 +436,36 @@ export default function Configuracoes() {
   }, [managedProfile?.id, setSecurityMessage]);
 
   useEffect(() => {
-    void loadAuditEvents();
-  }, [canManageProfiles, accessStatus?.active_profile_id]);
+    if (tab === "observabilidade" || tab === "seguranca") void loadAuditEvents();
+  }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
   useEffect(() => {
-    void loadProfilesCatalog();
-  }, [canManageProfiles, accessStatus?.active_profile_id]);
-
-  useEffect(() => {
-    if (!canManageProfiles) {
-      return;
-    }
-
-    void loadSchemaStatus();
-  }, [canManageProfiles]);
-
-  useEffect(() => {
-    void loadBackupToolsStatus();
-  }, [canManageProfiles, accessStatus?.active_profile_id]);
-
-  useEffect(() => {
-    void loadSupportStatus();
-  }, [canManageProfiles, accessStatus?.active_profile_id]);
+    if (tab === "seguranca") void loadProfilesCatalog();
+  }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
   useEffect(() => {
     if (!canManageProfiles) {
       return;
     }
 
-    void loadInactivityConfig();
-  }, [canManageProfiles, accessStatus?.active_profile_id]);
+    if (tab === "infra") void loadSchemaStatus();
+  }, [tab, canManageProfiles]);
+
+  useEffect(() => {
+    if (tab === "infra") void loadBackupToolsStatus();
+  }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
+
+  useEffect(() => {
+    if (tab === "observabilidade") void loadSupportStatus();
+  }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
+
+  useEffect(() => {
+    if (!canManageProfiles) {
+      return;
+    }
+
+    if (tab === "seguranca") void loadInactivityConfig();
+  }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
   async function onSubmit(values: SmtpFormValues) {
     if (!smtpEditUnlocked) {
@@ -756,13 +771,8 @@ export default function Configuracoes() {
     await atualizarEstadoSeguranca();
   }
 
-  if ((canConfigureSmtp && loading) || (canConfigureWhatsapp && whatsappLoading) || (canConfigurePhotoTunnel && photoTunnelLoading)) {
-    return (
-      <CarregandoSkeleton rotulo="Carregando configurações">
-        <SkeletonPagina><div className="space-y-4 rounded-xl border p-5"><SkeletonFormulario campos={6} /></div></SkeletonPagina>
-      </CarregandoSkeleton>
-    );
-  }
+  const integracoesCarregando = (canConfigureSmtp && loading) ||
+    (canConfigureWhatsapp && whatsappLoading) || (canConfigurePhotoTunnel && photoTunnelLoading);
 
   return (
     <EscopoAvisoAoSair aviso={avisoAoSair}>
@@ -817,7 +827,11 @@ export default function Configuracoes() {
 
         <ConfiguracoesTabGeral conectado={!connectionUnavailable} />
 
-        <ConfiguracoesTabIntegracoes
+        {tab === "smtp" && integracoesCarregando ? (
+          <TabsContent value="smtp" className="p-5">
+            <CarregandoSkeleton rotulo="Carregando integrações"><SkeletonFormulario campos={6} /></CarregandoSkeleton>
+          </TabsContent>
+        ) : tab === "smtp" && <ConfiguracoesTabIntegracoes
           key={integracoesDescartadas}
           canConfigureSmtp={canConfigureSmtp}
           canConfigureWhatsapp={canConfigureWhatsapp}
@@ -847,7 +861,7 @@ export default function Configuracoes() {
           photoTunnelPublicHost={photoTunnelPublicHost}
           resumoSmtp={smtpSalvo}
           whatsappUrl={watchWhatsapp("api_url")}
-        />
+        />}
 
         {abas.portal && <ConfiguracoesTabPortal />}
 

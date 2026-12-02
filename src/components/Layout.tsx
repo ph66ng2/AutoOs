@@ -15,6 +15,7 @@ import { db } from "@/lib/db";
  */
 
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { precarregarRota } from "@/lib/precarga-rotas";
 import {
   Menu,
   X,
@@ -36,6 +37,7 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import { BuscaGlobal } from "@/components/busca/BuscaGlobal";
 import type { TelaBuscavel } from "@/hooks/useBuscaGlobal";
 import { AjudaAtalhos } from "@/components/busca/AjudaAtalhos";
+import { TransicaoPagina } from "@/components/TransicaoPagina";
 import { useAtalhosGlobais } from "@/hooks/useAtalhosGlobais";
 import { useRotuloCabe } from "@/hooks/useRotuloCabe";
 import { cn } from "@/lib/utils";
@@ -76,7 +78,7 @@ const navGroups: { titulo?: string; itens: NavItem[] }[] = [
     itens: [
       { label: "Equipamentos", path: "/equipamentos", icon: EquipamentosIcon },
       { label: "Clientes", path: "/clientes", icon: ClientesIcon },
-      { label: "Vendas de insumos", path: "/vendas", icon: VendasIcon },
+      { label: "Venda de consumíveis", path: "/vendas", icon: VendasIcon },
     ],
   },
   {
@@ -199,14 +201,14 @@ export function Layout() {
     abrirAjuda: () => setAjudaAberta(true),
     // A Nova entrada é página: Cancelar e salvar voltam para a tela em que a pessoa estava.
     bloquear: () => { if (status?.unlocked) void lockSensitiveAccess(); },
-    novaEntrada: () => navigate("/equipamentos/nova", { state: { origem: `${window.location.pathname}${window.location.search}` } }),
+    novaEntrada: () => navigate("/equipamentos/nova", { state: { origem: `${window.location.pathname}${window.location.search}`, viaAtalho: true } }),
     // Mesma liberação do botão "+ Novo orçamento" de Vendas.
     novaVenda: () => {
       void ensureSensitiveAccess({
         title: "Novo orçamento de insumos",
-        description: "Informe o PIN para criar um orçamento de venda de insumos.",
+        description: "Informe o PIN para criar o orçamento.",
         permission: SENSITIVE_PERMISSIONS.FINANCIAL_ACTIONS,
-      }).then((liberado) => { if (liberado) navigate("/vendas/novo"); });
+      }).then((liberado) => { if (liberado) navigate("/vendas/novo", { state: { viaAtalho: true } }); });
     },
   });
   // `rodape`: item do pé do menu (Configurações), que divide a linha com Balcão e o sino. Sem a
@@ -221,6 +223,9 @@ export function Layout() {
         aria-label={item.label}
         title={soIcone ? item.label : undefined}
         data-tour={`nav-${item.path}`}
+        // Adianta o pedaço da tela antes do clique (no app pronto já costuma estar carregado).
+        onPointerEnter={() => void precarregarRota(item.path)}
+        onFocus={() => void precarregarRota(item.path)}
         onClick={() => {
           setMobileOpen(false);
           if (item.modo) setAppMode(item.modo);
@@ -456,7 +461,7 @@ export function Layout() {
         )}
         <div className="mx-auto max-w-7xl p-4 md:p-6">
           <Suspense fallback={<CarregandoSkeleton rotulo="Carregando página"><SkeletonPagina /></CarregandoSkeleton>}>
-            <Outlet />
+            <TransicaoPagina><Outlet /></TransicaoPagina>
           </Suspense>
         </div>
       </main>

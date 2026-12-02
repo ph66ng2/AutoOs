@@ -27,9 +27,12 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { emitirOrcamentoPublicado, type ReferenciaPdfPortal } from "@/lib/portal-documentos";
 import { withSensitiveAccessRetry } from "@/lib/sensitive-action-retry";
 import { reportarFalhaDeComando } from "@/lib/database-health";
+import type { MovimentoBancadaData } from "@/lib/inicio";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
+  MesFinancasLido,
+  CargaFinancas,
   DatabaseInitError,
   AjusteOrcamentoInput,
   AlertaPortal,
@@ -62,10 +65,11 @@ import type {
   DatabaseSchemaStatus,
   Equipamento,
   EquipamentoHistoricoEvento,
+  PaginaHistoricoCliente,
+  PaginaPassagensCliente,
   EquipamentoImagem,
   EquipamentoImagemInput,
   GastoFixo,
-  GastoResumoMensal,
   GastoVariavel,
   GastoVariavelInput,
   ImageMigrationResult,
@@ -107,6 +111,13 @@ import type {
   RespostaNovaSuporte,
   ResponderChamadoInput,
   AbrirChamadoInput,
+  CodigoPrimeiroAcesso,
+  PersonalizacaoPerfilInput,
+  PreparoDesbloqueio,
+  SecurityAuditEvent,
+  SecurityProfile,
+  SecurityProfileInput,
+  SensitiveAccessStatus,
 } from "@/types";
 
 export interface ImpressoraWindows {
@@ -125,6 +136,17 @@ const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> 
     throw error;
   });
 };
+
+/** Acesso sensível sem repetição: falha volta na hora, o diálogo de PIN não abre. */
+const acessoSemRepeticao = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  (args === undefined ? tauriInvoke<T>(command) : tauriInvoke<T>(command, args)).catch((error: unknown) => {
+    reportarFalhaDeComando(command, error);
+    throw error;
+  });
+
+/** Acesso sensível com repetição: se a sessão expirou, pede o PIN uma vez e repete o comando. */
+const acessoComRepeticao = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  withSensitiveAccessRetry(() => acessoSemRepeticao<T>(command, args));
 
 /** Payload esperado pelo Rust em `criar_cliente` / `atualizar_cliente` (parâmetro `input`). */
 function clientePersistenciaParaInput(cliente: Omit<Cliente, "id">) {
@@ -157,6 +179,19 @@ function clientePersistenciaParaInput(cliente: Omit<Cliente, "id">) {
 }
 
 /** Só leva o sinal de leitura em segundo plano quando ele vale (não renovar a sessão). */
+/** Período pela data de entrada da OS (YYYY-MM-DD, as duas pontas inclusive). */
+export interface PeriodoEntrada {
+  de?: string;
+  ate?: string;
+}
+
+/** Só manda as pontas preenchidas: chamadas sem período continuam com os mesmos argumentos. */
+function argsPeriodoEntrada(periodo?: PeriodoEntrada): { entradaDe?: string; entradaAte?: string } {
+  const de = periodo?.de?.trim();
+  const ate = periodo?.ate?.trim();
+  return { ...(de ? { entradaDe: de } : {}), ...(ate ? { entradaAte: ate } : {}) };
+}
+
 function seSegundoPlano(segundoPlano: boolean): { segundoPlano?: true } {
   return segundoPlano ? { segundoPlano: true } : {};
 }
@@ -182,13 +217,18 @@ export const db = {
     return invoke<Equipamento[]>("listar_equipamentos_cliente", { clienteId, nomes, ...seSegundoPlano(segundoPlano) });
   },
 
-  /** Histórico inteiro do cliente (sem o limite de 200 OS), para somar passagens e serviços → Rust: listar_equipamentos_cliente (completo) */
-  async listarHistoricoEquipamentosCliente(clienteId: number, nomes: string[] = [], segundoPlano = false): Promise<Equipamento[]> {
-    return invoke<Equipamento[]>("listar_equipamentos_cliente", { clienteId, nomes, completo: true, ...seSegundoPlano(segundoPlano) });
+  /** Página de aparelhos e totais do histórico, resolvidos no PostgreSQL. */
+  async listarHistoricoEquipamentosCliente(clienteId: number, pagina: number, busca: string, segundoPlano = false): Promise<PaginaHistoricoCliente> {
+    return invoke<PaginaHistoricoCliente>("listar_historico_equipamentos_cliente", { clienteId, pagina, busca, ...seSegundoPlano(segundoPlano) });
   },
 
-  async listarEquipamentosPaginados(busca: string | undefined, status: string | undefined, page: number, ordenacao: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE" = "ATUALIZACAO_RECENTE", tecnico?: string, segundoPlano = false): Promise<PaginatedResult<Equipamento>> {
-    return invoke<PaginatedResult<Equipamento>>("listar_equipamentos_paginados", { busca: busca ?? null, status: status ?? null, page, ordenacao, tecnico: tecnico ?? null, ...seSegundoPlano(segundoPlano) });
+  async listarPassagensHistoricoCliente(clienteId: number, chave: string, pagina: number, segundoPlano = false): Promise<PaginaPassagensCliente> {
+    return invoke<PaginaPassagensCliente>("listar_passagens_historico_cliente", { clienteId, chave, pagina, ...seSegundoPlano(segundoPlano) });
+  },
+
+  /** `periodo`: data de entrada entre `de` e `ate` (YYYY-MM-DD, inclusive); só vai ao backend quando há alguma ponta. */
+  async listarEquipamentosPaginados(busca: string | undefined, status: string | undefined, page: number, ordenacao: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE" = "ATUALIZACAO_RECENTE", tecnico?: string, segundoPlano = false, periodo?: PeriodoEntrada): Promise<PaginatedResult<Equipamento>> {
+    return invoke<PaginatedResult<Equipamento>>("listar_equipamentos_paginados", { busca: busca ?? null, status: status ?? null, page, ordenacao, tecnico: tecnico ?? null, ...argsPeriodoEntrada(periodo), ...seSegundoPlano(segundoPlano) });
   },
 
   /** Nome da empresa da sessão (topo do menu) → Rust: obter_empresa_ativa */
@@ -197,8 +237,8 @@ export const db = {
   },
 
   /** Total por status com a mesma busca/técnico da lista (números das pílulas) → Rust: contar_equipamentos_por_status */
-  async contarEquipamentosPorStatus(busca?: string, tecnico?: string, segundoPlano = false): Promise<Record<string, number>> {
-    const linhas = await invoke<Array<{ status: string; total: number }>>("contar_equipamentos_por_status", { busca: busca ?? null, tecnico: tecnico ?? null, ...seSegundoPlano(segundoPlano) });
+  async contarEquipamentosPorStatus(busca?: string, tecnico?: string, segundoPlano = false, periodo?: PeriodoEntrada): Promise<Record<string, number>> {
+    const linhas = await invoke<Array<{ status: string; total: number }>>("contar_equipamentos_por_status", { busca: busca ?? null, tecnico: tecnico ?? null, ...argsPeriodoEntrada(periodo), ...seSegundoPlano(segundoPlano) });
     return Object.fromEntries(linhas.map((linha) => [linha.status, Number(linha.total)]));
   },
 
@@ -218,13 +258,8 @@ export const db = {
     return invoke<boolean>("copia_gerencia_da_empresa");
   },
 
-  /** Todas as OS aprovadas da empresa entre os anos (inclusive), sem paginação: faturado de Finanças. */
-  async listarReceitaAprovada(anoInicio: number, anoFim: number, segundoPlano = false): Promise<Pick<Equipamento, "data_aprovacao" | "valor_orcamento" | "valor_final">[]> {
-    return invoke("listar_receita_aprovada", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
-  },
-
-  /** Datas de entrada/entrega/reprovação de todas as OS com movimento nos anos pedidos (Início, sem paginação) → Rust: listar_movimento_bancada */
-  async listarMovimentoBancada(anoInicio: number, anoFim: number, segundoPlano = false): Promise<Pick<Equipamento, "status" | "data_entrada" | "data_saida" | "data_reprovacao">[]> {
+  /** Totais de movimento da bancada por data original nos anos pedidos → Rust: listar_movimento_bancada */
+  async listarMovimentoBancada(anoInicio: number, anoFim: number, segundoPlano = false): Promise<MovimentoBancadaData[]> {
     return invoke("listar_movimento_bancada", { anoInicio, anoFim, ...seSegundoPlano(segundoPlano) });
   },
 
@@ -525,6 +560,10 @@ export const db = {
     return resultado;
   },
 
+  async solicitarAvisoProntoGrupo(input: { equipamentos: { id: number; atualizado_em?: string }[]; cliente_id: number; telefone: string; retentar?: boolean }): Promise<ResultadoEnvioWhatsapp> {
+    return invoke<ResultadoEnvioWhatsapp>("solicitar_aviso_pronto_grupo", { input });
+  },
+
   async marcarSolicitacaoOrcamentoTratada(solicitacaoId: number): Promise<boolean> {
     return invoke<boolean>("marcar_solicitacao_orcamento_tratada", { solicitacaoId });
   },
@@ -687,15 +726,30 @@ export const db = {
         busca: filtros.busca?.trim() || null,
         page: filtros.page ?? 0,
         criado_por_profile_id: filtros.criado_por_profile_id ?? null,
+        criado_de: filtros.criado_de || null,
+        criado_ate: filtros.criado_ate || null,
       },
       ...seSegundoPlano(segundoPlano),
     });
   },
 
-  /** Total por situação com a mesma busca da lista (números das pílulas) → Rust: contar_orcamentos_insumos_por_status */
-  async contarOrcamentosInsumosPorStatus(busca?: string, segundoPlano = false, criadoPor: number | null = null): Promise<Record<string, number>> {
+  /** Total por situação com a mesma busca e período da lista (números das pílulas) → Rust: contar_orcamentos_insumos_por_status */
+  async contarOrcamentosInsumosPorStatus(
+    busca?: string,
+    segundoPlano = false,
+    criadoPor: number | null = null,
+    periodo: { criado_de?: string | null; criado_ate?: string | null } = {},
+  ): Promise<Record<string, number>> {
     const linhas = await invoke<Array<{ status: string; total: number }>>("contar_orcamentos_insumos_por_status", {
-      filtros: { status: null, cliente_id: null, busca: busca?.trim() || null, page: 0, criado_por_profile_id: criadoPor },
+      filtros: {
+        status: null,
+        cliente_id: null,
+        busca: busca?.trim() || null,
+        page: 0,
+        criado_por_profile_id: criadoPor,
+        criado_de: periodo.criado_de || null,
+        criado_ate: periodo.criado_ate || null,
+      },
       ...seSegundoPlano(segundoPlano),
     });
     return Object.fromEntries(linhas.map((linha) => [linha.status, Number(linha.total)]));
@@ -854,9 +908,14 @@ export const db = {
     return invoke<GastoVariavel>("criar_gasto_variavel", { input });
   },
 
-  /** Resumo mensal de gastos (fixos + variáveis + por categoria) → Rust: resumo_mensal */
-  async resumoMensal(mes: number, ano: number, segundoPlano = false): Promise<GastoResumoMensal> {
-    return invoke<GastoResumoMensal>("resumo_mensal", { mes, ano, ...seSegundoPlano(segundoPlano) });
+  /** Abertura de Finanças: fixos ativos, variáveis do mês e os 24 meses do ano, numa só leitura → Rust: carregar_financas */
+  async carregarFinancas(mes: number, ano: number, segundoPlano = false): Promise<CargaFinancas> {
+    return invoke<CargaFinancas>("carregar_financas", { mes, ano, ...seSegundoPlano(segundoPlano) });
+  },
+
+  /** Finanças do ano e do anterior, mês a mês (faturado de OS e consumíveis entregues, total variável), numa só leitura → Rust: resumo_financas_ano */
+  async resumoFinancasAno(ano: number, segundoPlano = false): Promise<MesFinancasLido[]> {
+    return invoke<MesFinancasLido[]>("resumo_financas_ano", { ano, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Consulta a versão do schema e as migrações conhecidas/aplicadas → Rust: obter_status_schema_banco */
@@ -1239,4 +1298,88 @@ export const db = {
       profileName: params.profileName,
     });
   },
+};
+
+/**
+ * IPCs de acesso sensível (PIN, sessão, perfis, auditoria). `sensitive-access.ts` só delega aqui.
+ * Os modos são os de antes: os métodos "sem repetição" (status, PIN, desbloqueio, bloqueio,
+ * troca de perfil ativo, personalização sem PIN, código de primeiro acesso) nunca abrem o
+ * diálogo de PIN; os demais usam `acessoComRepeticao`.
+ */
+export const dbAcesso = {
+  status: () => acessoSemRepeticao<SensitiveAccessStatus>("get_sensitive_access_status"),
+
+  prepararDesbloqueio: () => acessoSemRepeticao<PreparoDesbloqueio>("preparar_desbloqueio"),
+
+  configurarPin: (pin: string, pinAtual?: string) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("configure_sensitive_pin", { pin, currentPin: pinAtual ?? null }),
+
+  desbloquear: (pin: string) => acessoSemRepeticao<SensitiveAccessStatus>("unlock_sensitive_access", { pin }),
+
+  desbloquearSemPin: () => acessoSemRepeticao<SensitiveAccessStatus>("unlock_session_without_pin"),
+
+  bloquear: () => acessoSemRepeticao<boolean>("lock_sensitive_access"),
+
+  definirPerfilAtivo: (profileId: number, pin: string, confirmPin?: string) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("set_active_security_profile", { profileId, pin, confirmPin: confirmPin ?? null }),
+
+  ativarPerfilComCodigo: (profileId: number, codigo: string, pin: string, confirmPin: string) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("ativar_perfil_com_codigo", { profileId, codigo, pin, confirmPin }),
+
+  salvarPersonalizacaoSemPin: (input: PersonalizacaoPerfilInput) =>
+    acessoSemRepeticao<SensitiveAccessStatus>("salvar_personalizacao_perfil", { input }),
+
+  criarPerfil: (input: SecurityProfileInput, pin: string) =>
+    acessoComRepeticao<SensitiveAccessStatus>("create_security_profile", { input, pin }),
+
+  atualizarPerfil: (profileId: number, input: SecurityProfileInput, adminPin: string) =>
+    acessoComRepeticao<SensitiveAccessStatus>("update_security_profile", { profileId, input, adminPin }),
+
+  listarPerfis: (includeInactive: boolean) =>
+    acessoComRepeticao<SecurityProfile[]>("list_security_profiles", { includeInactive }),
+
+  desativarPerfil: (profileId: number) =>
+    acessoComRepeticao<SensitiveAccessStatus>("deactivate_security_profile", { profileId }),
+
+  reativarPerfil: (profileId: number) =>
+    acessoComRepeticao<SensitiveAccessStatus>("reactivate_security_profile", { profileId }),
+
+  deletarPerfil: (profileId: number, adminPin: string, dbCreds: { host: string; port: number; database: string; username: string; password: string }) =>
+    acessoComRepeticao<boolean>("deletar_perfil", {
+      profileId,
+      adminPin,
+      dbUsername: dbCreds.username,
+      dbPassword: dbCreds.password,
+      dbHost: dbCreds.host,
+      dbPort: dbCreds.port,
+      dbName: dbCreds.database,
+    }),
+
+  registrarExportacaoAuditoria: (params: { search?: string; outcome?: string; profileId?: number; exportedCount: number }) =>
+    acessoComRepeticao<boolean>("register_security_audit_export", {
+      search: params.search ?? null,
+      outcome: params.outcome ?? null,
+      profileId: params.profileId ?? null,
+      exportedCount: params.exportedCount,
+    }),
+
+  listarEventosAuditoria: (limit: number) =>
+    acessoComRepeticao<SecurityAuditEvent[]>("list_security_audit_events", { limit }),
+
+  criarPerfilComCodigo: (input: SecurityProfileInput, adminPin: string) =>
+    acessoComRepeticao<CodigoPrimeiroAcesso>("criar_perfil_com_codigo", { input, adminPin }),
+
+  gerarCodigoPrimeiroAcesso: (profileId: number, adminPin: string) =>
+    acessoComRepeticao<CodigoPrimeiroAcesso>("gerar_codigo_primeiro_acesso", { profileId, adminPin }),
+
+  salvarPersonalizacao: (input: PersonalizacaoPerfilInput) =>
+    acessoComRepeticao<SensitiveAccessStatus>("salvar_personalizacao_perfil", { input }),
+
+  salvarTema: (tema: "light" | "dark" | "system") =>
+    acessoComRepeticao<SensitiveAccessStatus>("salvar_tema_perfil", { tema }),
+
+  registrarTourVisto: () => acessoComRepeticao<SensitiveAccessStatus>("registrar_tour_visto"),
+
+  listarMinhasAcoes: (limit: number) =>
+    acessoComRepeticao<SecurityAuditEvent[]>("listar_minhas_acoes", { limit }),
 };

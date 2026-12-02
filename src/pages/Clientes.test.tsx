@@ -93,9 +93,9 @@ describe("Clientes: ordem de compra e preferências", () => {
     expect(mocks.recarregar).toHaveBeenCalled();
   });
 
-  it("base vazia de verdade continua com o convite para cadastrar", () => {
+  it("base vazia mostra o estado sem clientes cadastrados", () => {
     renderPagina();
-    expect(screen.getByText("Nenhum cliente encontrado")).toBeInTheDocument();
+    expect(screen.getByText("Nenhum cliente cadastrado")).toBeInTheDocument();
     expect(screen.queryByText("Não foi possível carregar os clientes")).not.toBeInTheDocument();
   });
 

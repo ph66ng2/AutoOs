@@ -10,8 +10,8 @@
  * @usedBy pages/Equipamentos.tsx - página principal de equipamentos
  */
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
-import { argSegundoPlano } from "@/lib/ao-vivo";
-import { useAtualizacaoAoVivo, useDestaquesAoVivo } from "@/hooks/useAtualizacaoAoVivo";
+import { argSegundoPlano, reaproveitarContagens, reaproveitarIguais } from "@/lib/ao-vivo";
+import { useAtualizacaoAoVivo, useDestaquesDaCarga } from "@/hooks/useAtualizacaoAoVivo";
 import { db } from "@/lib/db";
 import type { Equipamento } from "@/types";
 
@@ -21,10 +21,16 @@ import type { Equipamento } from "@/types";
  * @property status - Filtro por status do equipamento (ex: "ABERTO", "EM_REPARO"). Use "TODOS" para ignorar o filtro.
  */
 interface UseEquipamentosParams {
+  /** Adia as leituras da lista antes da primeira visita. */
+  ativa?: boolean;
   busca?: string;
   status?: string;
   /** Técnico da verificação mais recente. */
   tecnico?: string;
+  /** Data de entrada a partir de (YYYY-MM-DD, inclusive). */
+  entradaDe?: string;
+  /** Data de entrada até (YYYY-MM-DD, inclusive). */
+  entradaAte?: string;
   ordenacao?: "ATUALIZACAO_RECENTE" | "CADASTRO_RECENTE";
   /** Página apresentada pela interface, iniciando em 1. */
   page?: number;
@@ -34,6 +40,24 @@ type ResultadoCarregamento =
   | { status: "atualizado" }
   | { status: "obsoleto" }
   | { status: "falhou"; erro: string };
+
+/**
+ * useState que ignora o mesmo valor: a recarga ao vivo publica tudo de uma vez e o que não mudou
+ * nem entra no lote (sem render da página só para confirmar o mesmo estado).
+ */
+function useEstadoSemRepetir<T>(inicial: T) {
+  const [valor, setValor] = useState(inicial);
+  const ref = useRef(valor);
+  const definir = useCallback((novo: T) => {
+    if (Object.is(ref.current, novo)) return;
+    ref.current = novo;
+    setValor(novo);
+  }, []);
+  return [valor, definir, ref] as const;
+}
+
+const chaveEquipamento = (eq: Equipamento) => eq.id;
+const versaoEquipamento = (eq: Equipamento) => eq.atualizado_em;
 
 function mensagemErro(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : String(error || fallback);
@@ -47,13 +71,18 @@ function mensagemErro(error: unknown, fallback: string): string {
  * @returns Objeto com a lista de equipamentos, estados de loading/error e funções de mutação
  */
 export function useEquipamentos(params?: UseEquipamentosParams) {
-  const [equipamentos, setEquipamentos] = useState<Equipamento[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [avisoAtualizacao, setAvisoAtualizacao] = useState<string | null>(null);
+  // Cada estado só é publicado quando muda: zerar um aviso já zerado ou gravar a mesma lista
+  // re-renderizava a página inteira a cada recarga ao vivo. Os sets da recarga correm no mesmo
+  // trecho síncrono (depois dos awaits), então o React junta tudo em um commit só.
+  const [equipamentos, setEquipamentos, equipamentosRef] = useEstadoSemRepetir<Equipamento[]>([]);
+  const [total, setTotal] = useEstadoSemRepetir(0);
+  const [loading, setLoading] = useEstadoSemRepetir(true);
+  const [error, setError] = useEstadoSemRepetir<string | null>(null);
+  const [avisoAtualizacao, setAvisoAtualizacao] = useEstadoSemRepetir<string | null>(null);
   /** Total por status (pílulas do filtro); null enquanto não chega ou se a contagem falhar. */
-  const [contagens, setContagens] = useState<Record<string, number> | null>(null);
+  const [contagens, setContagens, contagensRef] = useEstadoSemRepetir<Record<string, number> | null>(null);
+  // Destaque da recarga ao vivo: calculado junto com a lista nova, no mesmo commit.
+  const { destaques, destacar } = useDestaquesDaCarga(chaveEquipamento, versaoEquipamento);
   const requestIdRef = useRef(0);
   const cargaVisivelPendente = useRef(false);
   // Mudança chegou durante a carga visível: o SELECT dela pode ter rodado antes do COMMIT remoto.
@@ -76,15 +105,15 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
     // Invalidate the previous filter request as soon as the new params commit,
     // before a resolved promise can publish its stale result.
     requestIdRef.current += 1;
-  }, [params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico]);
+  }, [params?.ativa, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
 
   /**
    * Carrega a lista de equipamentos do banco de dados.
    * Disparado automaticamente quando os parâmetros de busca/status mudam.
    * Atualiza os estados loading e error durante a execução.
    */
-  const carregar = useCallback(async (opcoes?: { silencioso?: boolean; aposGravacao?: boolean }): Promise<ResultadoCarregamento> => {
-    if (!mountedRef.current) return { status: "obsoleto" };
+  const carregar = useCallback(async (opcoes?: { silencioso?: boolean; aposGravacao?: boolean; destacar?: boolean }): Promise<ResultadoCarregamento> => {
+    if (!mountedRef.current || paramsRef.current?.ativa === false) return { status: "obsoleto" };
 
     // Silencioso: atualização em segundo plano (ex.: cliente respondeu no portal) sem trocar a
     // lista pelo indicador de carregamento.
@@ -104,23 +133,29 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
     try {
       const params = paramsRef.current;
       const tecnico = params?.tecnico || undefined;
+      const periodo = params?.entradaDe || params?.entradaAte ? { de: params.entradaDe, ate: params.entradaAte } : undefined;
       // A contagem é só enfeite das pílulas: se falhar, a lista continua.
-      const contagem = Promise.resolve().then(() => db.contarEquipamentosPorStatus(params?.busca, tecnico, ...argSegundoPlano(silencioso))).catch(() => null);
-      const data = await db.listarEquipamentosPaginados(
-        params?.busca,
-        params?.status === "TODOS" ? undefined : params?.status,
-        Math.max((params?.page ?? 1) - 1, 0),
-        params?.ordenacao ?? "ATUALIZACAO_RECENTE",
-        tecnico,
-        // Recarga silenciosa (ao vivo, foco) não renova a sessão: estação abandonada ainda bloqueia.
-        ...argSegundoPlano(silencioso),
-      );
+      const contagem = Promise.resolve().then(() => (periodo
+        ? db.contarEquipamentosPorStatus(params?.busca, tecnico, silencioso, periodo)
+        : db.contarEquipamentosPorStatus(params?.busca, tecnico, ...argSegundoPlano(silencioso)))).catch(() => null);
+      const statusLista = params?.status === "TODOS" ? undefined : params?.status;
+      const pagina = Math.max((params?.page ?? 1) - 1, 0);
+      const ordem = params?.ordenacao ?? "ATUALIZACAO_RECENTE";
+      // Recarga silenciosa (ao vivo, foco) não renova a sessão: estação abandonada ainda bloqueia.
+      const data = periodo
+        ? await db.listarEquipamentosPaginados(params?.busca, statusLista, pagina, ordem, tecnico, silencioso, periodo)
+        : await db.listarEquipamentosPaginados(params?.busca, statusLista, pagina, ordem, tecnico, ...argSegundoPlano(silencioso));
       const numeros = await contagem;
       if (!atual()) return { status: "obsoleto" };
       carregouUmaVez.current = true;
+      // Linhas que não mudaram mantêm o mesmo objeto (as linhas memoizadas nem renderizam) e,
+      // se nada mudou, a lista é a mesma: sem render nenhum.
+      const anterior = equipamentosRef.current;
+      const lista = reaproveitarIguais(anterior, data.items, chaveEquipamento) as Equipamento[];
+      if (opcoes?.destacar) destacar(anterior, lista);
       setError(null);
-      setContagens(numeros);
-      setEquipamentos(data.items);
+      setContagens(reaproveitarContagens(contagensRef.current, numeros));
+      setEquipamentos(lista);
       setTotal(data.total);
       return { status: "atualizado" };
     } catch (err: any) {
@@ -141,7 +176,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
         }
       }
     }
-  }, []);
+  }, [contagensRef, destacar, equipamentosRef, setAvisoAtualizacao, setContagens, setEquipamentos, setError, setLoading, setTotal]);
 
   useEffect(() => {
     void carregar();
@@ -150,14 +185,13 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
       cargaVisivelPendente.current = false;
       recargaPendente.current = false;
     };
-  }, [carregar, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico]);
+  }, [carregar, params?.ativa, params?.busca, params?.status, params?.page, params?.ordenacao, params?.tecnico, params?.entradaDe, params?.entradaAte]);
 
   const recarregar = useCallback(() => carregar(), [carregar]);
   const atualizarEmSegundoPlano = useCallback(() => carregar({ silencioso: true }), [carregar]);
 
   // Outro computador mudou uma OS, a verificação dela ou um contato de cliente (a busca também
   // acha a OS pelo nome, telefone ou e-mail dos contatos): recarrega em silêncio e destaca o que mudou.
-  const { destaques, lembrar } = useDestaquesAoVivo(equipamentos, (eq) => eq.id, (eq) => eq.atualizado_em);
   useAtualizacaoAoVivo(["equipamentos", "verificacoes", "cliente_contatos"], (mudancas) => {
     // Contato mudou e não há busca: nem a lista nem as pílulas dependem dos contatos.
     const soContatos = mudancas.length > 0 && mudancas.every((m) => m.tabela === "cliente_contatos");
@@ -166,8 +200,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
       recargaPendente.current = true;
       return;
     }
-    lembrar();
-    void carregar({ silencioso: true });
+    void carregar({ silencioso: true, destacar: true });
   });
 
   const recarregarAposGravacao = async () => {

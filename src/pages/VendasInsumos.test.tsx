@@ -25,10 +25,10 @@ vi.mock("@/pages/insumos/OrcamentosInsumosTab", () => ({
 
 import VendasInsumos from "@/pages/VendasInsumos";
 
-describe("Vendas de insumos", () => {
+describe("Venda de consumíveis", () => {
   it("mostra os orçamentos abertos, passa a contagem aos filtros e recarrega os números depois de uma ação", async () => {
     render(<VendasInsumos />);
-    expect(screen.getByRole("heading", { name: "Vendas de insumos" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Venda de consumíveis" })).toBeInTheDocument();
     expect(screen.getByText("5 orçamentos abertos")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "novo-orcamento" })).toBeInTheDocument();
     expect(props.atual?.contagemPorStatus).toEqual([{ status: "ENVIADO", total: 3 }]);

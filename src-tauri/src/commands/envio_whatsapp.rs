@@ -30,6 +30,13 @@ const PROVEDOR_CENTRAL: &str = "CENTRAL";
 /// Uma tentativa `PREPARANDO` mais antiga que isto é de uma instância que parou; vira `INCERTA`.
 const TENTATIVA_ABANDONADA_MINUTOS: i32 = 2;
 const ERRO_MAX_CHARS: usize = 300;
+const VALOR_EQUIPAMENTO_PARA_ENVIO: &str = "COALESCE(
+    valor_final,
+    valor_orcamento,
+    (SELECT v.custo_total FROM verificacoes v
+      WHERE v.equipamento_id = equipamentos.id
+      ORDER BY v.id DESC LIMIT 1)
+)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TipoEnvio {
@@ -369,6 +376,8 @@ fn sanear_erro(texto: &str, segredos: &[&str]) -> String {
 }
 
 struct DadosEquipamento {
+    cliente_id: Option<i32>,
+    atualizado_em: Option<String>,
     status: String,
     marca: String,
     modelo: String,
@@ -388,8 +397,8 @@ async fn carregar_equipamento(
     equipamento_id: i32,
 ) -> Result<DadosEquipamento, String> {
     let map = super::operator_errors::mapear_erro_sql;
-    let row = sqlx::query(
-        "SELECT COALESCE(status, '') AS status, COALESCE(marca, '') AS marca, COALESCE(modelo, '') AS modelo,
+    let query = format!(
+        "SELECT cliente_id, atualizado_em::TEXT AS atualizado_em, COALESCE(status, '') AS status, COALESCE(marca, '') AS marca, COALESCE(modelo, '') AS modelo,
                 COALESCE(serial_number, '') AS serial,
                 -- Nome e telefone vêm da mesma pessoa: sem telefone do responsável, a mensagem vai
                 -- para o cliente e o cumprimenta, não ao responsável.
@@ -398,21 +407,24 @@ async fn carregar_equipamento(
                      ELSE COALESCE(NULLIF(BTRIM(cliente_nome), ''), 'Cliente')
                 END AS nome,
                 COALESCE(NULLIF(BTRIM(responsavel_telefone), ''), NULLIF(BTRIM(cliente_telefone), '')) AS telefone,
-                COALESCE(valor_final, valor_orcamento)::FLOAT8 AS valor,
+                {VALOR_EQUIPAMENTO_PARA_ENVIO}::FLOAT8 AS valor,
                 prazo_aprovacao,
                 (EXTRACT(EPOCH FROM status_alterado_em) * 1000000)::BIGINT AS micros,
                 public.autoos_portal_respostas_ligadas(equipamentos.empresa_id) AS portal_ativo
          FROM equipamentos
          WHERE id = $1 AND empresa_id = $2
-         FOR UPDATE OF equipamentos",
-    )
-    .bind(equipamento_id)
-    .bind(empresa_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(map)?
-    .ok_or_else(|| "Equipamento não encontrado na empresa do perfil ativo.".to_string())?;
+         FOR UPDATE OF equipamentos"
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(&*query))
+        .bind(equipamento_id)
+        .bind(empresa_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map)?
+        .ok_or_else(|| "Equipamento não encontrado na empresa do perfil ativo.".to_string())?;
     Ok(DadosEquipamento {
+        cliente_id: row.try_get("cliente_id").map_err(map)?,
+        atualizado_em: row.try_get("atualizado_em").map_err(map)?,
         status: row.try_get("status").map_err(map)?,
         marca: row.try_get("marca").map_err(map)?,
         modelo: row.try_get("modelo").map_err(map)?,
@@ -940,6 +952,195 @@ pub async fn solicitar_envio_whatsapp(input: SolicitarEnvioInput) -> Result<Resu
     Ok(resposta)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SolicitarAvisoProntoGrupo {
+    pub equipamentos: Vec<VersaoAvisoPronto>,
+    pub cliente_id: i32,
+    pub telefone: String,
+    /// "Tentar novamente" depois de uma falha definitiva do lote inteiro.
+    #[serde(default)]
+    pub retentar: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VersaoAvisoPronto {
+    pub id: i32,
+    pub atualizado_em: Option<String>,
+}
+
+fn linha_aviso_pronto(id: i32, equipamento: &DadosEquipamento) -> String {
+    let nome = nome_do_equipamento(&equipamento.marca, &equipamento.modelo);
+    let serie = equipamento.serial.trim();
+    let valor = equipamento.valor_final_ou_orcamento.filter(|v| *v > 0.0);
+    let serie = if serie.is_empty() { String::new() } else { format!(" · SN {serie}") };
+    let valor = valor.map(|v| format!(" · {}", formatar_brl(v))).unwrap_or_default();
+    format!("• {nome}{serie} (OS #{id}){valor}")
+}
+
+fn ids_aviso_pronto(mut ids: Vec<i32>) -> Result<Vec<i32>, String> {
+    if ids.is_empty() || ids.len() > 30 || ids.iter().any(|id| *id <= 0) {
+        return Err("Selecione de 1 a 30 OS válidas por aviso.".to_string());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Decide a retentativa de um lote a partir da última tentativa de cada OS (`None` = OS sem pedido).
+/// Retentar só vale quando TODAS as OS têm a última tentativa FALHOU; todas novas é um envio normal.
+/// ENVIADA, INCERTA, PREPARANDO, PENDENTE ou um conjunto misto nunca são reenviados por aqui.
+/// Devolve `true` quando o lote deve ser reservado como reenvio manual.
+fn decidir_retentativa(retentar: bool, ultimas: &[Option<String>]) -> Result<bool, String> {
+    if !retentar || ultimas.iter().all(|u| u.is_none()) {
+        return Ok(false);
+    }
+    if ultimas.iter().all(|u| u.as_deref() == Some("FALHOU")) {
+        return Ok(true);
+    }
+    Err("Só dá para tentar de novo quando todas as OS do aviso falharam. Reabra os avisos e confira o WhatsApp.".to_string())
+}
+
+async fn ultima_tentativa_do_evento(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i32,
+    equipamento_id: i32,
+    tipo: TipoEnvio,
+    chave_evento: &str,
+) -> Result<Option<String>, String> {
+    // Trava o pedido (se existir) na mesma ordem e com o mesmo lock que `reservar` usa.
+    let linha: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT t.estado FROM envios_whatsapp_pedidos p
+         LEFT JOIN envios_whatsapp_tentativas t ON t.pedido_id = p.id
+         WHERE p.empresa_id = $1 AND p.equipamento_id = $2 AND p.tipo = $3 AND p.chave_evento = $4
+         ORDER BY t.numero DESC NULLS LAST
+         LIMIT 1
+         FOR UPDATE OF p",
+    )
+    .bind(empresa_id)
+    .bind(equipamento_id)
+    .bind(tipo.como_texto())
+    .bind(chave_evento)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(super::operator_errors::mapear_erro_sql)?;
+    Ok(linha.flatten())
+}
+
+/// Um aviso local via Evolution, com uma reserva auditável por OS no mesmo envio.
+#[tauri::command]
+#[instrument(skip_all)]
+pub async fn solicitar_aviso_pronto_grupo(
+    input: SolicitarAvisoProntoGrupo,
+) -> Result<ResultadoEnvioWhatsapp, String> {
+    let actor = require_sensitive_access()?;
+    let ids = ids_aviso_pronto(input.equipamentos.iter().map(|eq| eq.id).collect())?;
+    let telefone = normalizar_telefone_br(&input.telefone)?;
+    let pool = get_pool().await.map_err(|error| error.to_string())?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    let map = super::operator_errors::mapear_erro_sql;
+    let mut tx = pool.begin().await.map_err(map)?;
+    let tipo = TipoEnvio::EquipamentoPronto;
+
+    // Retentativa: com as OS travadas em ordem crescente, todas precisam ter falhado de vez.
+    let mut reenvio = false;
+    if input.retentar {
+        let mut ultimas = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let equipamento = carregar_equipamento(&mut tx, empresa_id, *id).await?;
+            let chave = equipamento.status_alterado_micros.map(|micros| format!("s:{micros}"));
+            ultimas.push(match chave {
+                Some(chave) => ultima_tentativa_do_evento(&mut tx, empresa_id, *id, tipo, &chave).await?,
+                None => None,
+            });
+        }
+        reenvio = decidir_retentativa(true, &ultimas)?;
+    }
+
+    // Ordem estável de locks: lotes concorrentes podem compartilhar algumas OS.
+    let mut linhas = Vec::with_capacity(ids.len());
+    let mut reservas = Vec::with_capacity(ids.len());
+    for id in ids {
+        let equipamento = carregar_equipamento(&mut tx, empresa_id, id).await?;
+        let telefone_atual = equipamento.telefone.as_deref().and_then(|t| normalizar_telefone_br(t).ok());
+        let revisao_confere = input.equipamentos.iter()
+            .any(|eq| eq.id == id && eq.atualizado_em == equipamento.atualizado_em);
+        if equipamento.cliente_id != Some(input.cliente_id)
+            || telefone_atual.as_deref() != Some(telefone.as_str())
+            || !revisao_confere
+        {
+            return Err("O atendimento mudou. Reabra os avisos para conferir os dados atualizados.".to_string());
+        }
+        let pedido = SolicitarEnvioInput {
+            equipamento_id: id,
+            tipo: tipo.como_texto().to_owned(),
+            reenvio_manual: reenvio,
+            confirmar_incerto: false,
+            senha_portal: None,
+        };
+        let pronto = match reservar(&mut tx, empresa_id, actor.id, tipo, &pedido).await? {
+            Reserva::Enviar(pronto) => pronto,
+            Reserva::Resposta(resposta) | Reserva::Recusada(resposta) | Reserva::FalhaImediata { resposta, .. } => {
+                let mensagem = if resposta.estado == "ENFILEIRADA" {
+                    "O provedor central precisa de um modelo de aviso em grupo. Use Abrir no WhatsApp.".to_string()
+                } else {
+                    resposta.mensagem.unwrap_or_else(|| "Uma das OS não pode ser avisada por este lote.".to_string())
+                };
+                return Ok(ResultadoEnvioWhatsapp {
+                    pedido_id: None, tentativa_id: None, estado: "FALHOU".to_owned(),
+                    ultimo_estado: resposta.ultimo_estado,
+                    mensagem: Some(format!("OS #{id}: {mensagem}")), senha_retida: false,
+                });
+            }
+        };
+        linhas.push(linha_aviso_pronto(id, &equipamento));
+        reservas.push((id, pronto));
+    }
+
+    let primeiro = &reservas[0].1;
+    let nome = &primeiro.nome_destinatario;
+    let abertura = if linhas.len() == 1 {
+        "Seu equipamento está *PRONTO* para retirada:".to_string()
+    } else {
+        format!("Seus {} equipamentos estão *PRONTOS* para retirada:", linhas.len())
+    };
+    let texto = format!("Olá, {nome}!\n\n{abertura}\n{}\n\nTraga documento com foto para retirada.", linhas.join("\n"));
+    tx.commit().await.map_err(map)?;
+    let (estado, id_externo, erro) = match despachar_evolution(&primeiro.config, &telefone, &texto).await {
+        Ok(id) => ("ENVIADA", id, None),
+        Err(ErroProvedor::Falhou(erro)) => ("FALHOU", None, Some(sanear_erro(&erro, &[]))),
+        Err(ErroProvedor::Incerto(erro)) => ("INCERTA", None, Some(sanear_erro(&erro, &[]))),
+    };
+    let tentativas: Vec<i64> = reservas.iter().map(|(_, preparo)| preparo.tentativa_id).collect();
+    let atualizado = sqlx::query(
+        "UPDATE envios_whatsapp_tentativas
+         SET estado = $2, finalizado_em = NOW(), mensagem_externa_id = $3, erro_resumo = $4
+         WHERE id = ANY($1) AND empresa_id = $5 AND estado = 'PREPARANDO'",
+    )
+    .bind(&tentativas)
+    .bind(estado)
+    .bind(&id_externo)
+    .bind(&erro)
+    .bind(empresa_id)
+    .execute(&pool)
+    .await;
+    if !matches!(atualizado, Ok(ref contagem) if contagem.rows_affected() == tentativas.len() as u64) {
+        return Err("Não foi possível confirmar o envio do lote. Confira o WhatsApp antes de reenviar.".to_string());
+    }
+    for (id, preparo) in &reservas {
+        registrar_historico(
+            &pool, empresa_id, *id, tipo, nome, &telefone, &texto, estado == "ENVIADA", erro.as_deref(),
+        ).await;
+        auditar(&actor, tipo, &ResultadoEnvioWhatsapp {
+            pedido_id: Some(preparo.pedido_id), tentativa_id: Some(preparo.tentativa_id),
+            estado: estado.to_owned(), ultimo_estado: None, mensagem: None, senha_retida: false,
+        }, *id).await;
+    }
+    Ok(ResultadoEnvioWhatsapp {
+        pedido_id: None, tentativa_id: None, estado: estado.to_owned(),
+        ultimo_estado: None, mensagem: erro, senha_retida: false,
+    })
+}
+
 async fn auditar(
     actor: &crate::commands::auth::SecurityProfileSummary,
     tipo: TipoEnvio,
@@ -965,6 +1166,35 @@ async fn auditar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn valor_do_aviso_usa_a_verificacao_mais_recente_como_fallback() {
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("valor_final,"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("valor_orcamento,"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("FROM verificacoes v"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("ORDER BY v.id DESC LIMIT 1"));
+        assert!(VALOR_EQUIPAMENTO_PARA_ENVIO.contains("v.equipamento_id = equipamentos.id"));
+    }
+
+    #[test]
+    fn retentativa_so_quando_todas_falharam() {
+        let f = || Some("FALHOU".to_string());
+        let e = || Some("ENVIADA".to_string());
+        assert_eq!(decidir_retentativa(true, &[f(), f()]), Ok(true));
+        assert_eq!(decidir_retentativa(false, &[f(), f()]), Ok(false));
+        assert_eq!(decidir_retentativa(true, &[None, None]), Ok(false));
+        for ruim in [vec![f(), e()], vec![f(), None], vec![f(), Some("INCERTA".into())], vec![f(), Some("PREPARANDO".into())], vec![f(), Some("PENDENTE".into())]] {
+            assert!(decidir_retentativa(true, &ruim).is_err(), "{ruim:?}");
+        }
+    }
+
+    #[test]
+    fn ids_do_lote_sao_ordenados_e_sem_repeticoes() {
+        assert_eq!(ids_aviso_pronto(vec![3, 1, 3, 2]).unwrap(), vec![1, 2, 3]);
+        assert!(ids_aviso_pronto(vec![]).is_err());
+        assert!(ids_aviso_pronto(vec![0]).is_err());
+        assert!(ids_aviso_pronto((1..=31).collect()).is_err());
+    }
 
     #[test]
     fn money_uses_brazilian_format() {

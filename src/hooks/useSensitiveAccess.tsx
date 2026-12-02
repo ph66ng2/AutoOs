@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import { erroPinNovo } from "@/lib/pin-rules";
 import { ProfileSessionDialog, type FirstAccessOrigin } from "@/components/ProfileSessionDialog";
 import { definirTecnicosDaEmpresa } from "@/lib/tecnicos";
 import { definirCopiaGerencia } from "@/lib/copia-gerencia";
+import { cacheDaEquipe, chaveDaSessaoEquipe, definirSessaoEquipe, invalidarEquipe } from "@/lib/equipe-cache";
 import { assinarMudancas } from "@/lib/ao-vivo";
 import { db } from "@/lib/db";
 import { FirstAccessBridge } from "@/components/perfil/FirstAccessBridge";
@@ -30,9 +32,11 @@ import { registerSensitiveAccessPrompt } from "@/lib/sensitive-action-retry";
 import { useRecarregarAoDesbloquear } from "@/hooks/useRecarregarAoDesbloquear";
 import { requestTour } from "@/lib/tour-request";
 import { movimentoReduzido } from "@/lib/preferencias-computador";
+import { chaveDaSessaoFinancas, definirSessaoFinancas } from "@/lib/financas-cache";
 import { CarregandoSkeleton, SkeletonPagina } from "@/components/ui/skeleton";
 import {
   SENSITIVE_PERMISSION_LABELS,
+  type SecurityProfile,
   type SensitiveAccessStatus,
   type SensitivePermission,
 } from "@/types";
@@ -156,11 +160,17 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     .map((p) => [p.id, p.nome, p.ativo, p.atende_tecnico, p.email_profissional].join("|"))
     .join(";");
   const [pedidoDaEquipe, setPedidoDaEquipe] = useState(0);
-  useEffect(() => assinarMudancas(["security_profiles"], () => setPedidoDaEquipe((n) => n + 1)), []);
+  const sessaoEquipe = chaveDaSessaoEquipe(status);
+  useLayoutEffect(() => definirSessaoEquipe(sessaoEquipe), [sessaoEquipe]);
+  useLayoutEffect(() => () => definirSessaoEquipe(null), []);
   useEffect(() => {
     definirTecnicosDaEmpresa([]);
     definirCopiaGerencia(null);
   }, [status?.active_profile_id, status?.unlocked]);
+  // Cache de Finanças (só em memória): troca de perfil ou empresa, bloqueio e perda da permissão
+  // de gastos apagam o que estava guardado, para um perfil nunca ver os números lidos por outro.
+  const sessaoFinancas = chaveDaSessaoFinancas(status);
+  useEffect(() => definirSessaoFinancas(sessaoFinancas), [sessaoFinancas]);
   useEffect(() => {
     if (!status?.active_profile_id || !status.unlocked) return;
     let vivo = true;
@@ -275,6 +285,29 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    let pedido = 0;
+    const cancelar = assinarMudancas(["security_profiles"], (mudancas) => {
+      setPedidoDaEquipe((n) => n + 1);
+      const cache = cacheDaEquipe(sessaoEquipe);
+      if (!cache) return;
+      // Lista vazia = volta do foco ou reconexão: não é mudança na tabela, então não invalida a lista.
+      // Os IPCs da lista completa e da auditoria renovam a sessão. Ao vivo, só o status.
+      if (mudancas.length > 0) void invalidarEquipe(cache, true);
+      const atual = ++pedido;
+      void SensitiveAccessService.status().then((novoStatus) => {
+        if (atual !== pedido || cacheDaEquipe(sessaoEquipe) !== cache) return;
+        setStatus((statusAnterior) =>
+          chaveDaSessaoEquipe(statusAnterior) === sessaoEquipe ? novoStatus : statusAnterior
+        );
+      }).catch(() => undefined);
+    });
+    return () => {
+      pedido++;
+      cancelar();
+    };
+  }, [sessaoEquipe]);
 
   useEffect(() => {
     void refreshStatus();
@@ -480,6 +513,10 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   }, [status]);
 
   const lockSensitiveAccess = useCallback(async () => {
+    // Limpa a sessão dos caches antes de aguardar o IPC de bloqueio.
+    definirSessaoFinancas(null);
+    definirSessaoEquipe(null);
+    setStatus((atual) => atual && { ...atual, unlocked: false, can_manage_profiles: false });
     try {
       await SensitiveAccessService.lock();
     } finally {
@@ -523,23 +560,39 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       }
 
       // O status exibido pode ter sido obtido antes de uma limpeza/redefinição
-      // do keyring. Reconsulta antes de escolher entre criar e desbloquear PIN.
-      let workingStatus = await SensitiveAccessService.status();
-      setStatus(workingStatus);
+      // do keyring. Relê o perfil ativo e o cofre antes de escolher entre criar PIN,
+      // desbloquear ou entrar sem PIN (leitura leve: só o perfil ativo).
+      const preparo = await SensitiveAccessService.prepararDesbloqueio();
       setConnectionUnavailable(false);
+      const exibido = status?.profiles.find((profile) => profile.id === preparo.active_profile_id);
+      if (
+        preparo.active_profile_id !== status?.active_profile_id ||
+        preparo.keyring_bloqueado !== Boolean(status?.keyring_bloqueado) ||
+        exibido?.pin_configured !== preparo.pin_configured ||
+        exibido?.pin_required !== preparo.pin_required
+      ) {
+        // A tela estava desatualizada (cofre limpo, PIN criado em outra tentativa, cofre
+        // travado): atualiza para o fluxo certo antes de seguir.
+        setStatus(await SensitiveAccessService.status());
+      }
       // Com o cofre de senhas indisponível `pin_configured` é desconhecido: nunca cair no caminho
       // "sem PIN" nem no de criar PIN. Para no aviso e deixa o usuário tentar de novo.
-      if (workingStatus.keyring_bloqueado) {
+      if (preparo.keyring_bloqueado) {
         setError(KEYRING_BLOCKED_MESSAGE);
         return;
       }
-      if (!workingStatus.active_profile_id) {
-        setError("Não foi possível determinar o perfil ativo. Feche e abra o AutoOS novamente.");
-        return;
-      }
 
-      if (targetProfileId && targetProfileId !== workingStatus.active_profile_id) {
-        workingStatus = await SensitiveAccessService.setActiveProfile(targetProfileId, pin, confirmPin);
+      let activeProfileId = preparo.active_profile_id;
+      let activeProfile: Pick<SecurityProfile, "id" | "nome" | "role" | "pin_configured" | "pin_required"> | null = {
+        id: preparo.active_profile_id,
+        nome: preparo.nome,
+        role: preparo.role,
+        pin_configured: preparo.pin_configured,
+        pin_required: preparo.pin_required,
+      };
+
+      if (targetProfileId && targetProfileId !== preparo.active_profile_id) {
+        const workingStatus = await SensitiveAccessService.setActiveProfile(targetProfileId, pin, confirmPin);
         setStatus(workingStatus);
         const switchedProfile = workingStatus.profiles.find((profile) => profile.id === targetProfileId);
         if (workingStatus.unlocked && switchedProfile?.pin_configured) {
@@ -551,9 +604,10 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
           acceptPinAndClose();
           return;
         }
+        activeProfileId = workingStatus.active_profile_id ?? targetProfileId;
+        activeProfile = workingStatus.profiles.find((profile) => profile.id === activeProfileId) ?? null;
       }
 
-      const activeProfile = workingStatus?.profiles.find((profile) => profile.id === (workingStatus.active_profile_id ?? targetProfileId)) ?? null;
       const displayedProfile = status?.profiles.find((profile) => profile.id === targetProfileId) ?? null;
 
       // A tela pode ter sido aberta antes de outra tentativa configurar o PIN.
@@ -594,7 +648,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
         }
 
         try {
-          localStorage.setItem("autoos_last_profile_id", String(workingStatus!.active_profile_id!));
+          localStorage.setItem("autoos_last_profile_id", String(activeProfileId));
         } catch { /* localStorage pode estar indisponível */ }
 
         closeDialog(true);
@@ -618,7 +672,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
 
       // Lembrar último perfil usado para pré-selecionar na próxima inicialização
       try {
-        localStorage.setItem("autoos_last_profile_id", String(workingStatus!.active_profile_id!));
+        localStorage.setItem("autoos_last_profile_id", String(activeProfileId));
       } catch { /* localStorage pode estar indisponível (modo anônimo, storage cheio) */ }
 
       acceptPinAndClose();
