@@ -12,6 +12,31 @@ use commands::servicos;
 use commands::verificacoes;
 use commands::types::{ClienteInput, EquipamentoInput, VerificacaoInput};
 
+const EMPRESA_EMAIL: &str = "test-budget-service-mgmt@example.test";
+
+/// Empresa ativa dedicada ao teste: perfis sem empresa ativa não aparecem no login nem abrem sessão.
+/// Idempotente (reaproveita a de uma execução interrompida); removida no fim.
+async fn empresa_de_teste(pool: &sqlx::PgPool) -> Result<i32> {
+    sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')
+         ON CONFLICT (email) DO UPDATE SET status = 'ativo' RETURNING id",
+    )
+    .bind("Teste test-budget-service-mgmt")
+    .bind(EMPRESA_EMAIL)
+    .fetch_one(pool)
+    .await
+    .context("Falha ao criar a empresa ativa de teste")
+}
+
+async fn remover_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let pool = db::init_database().await.context("init db failed")?;
@@ -96,11 +121,13 @@ async fn main() -> Result<()> {
         auth::PERMISSION_STOCK_CONTROL.to_string(),
     ])
     .context("serialize restricted permissions failed")?;
+    let empresa_id = empresa_de_teste(&pool).await?;
     let restricted_profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, $3, NOW()) RETURNING id",
     )
     .bind(format!("Budget Restricted {}", suffix))
     .bind(restricted_permissions)
+    .bind(empresa_id)
     .fetch_one(&pool)
     .await
     .context("create restricted profile failed")?;
@@ -140,10 +167,11 @@ async fn main() -> Result<()> {
     ])
     .context("serialize privileged permissions failed")?;
     let privileged_profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, $3, NOW()) RETURNING id",
     )
     .bind(format!("Budget Privileged {}", suffix))
     .bind(privileged_permissions)
+    .bind(empresa_id)
     .fetch_one(&pool)
     .await
     .context("create privileged profile failed")?;
@@ -242,6 +270,7 @@ async fn main() -> Result<()> {
         .execute(&pool)
         .await
         .context("cleanup temporary profiles failed")?;
+    remover_empresa_de_teste(&pool).await?;
     if let Some(previous_default_id) = previous_default_id {
         sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
             .bind(previous_default_id)

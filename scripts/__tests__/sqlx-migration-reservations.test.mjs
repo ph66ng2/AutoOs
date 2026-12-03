@@ -44,13 +44,13 @@ function fixture(t, versions) {
   };
 }
 
-const completeVersions = Array.from({ length: 50 }, (_, i) => i + 1).concat(66);
+const completeVersions = Array.from({ length: 50 }, (_, i) => i + 1).concat(66, 67);
 
-test('arquivos aceitam a 0066 com 0051–0065 reservadas da feature', (t) => {
+test('arquivos aceitam a 0066 e a 0067 com 0051–0065 reservadas da feature', (t) => {
   const f = fixture(t, completeVersions);
   const result = f.run('check-sqlx-migrations.mjs');
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /count=51\b/);
+  assert.match(result.stdout, /count=52\b/);
 });
 
 test('arquivos rejeitam buraco, mesmo que a master reserve 0045–0047', (t) => {
@@ -80,7 +80,7 @@ test('verificador do seed usa a mesma lista de reservas dos demais verificadores
   const f = fixture(t, completeVersions);
   const result = f.seedCheck();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /SEED_VERIFY_MIGRATIONS_OK count=51\b/);
+  assert.match(result.stdout, /SEED_VERIFY_MIGRATIONS_OK count=52\b/);
   assert.equal(f.run('check-sqlx-migrations.mjs').status, 0);
   const missing = fixture(t, completeVersions.filter((version) => version !== 44));
   assert.match(missing.seedCheck().stderr, /buraco não reservado em 0044/);

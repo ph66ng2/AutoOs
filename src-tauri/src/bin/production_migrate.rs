@@ -8,9 +8,9 @@ use url::Url;
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
-const REQUIRED_PROMOTION_MIGRATIONS: [i64; 25] = [27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 66];
-const EXPECTED_MIGRATION_COUNT: usize = 51;
-// A feature inclui 0001–0050 e 0066. A lista compartilhada reserva temporariamente
+const REQUIRED_PROMOTION_MIGRATIONS: [i64; 26] = [27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 66, 67];
+const EXPECTED_MIGRATION_COUNT: usize = 52;
+// A feature inclui 0001–0050, 0066 e 0067. A lista compartilhada reserva temporariamente
 // as versões 0051–0065 até a próxima integração da master.
 const RESERVED_MIGRATION_VERSIONS_FILE: &str = include_str!("../../../scripts/sqlx-reserved-migrations.txt");
 // Piso do histórico antes da promoção das migrations restantes.
@@ -215,8 +215,8 @@ mod tests {
     #[test]
     fn promotes_from_0028_with_the_expected_migration_set() {
         assert_eq!(LAST_REQUIRED_APPLIED_MIGRATION, 28);
-        assert_eq!(EXPECTED_MIGRATION_COUNT, 51);
-        assert_eq!(REQUIRED_PROMOTION_MIGRATIONS.last().copied(), Some(66));
+        assert_eq!(EXPECTED_MIGRATION_COUNT, 52);
+        assert_eq!(REQUIRED_PROMOTION_MIGRATIONS.last().copied(), Some(67));
         assert!(validate_migration_set().is_ok());
         assert!(require_expected_migrations().is_ok());
     }
@@ -228,8 +228,8 @@ mod tests {
 
     #[test]
     fn rejects_gaps_and_counts_actual_files() {
-        let complete: Vec<i64> = (1..=50).chain([66]).collect();
-        assert!(validate_migration_versions(complete.clone(), 51).is_ok());
+        let complete: Vec<i64> = (1..=50).chain([66, 67]).collect();
+        assert!(validate_migration_versions(complete.clone(), 52).is_ok());
         assert!(validate_migration_versions(complete.clone(), 48).is_err());
         let missing_45: Vec<i64> = (1..=44).chain(46..=50).collect();
         assert!(validate_migration_versions(missing_45, 49).is_err());

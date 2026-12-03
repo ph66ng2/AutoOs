@@ -15,6 +15,31 @@ fn tauri_result<T>(result: std::result::Result<T, String>, context: &str) -> Res
     result.map_err(|error| anyhow!("{}: {}", context, error))
 }
 
+const EMPRESA_EMAIL: &str = "test-auth-optional-pin@example.test";
+
+/// Empresa ativa dedicada ao teste: perfis sem empresa ativa não aparecem no login nem abrem sessão.
+/// Idempotente (reaproveita a de uma execução interrompida); removida no fim.
+async fn empresa_de_teste(pool: &sqlx::PgPool) -> Result<i32> {
+    sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')
+         ON CONFLICT (email) DO UPDATE SET status = 'ativo' RETURNING id",
+    )
+    .bind("Teste test-auth-optional-pin")
+    .bind(EMPRESA_EMAIL)
+    .fetch_one(pool)
+    .await
+    .context("Falha ao criar a empresa ativa de teste")
+}
+
+async fn remover_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let pool = db::init_database().await.context("Falha ao inicializar PostgreSQL")?;
@@ -27,12 +52,14 @@ async fn main() -> Result<()> {
     // Create an admin profile with MANAGE_PROFILES permission
     let permissions =
         serde_json::to_string(&vec![auth::PERMISSION_MANAGE_PROFILES.to_string()])?;
+    let empresa_id = empresa_de_teste(&pool).await?;
     let admin_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ('Test Optional PIN Admin', 'ADMIN', $1, true, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
+         VALUES ('Test Optional PIN Admin', 'ADMIN', $1, true, false, $2, NOW())
          RETURNING id",
     )
     .bind(&permissions)
+    .bind(empresa_id)
     .fetch_one(&pool)
     .await
     .context("Falha ao criar perfil admin de teste")?;
@@ -96,6 +123,7 @@ async fn main() -> Result<()> {
         .execute(&pool)
         .await
         .context("Falha ao limpar dados de teste")?;
+    remover_empresa_de_teste(&pool).await?;
 
     println!("TEST_AUTH_OPTIONAL_PIN_OK");
     Ok(())
