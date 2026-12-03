@@ -275,7 +275,9 @@ export function ProfileSessionDialog({
               <div className="md:flex md:min-w-0 md:flex-col">
               <DialogHeader className="items-center text-center md:items-start md:text-left">
                 <DialogTitle className="text-[26px] font-extrabold tracking-tight">{title}</DialogTitle>
-                <DialogDescription className="max-w-xl">{description}</DialogDescription>
+                {/* Regra 28 do redesign: sem subtítulo que explica a tela. Na entrada e na troca de perfil
+                    o texto fica só para leitor de tela; na ação sensível ele diz a consequência e aparece. */}
+                <DialogDescription className={cn("max-w-xl", mode !== "sensitive" && "sr-only")}>{description}</DialogDescription>
               </DialogHeader>
 
               <div className="mt-4 flex max-h-[min(26dvh,15rem)] flex-wrap justify-center gap-3 overflow-y-auto overscroll-contain p-1 md:grid md:max-h-[min(52dvh,22rem)] md:grid-cols-3 md:content-start md:gap-2.5">
