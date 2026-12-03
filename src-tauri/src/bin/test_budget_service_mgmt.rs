@@ -15,6 +15,7 @@ use commands::types::{ClienteInput, EquipamentoInput, VerificacaoInput};
 #[tokio::main]
 async fn main() -> Result<()> {
     let pool = db::init_database().await.context("init db failed")?;
+    criar_empresa_de_teste(&pool).await?;
     let suffix = Utc::now().format("%Y%m%d%H%M%S").to_string();
 
     let _ = auth::lock_sensitive_access().await;
@@ -97,10 +98,11 @@ async fn main() -> Result<()> {
     ])
     .context("serialize restricted permissions failed")?;
     let restricted_profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, (SELECT id FROM empresas WHERE email = $3), NOW()) RETURNING id",
     )
     .bind(format!("Budget Restricted {}", suffix))
     .bind(restricted_permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(&pool)
     .await
     .context("create restricted profile failed")?;
@@ -140,10 +142,11 @@ async fn main() -> Result<()> {
     ])
     .context("serialize privileged permissions failed")?;
     let privileged_profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'OPERADOR', $2, true, false, (SELECT id FROM empresas WHERE email = $3), NOW()) RETURNING id",
     )
     .bind(format!("Budget Privileged {}", suffix))
     .bind(privileged_permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(&pool)
     .await
     .context("create privileged profile failed")?;
@@ -250,11 +253,36 @@ async fn main() -> Result<()> {
             .context("restore previous default profile failed")?;
     }
 
+    remover_empresa_de_teste(&pool).await?;
     println!("TEST_BUDGET_SERVICE_MGMT_OK");
     println!("TEST_BUDGET_CATALOG_ATIVOS_OK");
     println!("TEST_BUDGET_PERMISSION_DENIED_OK");
     println!("TEST_BUDGET_PERMISSION_ALLOWED_OK");
     println!("TEST_BUDGET_SYNC_OK");
     println!("TEST_BUDGET_AUDIT_OK");
+    Ok(())
+}
+
+const EMPRESA_EMAIL: &str = "test-budget-service-mgmt@example.test";
+
+/// Perfis só entram no login e na recuperação se a empresa estiver ativa: o perfil temporário
+/// nasce nesta empresa, removida na limpeza (e antes de cada execução, caso a anterior tenha caído).
+async fn remover_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
+async fn criar_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    remover_empresa_de_teste(pool).await?;
+    sqlx::query("INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')")
+        .bind("Empresa de teste (test_budget_service_mgmt)")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao criar a empresa de teste")?;
     Ok(())
 }

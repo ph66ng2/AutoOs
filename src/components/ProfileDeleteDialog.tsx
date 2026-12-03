@@ -146,12 +146,7 @@ export function ProfileDeleteDialog({
     setBusy(true);
     setError(null);
 
-    const creds: DatabaseConnectionConfig = {
-      ...savedConfig,
-      password: dbPassword,
-    };
-
-    const result = await db.verificarCredenciaisBanco(creds);
+    const result = await db.verificarCredenciaisBanco(dbPassword);
 
     if (!result.success) {
       setError(result.error || "Credenciais inválidas. Verifique os dados e tente novamente.");
@@ -183,12 +178,7 @@ export function ProfileDeleteDialog({
     setError(null);
 
     try {
-      const creds: DatabaseConnectionConfig = {
-        ...savedConfig,
-        password: dbPassword,
-      };
-
-      await SensitiveAccessService.deletarPerfil(profile.id, adminPin, creds);
+      await SensitiveAccessService.deletarPerfil(profile.id, adminPin, dbPassword);
       void invalidarEquipe(cache);
       toast.success("Perfil excluído permanentemente.");
       setStep("success");

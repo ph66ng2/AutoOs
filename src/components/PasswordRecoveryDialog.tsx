@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { db } from "@/lib/db";
 import { DatabaseConfigService } from "@/lib/db-config";
-import type { DatabaseConnectionConfig, SecurityProfile } from "@/types";
+import type { SecurityProfile } from "@/types";
 import { securityRoleLabel } from "@/lib/security-profile-labels";
 
 interface PasswordRecoveryDialogProps {
@@ -41,7 +41,7 @@ export function PasswordRecoveryDialog({
   onSuccess,
 }: PasswordRecoveryDialogProps) {
   const [step, setStep] = useState<RecoveryStep>("credentials");
-  const [savedConfig, setSavedConfig] = useState<DatabaseConnectionConfig | null>(null);
+  const [bancoDisponivel, setBancoDisponivel] = useState(false);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
@@ -90,22 +90,14 @@ export function PasswordRecoveryDialog({
     let cancelled = false;
     resetState();
 
-    DatabaseConfigService.load().then((config) => {
-      if (!cancelled) {
-        if (config) {
-          setSavedConfig(config);
-        } else {
-          DatabaseConfigService.getCurrentConfig().then((current) => {
-            if (!cancelled) {
-              setSavedConfig(current);
-              if (!current) {
-                setError("Configuração de banco não encontrada. Use a configuração inicial.");
-              }
-            }
-          });
-        }
-      }
-    });
+    setBancoDisponivel(false);
+    const atualizarDisponibilidade = (disponivel: boolean) => {
+      if (cancelled) return;
+      setBancoDisponivel(disponivel);
+      if (!disponivel) setError("Banco ativo indisponível. Verifique a conexão com o banco.");
+    };
+    void DatabaseConfigService.checkStatus()
+      .then(atualizarDisponibilidade, () => atualizarDisponibilidade(false));
 
     return () => {
       cancelled = true;
@@ -124,8 +116,8 @@ export function PasswordRecoveryDialog({
   }, [step, handleSuccess, clearAutoClose]);
 
   const handleVerifyCredentials = async () => {
-    if (!savedConfig) {
-      setError("Configuração de banco não encontrada. Use a configuração inicial.");
+    if (!bancoDisponivel) {
+      setError("Banco ativo indisponível. Verifique a conexão com o banco.");
       return;
     }
 
@@ -137,12 +129,7 @@ export function PasswordRecoveryDialog({
     setBusy(true);
     setError(null);
 
-    const creds: DatabaseConnectionConfig = {
-      ...savedConfig,
-      password,
-    };
-
-    const result = await db.verificarCredenciaisBanco(creds);
+    const result = await db.verificarCredenciaisBanco(password);
 
     if (result.success) {
       setStep("profile");
@@ -154,8 +141,8 @@ export function PasswordRecoveryDialog({
   };
 
   const handleResetPin = async () => {
-    if (!savedConfig) {
-      setError("Configuração de banco não encontrada. Use a configuração inicial.");
+    if (!bancoDisponivel) {
+      setError("Banco ativo indisponível. Verifique a conexão com o banco.");
       return;
     }
 
@@ -177,12 +164,7 @@ export function PasswordRecoveryDialog({
     setBusy(true);
     setError(null);
 
-    const creds: DatabaseConnectionConfig = {
-      ...savedConfig,
-      password,
-    };
-
-    const result = await db.redefinirPinViaDb(creds, Number(selectedProfileId), newPin);
+    const result = await db.redefinirPinViaDb(password, Number(selectedProfileId), newPin);
 
     if (result.success) {
       setStep("success");
@@ -226,7 +208,7 @@ export function PasswordRecoveryDialog({
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
               Digite a senha do banco de dados PostgreSQL para verificar sua identidade.
-              As demais informações já estão salvas na configuração do sistema.
+              A verificação usa o banco ao qual o AutoOS está conectado.
             </p>
 
             <div className="space-y-1.5">
@@ -242,7 +224,7 @@ export function PasswordRecoveryDialog({
                   }}
                   placeholder="Senha do PostgreSQL"
                   className="pr-10"
-                  disabled={!savedConfig}
+                  disabled={!bancoDisponivel}
                 />
                 <button
                   type="button"
@@ -345,7 +327,7 @@ export function PasswordRecoveryDialog({
               <Button
                 type="button"
                 onClick={() => void handleVerifyCredentials()}
-                disabled={busy || !savedConfig || !password}
+                disabled={busy || !bancoDisponivel || !password}
               >
                 {busy ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />

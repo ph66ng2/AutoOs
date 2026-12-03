@@ -63,8 +63,9 @@ export const SensitiveAccessService = {
     return dbAcesso.reativarPerfil(profileId);
   },
 
-  async deletarPerfil(profileId: number, adminPin: string, dbCreds: { host: string; port: number; database: string; username: string; password: string }): Promise<boolean> {
-    return dbAcesso.deletarPerfil(profileId, adminPin, dbCreds);
+  async deletarPerfil(profileId: number, adminPin: string, dbPassword: string): Promise<boolean> {
+    // Destino vazio: o backend prova a senha só contra o banco ativo do aplicativo.
+    return dbAcesso.deletarPerfil(profileId, adminPin, dbPassword);
   },
 
   async registerAuditExport(params: {

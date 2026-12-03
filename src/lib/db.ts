@@ -1143,16 +1143,23 @@ export const db = {
 
   /** Testa credenciais PostgreSQL contra o banco → Rust: verificar_credenciais_banco */
   async verificarCredenciaisBanco(
-    creds: DatabaseConnectionConfig
+    creds: DatabaseConnectionConfig | string
   ): Promise<ResultadoVerificacaoCredenciais> {
     try {
-      const success = await invoke<boolean>("verificar_credenciais_banco", {
+      const credenciais = typeof creds === "string" ? {
+        host: "",
+        port: 0,
+        database: "",
+        username: "",
+        password: creds,
+      } : {
         host: creds.host,
         port: creds.port,
         database: creds.database,
         username: creds.username,
         password: creds.password,
-      });
+      };
+      const success = await invoke<boolean>("verificar_credenciais_banco", credenciais);
       return { success };
     } catch (e) {
       return { success: false, error: String(e) };
@@ -1163,17 +1170,18 @@ export const db = {
   async deletarPerfil(
     profileId: number,
     adminPin: string,
-    dbCreds: DatabaseConnectionConfig
+    dbPassword: string
   ): Promise<{ success: boolean; error?: string }> {
     try {
+      // Destino vazio: o backend prova a senha só contra o banco ativo do aplicativo.
       const success = await invoke<boolean>("deletar_perfil", {
         profileId,
         adminPin,
-        dbUsername: dbCreds.username,
-        dbPassword: dbCreds.password,
-        dbHost: dbCreds.host,
-        dbPort: dbCreds.port,
-        dbName: dbCreds.database,
+        dbUsername: "",
+        dbPassword,
+        dbHost: "",
+        dbPort: 0,
+        dbName: "",
       });
       return { success };
     } catch (e) {
@@ -1183,20 +1191,25 @@ export const db = {
 
   /** Redefine PIN de um perfil via credenciais do banco → Rust: redefinir_pin_via_db */
   async redefinirPinViaDb(
-    creds: DatabaseConnectionConfig,
+    creds: DatabaseConnectionConfig | string,
     profileId: number,
     newPin: string
   ): Promise<ResultadoVerificacaoCredenciais> {
     try {
-      const success = await invoke<boolean>("redefinir_pin_via_db", {
+      const credenciais = typeof creds === "string" ? {
+        host: "",
+        port: 0,
+        database: "",
+        username: "",
+        password: creds,
+      } : {
         host: creds.host,
         port: creds.port,
         database: creds.database,
         username: creds.username,
         password: creds.password,
-        profileId,
-        newPin,
-      });
+      };
+      const success = await invoke<boolean>("redefinir_pin_via_db", { ...credenciais, profileId, newPin });
       return { success };
     } catch (e) {
       return { success: false, error: String(e) };
@@ -1344,15 +1357,16 @@ export const dbAcesso = {
   reativarPerfil: (profileId: number) =>
     acessoComRepeticao<SensitiveAccessStatus>("reactivate_security_profile", { profileId }),
 
-  deletarPerfil: (profileId: number, adminPin: string, dbCreds: { host: string; port: number; database: string; username: string; password: string }) =>
+  // Destino vazio: o backend prova a senha só contra o banco ativo do aplicativo.
+  deletarPerfil: (profileId: number, adminPin: string, dbPassword: string) =>
     acessoComRepeticao<boolean>("deletar_perfil", {
       profileId,
       adminPin,
-      dbUsername: dbCreds.username,
-      dbPassword: dbCreds.password,
-      dbHost: dbCreds.host,
-      dbPort: dbCreds.port,
-      dbName: dbCreds.database,
+      dbUsername: "",
+      dbPassword,
+      dbHost: "",
+      dbPort: 0,
+      dbName: "",
     }),
 
   registrarExportacaoAuditoria: (params: { search?: string; outcome?: string; profileId?: number; exportedCount: number }) =>
