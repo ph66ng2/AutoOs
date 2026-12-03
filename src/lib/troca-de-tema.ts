@@ -63,19 +63,23 @@ let ultimoPedido = 0;
 const ignorar = () => undefined;
 
 /** Troca o tema chamando `aplicar` (que deve mudar o estado do tema). */
-export function trocarTemaComRevelacao(tema: Tema, aplicar: () => void) {
+export function trocarTemaComRevelacao(tema: Tema, aplicar: () => void): () => void {
   const pedido = ++ultimoPedido;
+  const cancelar = () => {
+    if (pedido === ultimoPedido) ultimoPedido++;
+  };
   const doc = document as DocumentoComTransicao;
   const jaEsta = document.documentElement.classList.contains(temaResolvido(tema));
   if (jaEsta || typeof doc.startViewTransition !== "function" || movimentoReduzido()) {
     aplicarClasseDoTema(tema);
     aplicar();
-    return;
+    return cancelar;
   }
   const origem = origemDaTroca();
   const raio = raioAteOCantoMaisLonge(origem, window.innerWidth, window.innerHeight);
   let aplicou = false;
   const transicao = doc.startViewTransition(() => {
+    if (pedido !== ultimoPedido) return;
     aplicou = true;
     flushSync(() => {
       aplicarClasseDoTema(tema);
@@ -102,4 +106,5 @@ export function trocarTemaComRevelacao(tema: Tema, aplicar: () => void) {
     aplicar();
   };
   transicao.finished?.then(garantirTemaFinal, garantirTemaFinal);
+  return cancelar;
 }

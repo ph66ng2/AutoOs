@@ -61,6 +61,22 @@ describe("troca de tema com revelação circular", () => {
     expect(opcoes).toMatchObject({ duration: 300, pseudoElement: "::view-transition-new(root)" });
   });
 
+  it("cancelada antes do callback não aplica o tema rejeitado", () => {
+    let atualizarPendente: (() => void) | undefined;
+    (document as Doc).startViewTransition = (atualizar: () => void) => {
+      atualizarPendente = atualizar;
+      return { ready: new Promise<void>(() => undefined), finished: new Promise<void>(() => undefined) };
+    };
+    document.documentElement.classList.add("light");
+    const aplicar = vi.fn();
+    const cancelar = trocarTemaComRevelacao("dark", aplicar);
+    cancelar();
+    atualizarPendente!();
+    expect(aplicar).not.toHaveBeenCalled();
+    expect(document.documentElement.classList.contains("light")).toBe(true);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
   it("não anima quando o tema já é o pedido", () => {
     const iniciar = vi.fn();
     (document as Doc).startViewTransition = iniciar;
