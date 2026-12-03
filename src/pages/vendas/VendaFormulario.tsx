@@ -88,7 +88,7 @@ function FormularioDaVenda({ orcamentoId }: { orcamentoId: number | null }) {
 
   if (!podeAgir) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-secao">
         {voltar}
         <p className="flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm">
           <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -101,7 +101,7 @@ function FormularioDaVenda({ orcamentoId }: { orcamentoId: number | null }) {
   }
   if (carregando) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-secao">
         {voltar}
         <CarregandoSkeleton rotulo="Carregando orçamento...">
           <SkeletonPagina><div className="space-y-4 rounded-xl border p-5"><SkeletonFormulario campos={4} /><SkeletonTabela linhas={3} colunas={4} /></div></SkeletonPagina>
@@ -111,7 +111,7 @@ function FormularioDaVenda({ orcamentoId }: { orcamentoId: number | null }) {
   }
   if (orcamentoId != null && detalhe?.id !== orcamentoId) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-secao">
         {voltar}
         <p role="alert" className="rounded-xl border border-status-bad/30 bg-status-bad-bg px-4 py-3 text-sm text-status-bad">
           {erro ?? "Orçamento não encontrado."}
@@ -121,7 +121,7 @@ function FormularioDaVenda({ orcamentoId }: { orcamentoId: number | null }) {
   }
   if (detalhe && !editavel) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-secao">
         {voltar}
         <p role="status" className="rounded-xl bg-muted px-4 py-3 text-sm">
           O orçamento {detalhe.numero_exibicao} está {STATUS_ORCAMENTO_INSUMOS_LABEL[detalhe.status].toLowerCase()} e não pode mais ser editado.

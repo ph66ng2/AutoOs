@@ -200,7 +200,7 @@ export default function Dashboard() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-secao">
       {/* Header */}
       <PageHeader titulo={`${saudacao(agora.getHours())}${primeiroNome ? `, ${primeiroNome}` : ""}`}>
         <Select value={`${mesSel.ano}-${mesSel.mes}`} onValueChange={(valor) => { const [a, m] = valor.split("-").map(Number); setMesSel({ ano: a, mes: m }); }}>

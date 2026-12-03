@@ -76,7 +76,7 @@ const DialogContent = React.forwardRef<
         onInteractOutside?.(event)
       }}
       className={cn(
-        "fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-1.5rem)] max-w-[560px] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-2xl border bg-card p-6 text-card-foreground shadow-[0_24px_64px_rgba(0,0,0,0.22)] duration-lenta ease-saida data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-rapida data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]",
+        "fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-1.5rem)] max-w-[560px] translate-x-[-50%] translate-y-[-50%] gap-grupo rounded-2xl border bg-card p-borda text-card-foreground shadow-[0_24px_64px_rgba(0,0,0,0.22)] duration-lenta ease-saida data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-rapida data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]",
         TAMANHO_MODAL[tamanho],
         FAIXAS_MODAL,
         className
@@ -100,7 +100,7 @@ const DialogHeader = ({
   <div
     data-slot="dialog-header"
     className={cn(
-      "flex flex-col space-y-1 text-left",
+      "flex flex-col space-y-junto text-left",
       className
     )}
     {...props}
@@ -118,7 +118,7 @@ const DialogBody = ({
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
     data-slot="dialog-body"
-    className={cn("-mx-6 min-h-0 flex-1 overflow-y-auto px-6 py-5", className)}
+    className={cn("-mx-borda min-h-0 flex-1 overflow-y-auto px-borda py-borda", className)}
     {...props}
   />
 )
@@ -131,7 +131,7 @@ const DialogFooter = ({
   <div
     data-slot="dialog-footer"
     className={cn(
-      "flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end",
+      "flex flex-col-reverse gap-junto sm:flex-row sm:flex-wrap sm:justify-end",
       className
     )}
     {...props}

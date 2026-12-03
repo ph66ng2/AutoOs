@@ -84,7 +84,7 @@ export function ActionPriorityRow({
       key={action.id}
       value={action.id}
       disabled={action.disabled}
-      className={acaoDaLinha ? "h-[34px] rounded-md py-0 pl-2.5 text-[13px] font-semibold" : undefined}
+      className={acaoDaLinha ? "h-[34px] rounded-md py-0 pl-3 text-[13px] font-semibold" : undefined}
     >
       <span className={`flex items-center gap-2 ${action.className || ""}`.trim()}>
         {acaoDaLinha && action.icon ? (
@@ -143,14 +143,14 @@ export function ActionPriorityRow({
             >
               <MoreHorizontal className="h-4 w-4" />
             </SelectTrigger>
-            <SelectContent className="max-h-[min(34rem,80vh)] w-[248px] rounded-2xl p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.18)]" align="end">
+            <SelectContent className="max-h-[min(34rem,80vh)] w-[248px] rounded-2xl p-2 shadow-[0_12px_32px_rgba(0,0,0,0.18)]" align="end">
               {menuTitulo && (
-                <div className="truncate px-2.5 pb-0.5 pt-1.5 text-xs font-extrabold text-foreground">{menuTitulo}</div>
+                <div className="truncate px-3 pb-0.5 pt-2 text-xs font-extrabold text-foreground">{menuTitulo}</div>
               )}
               {(overflowGroups ?? [["", overflow] as [string, PriorityAction[]]]).map(([grupo, acoes]) => (
                 <SelectGroup key={grupo || "sem-grupo"}>
                   {grupo && (
-                    <SelectLabel className="px-2.5 pb-1 pt-2 text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">
+                    <SelectLabel className="px-3 pb-1 pt-2 text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">
                       {grupo}
                     </SelectLabel>
                   )}
