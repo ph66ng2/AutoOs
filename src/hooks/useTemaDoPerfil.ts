@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useTheme } from "next-themes";
+import { trocarTemaComRevelacao } from "@/lib/troca-de-tema";
 
 export type TemaDoPerfil = "light" | "dark" | "system";
 
@@ -17,7 +18,18 @@ export function useTemaDoPerfil(tema: TemaDoPerfil | null, perfilId: number | un
     setThemeRef.current = setTheme;
   }, [setTheme]);
 
+  // Mesmo perfil e tema salvo diferente (salvou em Perfil ou Configurações): troca com a
+  // revelação circular. Entrar num perfil ou trocar de perfil aplica direto.
+  const anterior = useRef<{ tema: TemaDoPerfil; perfilId: number | undefined } | null>(null);
   useEffect(() => {
-    if (tema) setThemeRef.current(tema);
+    if (!tema) {
+      anterior.current = null;
+      return;
+    }
+    const antes = anterior.current;
+    anterior.current = { tema, perfilId };
+    const aplicar = () => setThemeRef.current(tema);
+    if (antes && antes.perfilId === perfilId && antes.tema !== tema) trocarTemaComRevelacao(tema, aplicar);
+    else aplicar();
   }, [tema, perfilId]);
 }

@@ -217,7 +217,7 @@ export function ProfileSessionDialog({
         // fundo claro do app, cartão no centro, sem o escurecido de janela.
         overlayClassName={mode === "startup" ? "bg-background" : undefined}
         className={cn(
-          "max-w-[640px] gap-0 overflow-hidden rounded-2xl bg-card p-0 text-foreground",
+          "max-w-[640px] gap-0 overflow-hidden rounded-2xl bg-card p-0 text-foreground md:max-w-[920px]",
           mode === "startup" && "shadow-[0_12px_40px_hsl(var(--foreground)/0.08)]",
           mandatory && "[&>button]:hidden",
         )}
@@ -269,13 +269,16 @@ export function ProfileSessionDialog({
               </form>
             </div>
           ) : (
-            <>
-              <DialogHeader className="items-center text-center">
+            // Duas colunas a partir de md: à esquerda escolhe o perfil, à direita entra.
+            // A janela fica baixa (cabe em 1366 × 768); abaixo de md volta a uma coluna.
+            <div className="md:grid md:grid-cols-[minmax(0,1fr)_340px] md:items-stretch md:gap-6">
+              <div className="md:flex md:min-w-0 md:flex-col">
+              <DialogHeader className="items-center text-center md:items-start md:text-left">
                 <DialogTitle className="text-[26px] font-extrabold tracking-tight">{title}</DialogTitle>
                 <DialogDescription className="max-w-xl">{description}</DialogDescription>
               </DialogHeader>
 
-              <div className="mt-4 flex max-h-[min(26dvh,15rem)] flex-wrap justify-center gap-3 overflow-y-auto overscroll-contain p-1">
+              <div className="mt-4 flex max-h-[min(26dvh,15rem)] flex-wrap justify-center gap-3 overflow-y-auto overscroll-contain p-1 md:grid md:max-h-[min(52dvh,22rem)] md:grid-cols-3 md:content-start md:gap-2.5">
                 {profiles.map((profile) => {
                   const isSelected = String(profile.id) === selectedProfileId;
                   const isCurrent = profile.id === activeProfileId && unlocked;
@@ -291,7 +294,7 @@ export function ProfileSessionDialog({
                       aria-pressed={isSelected}
                       onClick={() => onSelectProfile(String(profile.id))}
                       className={cn(
-                        "flex w-[176px] flex-col items-center gap-2.5 rounded-2xl border-2 px-2 pb-3 pt-3 transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "flex w-[176px] flex-col items-center gap-2.5 rounded-2xl border-2 px-2 pb-3 pt-3 md:w-auto transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         isSelected ? "border-primary bg-acc-soft/40" : "border-transparent hover:bg-muted",
                       )}
                     >
@@ -318,8 +321,9 @@ export function ProfileSessionDialog({
                   );
                 })}
               </div>
+              </div>
 
-              <div className="mt-6 flex w-full flex-col items-center gap-4 text-center">
+              <div className="mt-6 flex w-full flex-col items-center gap-4 text-center md:mt-0 md:justify-center md:rounded-2xl md:bg-muted/50 md:p-5">
                 {keyringBlocked && (
                   <div role="alert" className="flex flex-col items-center gap-2 rounded-lg border border-status-wait/40 bg-warning/10 px-4 py-3 text-sm text-status-wait">
                     <p>O cofre de senhas do sistema está bloqueado ou indisponível. Desbloqueie-o e tente de novo.</p>
@@ -438,9 +442,9 @@ export function ProfileSessionDialog({
                 </div>
 
                 {(canRecoverWithCode || (onForgotPassword && mode !== "selector")) && (
-                  <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                  <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 md:flex-col md:items-start">
                     {canRecoverWithCode && selectedProfile && (
-                      <Button variant="link" type="button" onClick={() => onFirstAccess!(selectedProfile.id, true)} className="h-auto px-0 text-sm text-primary">
+                      <Button variant="link" type="button" onClick={() => onFirstAccess!(selectedProfile.id, true)} className="h-auto whitespace-normal px-0 text-left text-sm text-primary">
                         Esqueci meu PIN: tenho um código do administrador
                       </Button>
                     )}
@@ -452,7 +456,7 @@ export function ProfileSessionDialog({
                   </div>
                 )}
               </div>
-            </>
+            </div>
           )}
           {mode === "startup" && versao && (
             <p className="mt-6 text-center text-xs text-muted-foreground">Versão {versao} · banco conectado</p>
