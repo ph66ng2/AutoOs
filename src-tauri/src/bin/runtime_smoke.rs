@@ -73,6 +73,10 @@ async fn main() -> Result<()> {
     let phone_seed = format!("{:011}", Utc::now().timestamp_micros().rem_euclid(100_000_000_000));
     let data_entrada = Utc::now().date_naive().to_string();
 
+    // Tudo abaixo exige sessão desbloqueada de um perfil selecionado nesta instância, por isso o
+    // acesso (perfil temporário ou existente) é estabelecido antes do primeiro comando protegido.
+    let acesso_ao_estoque = ensure_stock_command_access(&pool, &suffix).await;
+
     let cliente_criado = tauri_result(clientes::criar_cliente(ClienteInput {
         nome: Some(format!("Cliente Smoke {}", suffix)),
         tipo_pessoa: Some("PF".to_string()),
@@ -158,7 +162,8 @@ async fn main() -> Result<()> {
     .await, "Falha ao alterar status real do equipamento")?;
 
     let produto_codigo = format!("SMOKE-{}", suffix);
-    let stock_mode = match ensure_stock_command_access(&pool, &suffix).await {
+    let mut limpeza_do_acesso = None;
+    let stock_mode = match acesso_ao_estoque {
         Ok(stock_access) => {
             let access_note = stock_access.note.clone();
             let produto = tauri_result(produtos::criar_produto(ProdutoInput {
@@ -235,9 +240,7 @@ async fn main() -> Result<()> {
                 "Falha ao buscar saldo final do produto",
             )?;
 
-            cleanup_stock_command_access(&pool, stock_access.cleanup)
-                .await
-                .context("Falha ao restaurar o perfil sensível após o smoke de estoque")?;
+            limpeza_do_acesso = Some(stock_access.cleanup);
 
             StockSmokeMode::Command(format!(
                 "{}; produto_id={}; saldo_final={}",
@@ -303,6 +306,11 @@ async fn main() -> Result<()> {
         .await
         .context("Falha ao limpar dados do runtime_smoke")?;
 
+    // O perfil e a empresa de teste só saem depois dos dados criados dentro deles.
+    cleanup_stock_command_access(&pool, limpeza_do_acesso.flatten())
+        .await
+        .context("Falha ao restaurar o perfil sensível após o smoke")?;
+
     if !persisted_cliente_nome.contains("Editado") {
         bail!("Cliente persistido sem a edição esperada");
     }
@@ -345,10 +353,13 @@ fn sanitize_database_url(database_url: &str) -> Result<String> {
 }
 
 async fn ensure_stock_command_access(pool: &PgPool, suffix: &str) -> Result<StockCommandAccess> {
-    let status = tauri_result(
-        auth::get_sensitive_access_status().await,
-        "Falha ao consultar status do acesso sensível",
-    )?;
+    let smoke_pin = env::var("AUTOOS_SMOKE_PIN").unwrap_or_else(|_| DEFAULT_SMOKE_PIN.to_string());
+
+    // Sem perfil de empresa ativa o status nem existe (banco novo): só o perfil temporário serve.
+    let status = match auth::get_sensitive_access_status().await {
+        Ok(status) => status,
+        Err(_) => return acesso_com_perfil_temporario(pool, suffix, &smoke_pin).await,
+    };
 
     if status.unlocked {
         return Ok(StockCommandAccess {
@@ -357,9 +368,16 @@ async fn ensure_stock_command_access(pool: &PgPool, suffix: &str) -> Result<Stoc
         });
     }
 
-    let smoke_pin = env::var("AUTOOS_SMOKE_PIN").unwrap_or_else(|_| DEFAULT_SMOKE_PIN.to_string());
-
     if !status.pin_configured {
+        // Em processo novo nada está selecionado: seleciona o perfil que o status mostra como ativo
+        // antes de configurar o PIN dele.
+        let ativo = status
+            .profiles
+            .iter()
+            .find(|perfil| Some(perfil.id) == status.active_profile_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Perfil ativo ausente no status de acesso sensível"))?;
+        tauri_result(auth::unlock_session(ativo), "Falha ao selecionar o perfil ativo para o runtime_smoke")?;
         tauri_result(
             auth::configure_sensitive_pin(smoke_pin, None).await,
             "Falha ao configurar PIN temporário para o runtime_smoke",
@@ -381,7 +399,11 @@ async fn ensure_stock_command_access(pool: &PgPool, suffix: &str) -> Result<Stoc
         });
     }
 
-    let cleanup = create_temporary_stock_profile(pool, suffix, &smoke_pin).await?;
+    acesso_com_perfil_temporario(pool, suffix, &smoke_pin).await
+}
+
+async fn acesso_com_perfil_temporario(pool: &PgPool, suffix: &str, smoke_pin: &str) -> Result<StockCommandAccess> {
+    let cleanup = create_temporary_stock_profile(pool, suffix, smoke_pin).await?;
     Ok(StockCommandAccess {
         note: "perfil temporário desbloqueado para validar estoque via comandos protegidos".to_string(),
         cleanup: Some(cleanup),
@@ -424,7 +446,7 @@ async fn create_temporary_stock_profile(
     .context("Falha ao remover o perfil padrão anterior durante o smoke")?;
 
     let profile_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em) VALUES ($1, 'ADMIN', $2, true, true, $3, NOW()) RETURNING id",
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, atualizado_em) VALUES ($1, 'ADMIN', $2, true, true, false, $3, NOW()) RETURNING id",
     )
     .bind(&profile_name)
     .bind(&permissions)
@@ -437,8 +459,10 @@ async fn create_temporary_stock_profile(
         .await
         .context("Falha ao confirmar o perfil temporário do smoke")?;
 
+    // O perfil temporário (ADMIN sem PIN) é selecionado e recebe o PIN inicial por aqui,
+    // sem depender do `is_default` do banco.
     if let Err(error) = tauri_result(
-        auth::configure_sensitive_pin(smoke_pin.to_string(), None).await,
+        auth::set_active_security_profile(profile_id, smoke_pin.to_string(), Some(smoke_pin.to_string())).await,
         "Falha ao configurar PIN para o perfil temporário do smoke",
     ) {
         cleanup_stock_command_access(

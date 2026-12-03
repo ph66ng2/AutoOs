@@ -46,6 +46,11 @@ async fn main() -> Result<()> {
         let profile_id = create_temporary_profile(&pool, &suffix).await?;
         cleanup.profile_id = Some(profile_id);
         set_default_profile(&pool, profile_id).await?;
+        // `configure_sensitive_pin` só age sobre o perfil selecionado nesta instância
+        // (não há mais fallback para o `is_default`): seleciona o temporário, que não tem PIN.
+        auth::set_active_security_profile(profile_id, String::new(), None)
+            .await
+            .map_err(|error| anyhow!("failed to select temporary concurrency profile: {}", error))?;
 
         auth::configure_sensitive_pin("2468".to_string(), None)
             .await
@@ -178,13 +183,14 @@ async fn create_temporary_profile(pool: &PgPool, suffix: &str) -> Result<i32> {
     let permissions = serde_json::to_string(&vec![
         auth::PERMISSION_FINANCIAL_ACTIONS.to_string(),
         auth::PERMISSION_STOCK_CONTROL.to_string(),
+        auth::PERMISSION_MANAGE_PROFILES.to_string(),
     ])
     .context("failed to serialize concurrency profile permissions")?;
 
     let empresa_id = empresa_de_teste(pool).await?;
     sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
-         VALUES ($1, 'OPERADOR', $2, true, false, $3, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, atualizado_em)
+         VALUES ($1, 'OPERADOR', $2, true, false, false, $3, NOW())
          RETURNING id",
     )
     .bind(format!("P1 Concurrency {}", suffix))
