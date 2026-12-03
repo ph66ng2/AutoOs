@@ -131,22 +131,24 @@ function FormularioDaVenda({ orcamentoId }: { orcamentoId: number | null }) {
   }
 
   return (
-    <div className="-mb-4 flex min-h-[calc(100vh-8rem)] flex-col gap-4 lg:-mb-8">
+    <div className="-mb-4 flex min-h-[calc(100vh-8rem)] flex-col gap-secao lg:-mb-8">
       {aviso.dialogo}
-      {voltar}
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-[26px] font-bold leading-tight tracking-tight">
-          {detalhe ? (
-            <>
-              Editar orçamento <span className="font-mono">{detalhe.numero_exibicao}</span>
-            </>
-          ) : (
-            "Novo orçamento"
+      <div className="flex flex-col gap-grupo">
+        {voltar}
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-[26px] font-bold leading-tight tracking-tight">
+            {detalhe ? (
+              <>
+                Editar orçamento <span className="font-mono">{detalhe.numero_exibicao}</span>
+              </>
+            ) : (
+              "Novo orçamento"
+            )}
+          </h1>
+          {status && (
+            <Selo rotulo={STATUS_ORCAMENTO_INSUMOS_LABEL[status]} classes={STATUS_ORCAMENTO_INSUMOS_COR[status]} />
           )}
-        </h1>
-        {status && (
-          <Selo rotulo={STATUS_ORCAMENTO_INSUMOS_LABEL[status]} classes={STATUS_ORCAMENTO_INSUMOS_COR[status]} />
-        )}
+        </div>
       </div>
 
       {status === "ENVIADO" && (

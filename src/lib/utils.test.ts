@@ -31,6 +31,8 @@ describe('cn com os tokens da régua de espaço', () => {
     expect(cn('p-borda', 'p-5')).toBe('p-5');
     expect(cn('p-6', 'p-borda')).toBe('p-borda');
     expect(cn('space-y-6', 'space-y-secao')).toBe('space-y-secao');
+    expect(cn('p-borda pt-0', 'p-0')).toBe('p-0');
+    expect(cn('flex flex-col space-y-junto p-borda', 'space-y-0 pb-2')).toBe('flex flex-col p-borda space-y-0 pb-2');
   });
 
   it('eixo parcial convive com o padding total, como no twMerge', () => {
