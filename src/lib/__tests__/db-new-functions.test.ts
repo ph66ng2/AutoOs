@@ -77,6 +77,21 @@ describe("db — new functions (inactivity, db credentials, budget)", () => {
       expect(result).toEqual({ success: true });
     });
 
+    it("com apenas a senha, envia destino vazio para o backend usar o banco ativo", async () => {
+      mockInvoke.mockResolvedValue(true);
+
+      const result = await db.verificarCredenciaisBanco("secret");
+
+      expect(mockInvoke).toHaveBeenCalledWith("verificar_credenciais_banco", {
+        host: "",
+        port: 0,
+        database: "",
+        username: "",
+        password: "secret",
+      });
+      expect(result).toEqual({ success: true });
+    });
+
     it("retorna success=false quando credenciais sao invalidas", async () => {
       mockInvoke.mockResolvedValue(false);
 
@@ -120,6 +135,22 @@ describe("db — new functions (inactivity, db credentials, budget)", () => {
         newPin: "1234",
       });
       expect(result).toEqual({ success: true });
+    });
+
+    it("com apenas a senha, envia destino vazio e mantém profileId e newPin", async () => {
+      mockInvoke.mockResolvedValue(true);
+
+      await db.redefinirPinViaDb("secret", 7, "2580");
+
+      expect(mockInvoke).toHaveBeenCalledWith("redefinir_pin_via_db", {
+        host: "",
+        port: 0,
+        database: "",
+        username: "",
+        password: "secret",
+        profileId: 7,
+        newPin: "2580",
+      });
     });
 
     it("retorna erro quando invoke rejeita", async () => {

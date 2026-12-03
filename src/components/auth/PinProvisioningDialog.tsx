@@ -113,7 +113,8 @@ export function PinProvisioningDialog({
       onSuccess?.(result.profileId);
       toast.success("PIN configurado com sucesso");
     } catch (err) {
-      setError("Erro ao configurar PIN. Tente novamente.");
+      const msg = typeof err === "string" && err.trim() ? err : "Erro ao configurar PIN. Tente novamente.";
+      setError(msg);
       notificarErro("Perfil", "Provisionar PIN", err);
     } finally {
       setLoading(false);

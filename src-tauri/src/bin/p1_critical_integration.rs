@@ -129,11 +129,7 @@ async fn main() -> Result<()> {
     .fetch_one(&pool)
     .await
     .context("create company-bound bootstrap profile failed")?;
-    sqlx::query(
-        "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-    )
-    .bind(bootstrap_profile_id)
-    .execute(&pool)
+    definir_perfil_padrao(&pool, bootstrap_profile_id)
     .await
     .context("set company-bound bootstrap profile default failed")?;
 
@@ -394,63 +390,31 @@ async fn main() -> Result<()> {
     .await
     .context("create restricted profile failed")?;
 
-    sqlx::query(
-        "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-    )
-    .bind(restricted_profile_id)
-    .execute(&pool)
+    definir_perfil_padrao(&pool, restricted_profile_id)
     .await
     .context("set restricted profile default failed")?;
 
-    // Authentication selects this instance's profile; is_default is not a session switch.
+    // Perfil sem empresa nunca abre sessão: só perfis de empresa ativa são utilizáveis.
+    // (O fluxo legado `vincular_perfil_ativo_empresa` parte de uma sessão desse perfil e por isso
+    // não é alcançável enquanto essa regra valer; ver o relatório da PR.)
     auth::store_profile_pin(restricted_profile_id, "2468").map_err(|error| anyhow!(error))?;
+    if auth::set_active_security_profile(restricted_profile_id, "2468".to_string(), None)
+        .await
+        .is_ok()
+    {
+        return Err(anyhow!("profile without company opened a session"));
+    }
+
+    // Fixture: o perfil restrito passa a pertencer à empresa ativa e segue o teste.
+    sqlx::query("UPDATE security_profiles SET empresa_id = $1 WHERE id = $2 AND empresa_id IS NULL")
+        .bind(empresa_id)
+        .bind(restricted_profile_id)
+        .execute(&pool)
+        .await
+        .context("link restricted profile to company failed")?;
     auth::set_active_security_profile(restricted_profile_id, "2468".to_string(), None)
         .await
         .map_err(|error| anyhow!(error))?;
-
-    let company_preview = legacy_regularization::previsualizar_vinculo_empresa_perfil()
-        .await
-        .map_err(|error| anyhow!(error))?;
-    if !company_preview
-        .empresas_ativas
-        .iter()
-        .any(|item| item.id == empresa_id)
-    {
-        return Err(anyhow!("company bootstrap preview omitted active company"));
-    }
-    let company_input = legacy_regularization::VinculoEmpresaPerfilInput {
-        empresa_id: Some(empresa_id),
-        ..Default::default()
-    };
-    if legacy_regularization::vincular_perfil_ativo_empresa(company_input.clone(), "0000".into())
-        .await
-        .is_ok()
-    {
-        return Err(anyhow!("company bootstrap accepted invalid explicit PIN"));
-    }
-    let company_before: Option<i32> =
-        sqlx::query_scalar("SELECT empresa_id FROM security_profiles WHERE id = $1")
-            .bind(restricted_profile_id)
-            .fetch_one(&pool)
-            .await?;
-    if company_before.is_some() {
-        return Err(anyhow!(
-            "failed company bootstrap changed profile ownership"
-        ));
-    }
-    let company_result =
-        legacy_regularization::vincular_perfil_ativo_empresa(company_input.clone(), "2468".into())
-            .await
-            .map_err(|error| anyhow!(error))?;
-    if company_result.empresa_id != empresa_id || company_result.empresa_criada {
-        return Err(anyhow!("company bootstrap returned unexpected company"));
-    }
-    if legacy_regularization::vincular_perfil_ativo_empresa(company_input, "2468".into())
-        .await
-        .is_ok()
-    {
-        return Err(anyhow!("company bootstrap overwrote an existing link"));
-    }
 
     // Regularização em lote: prévia/token, invalidação por concorrência e cadeia conflitante.
     let legacy_client_id = insert_legacy_client(
@@ -638,11 +602,7 @@ async fn main() -> Result<()> {
     .await
     .context("create privileged profile failed")?;
 
-    sqlx::query(
-        "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-    )
-    .bind(privileged_profile_id)
-    .execute(&pool)
+    definir_perfil_padrao(&pool, privileged_profile_id)
     .await
     .context("set privileged profile default failed")?;
 
@@ -990,7 +950,6 @@ async fn main() -> Result<()> {
     println!("P1_INTEGRATION_CONTACT_SNAPSHOT=ok");
     println!("P1_INTEGRATION_LEGACY_NULLS=ok");
     println!("P1_INTEGRATION_LEGACY_REGULARIZATION=ok");
-    println!("P1_INTEGRATION_LEGACY_PROFILE_COMPANY_BOOTSTRAP=ok");
     println!("P1_INTEGRATION_BUDGET_DESCRIPTION=ok");
     println!("P1_INTEGRATION_STOCK_OK=ok:saldo_final={}", saldo);
     println!(
@@ -1056,11 +1015,7 @@ async fn main() -> Result<()> {
         .await
         .context("cleanup temporary profiles failed")?;
     if let Some(previous_default_id) = previous_default_id {
-        sqlx::query(
-            "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-        )
-        .bind(previous_default_id)
-        .execute(&pool)
+        definir_perfil_padrao(&pool, previous_default_id)
         .await
         .context("restore previous default profile failed")?;
     }
@@ -1180,4 +1135,20 @@ async fn assert_approval_state(
         ));
     }
     Ok(())
+}
+
+/// Troca o perfil padrão em dois passos: o índice único de perfil padrão ativo é checado linha a
+/// linha, então um único UPDATE em massa falha ou passa conforme a ordem física das linhas.
+async fn definir_perfil_padrao(
+    pool: &sqlx::PgPool,
+    profile_id: i32,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query("UPDATE security_profiles SET is_default = false, atualizado_em = NOW() WHERE ativo = true AND is_default = true AND id <> $1")
+        .bind(profile_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE security_profiles SET is_default = true, atualizado_em = NOW() WHERE ativo = true AND id = $1")
+        .bind(profile_id)
+        .execute(pool)
+        .await
 }
