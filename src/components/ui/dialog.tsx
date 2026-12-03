@@ -52,9 +52,9 @@ export type TamanhoModal = keyof typeof TAMANHO_MODAL
  * bloco (layout próprio) fica como está.
  */
 const FAIXAS_MODAL = [
-  "[&>[data-slot=dialog-header]]:-mx-6 [&>[data-slot=dialog-header]]:-mt-6 [&>[data-slot=dialog-header]]:border-b [&>[data-slot=dialog-header]]:px-6 [&>[data-slot=dialog-header]]:py-5 [&>[data-slot=dialog-header]]:pr-14",
-  "[&>[data-slot=dialog-footer]]:-mx-6 [&>[data-slot=dialog-footer]]:-mb-6 [&>[data-slot=dialog-footer]]:border-t [&>[data-slot=dialog-footer]]:px-6 [&>[data-slot=dialog-footer]]:py-4",
-  "[&>form>[data-slot=dialog-footer]]:-mx-6 [&>form>[data-slot=dialog-footer]]:-mb-6 [&>form>[data-slot=dialog-footer]]:border-t [&>form>[data-slot=dialog-footer]]:px-6 [&>form>[data-slot=dialog-footer]]:py-4",
+  "[&>[data-slot=dialog-header]]:-mx-borda [&>[data-slot=dialog-header]]:-mt-borda [&>[data-slot=dialog-header]]:border-b [&>[data-slot=dialog-header]]:px-borda [&>[data-slot=dialog-header]]:py-5 [&>[data-slot=dialog-header]]:pr-14",
+  "[&>[data-slot=dialog-footer]]:-mx-borda [&>[data-slot=dialog-footer]]:-mb-borda [&>[data-slot=dialog-footer]]:border-t [&>[data-slot=dialog-footer]]:px-borda [&>[data-slot=dialog-footer]]:py-4",
+  "[&>form>[data-slot=dialog-footer]]:-mx-borda [&>form>[data-slot=dialog-footer]]:-mb-borda [&>form>[data-slot=dialog-footer]]:border-t [&>form>[data-slot=dialog-footer]]:px-borda [&>form>[data-slot=dialog-footer]]:py-4",
 ].join(" ")
 
 const DialogContent = React.forwardRef<
