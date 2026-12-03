@@ -69,3 +69,62 @@ describe("troca de tema com revelação circular", () => {
     expect(iniciar).not.toHaveBeenCalled();
   });
 });
+
+describe("transição abortada por outra (AbortError)", () => {
+  const abortado = () => new DOMException("Old view transition aborted by new view transition", "AbortError");
+  const rejeitada = () => {
+    const p = Promise.reject(abortado());
+    return p;
+  };
+
+  it("trata as rejeições de ready, finished e updateCallbackDone", async () => {
+    const naoTratadas: unknown[] = [];
+    const ouvir = (motivo: unknown) => naoTratadas.push(motivo);
+    process.on("unhandledRejection", ouvir);
+    document.documentElement.animate = vi.fn() as unknown as typeof document.documentElement.animate;
+    (document as Doc).startViewTransition = (atualizar: () => void) => {
+      atualizar();
+      return { ready: rejeitada(), finished: rejeitada(), updateCallbackDone: rejeitada() };
+    };
+    try {
+      const aplicar = vi.fn();
+      trocarTemaComRevelacao("dark", aplicar);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(naoTratadas).toEqual([]);
+      expect(aplicar).toHaveBeenCalledTimes(1);
+      expect(document.documentElement.animate).not.toHaveBeenCalled();
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+    } finally {
+      process.off("unhandledRejection", ouvir);
+    }
+  });
+
+  it("abortada antes de trocar, aplica o tema pedido no fim", async () => {
+    (document as Doc).startViewTransition = () => ({ ready: rejeitada(), finished: rejeitada(), updateCallbackDone: rejeitada() });
+    const aplicar = vi.fn();
+    trocarTemaComRevelacao("dark", aplicar);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(aplicar).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+  });
+
+  it("não volta a um tema antigo quando outra troca foi pedida depois", async () => {
+    let terminarVelha: (() => void) | null = null;
+    (document as Doc).startViewTransition = () => ({
+      ready: new Promise<void>(() => undefined),
+      finished: new Promise<void>((_, rejeitar) => { terminarVelha = () => rejeitar(abortado()); }),
+    });
+    const aplicarEscuro = vi.fn();
+    trocarTemaComRevelacao("dark", aplicarEscuro);
+    // A segunda troca (para claro, que já é o tema) vai direto.
+    delete (document as Doc).startViewTransition;
+    document.documentElement.classList.add("light");
+    const aplicarClaro = vi.fn();
+    trocarTemaComRevelacao("light", aplicarClaro);
+    terminarVelha!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(aplicarEscuro).not.toHaveBeenCalled();
+    expect(aplicarClaro).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.classList.contains("light")).toBe(true);
+  });
+});

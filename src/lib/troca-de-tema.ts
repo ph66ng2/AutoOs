@@ -47,12 +47,24 @@ export function aplicarClasseDoTema(tema: Tema) {
   raiz.style.colorScheme = resolvido;
 }
 
-type DocumentoComTransicao = Document & {
-  startViewTransition?: (atualizar: () => void) => { ready: Promise<void> };
+type TransicaoDeTela = {
+  ready: Promise<void>;
+  finished?: Promise<void>;
+  updateCallbackDone?: Promise<void>;
 };
+
+type DocumentoComTransicao = Document & {
+  startViewTransition?: (atualizar: () => void) => TransicaoDeTela;
+};
+
+/** Cada troca pedida ganha um número; só a última pode corrigir o tema no fim. */
+let ultimoPedido = 0;
+
+const ignorar = () => undefined;
 
 /** Troca o tema chamando `aplicar` (que deve mudar o estado do tema). */
 export function trocarTemaComRevelacao(tema: Tema, aplicar: () => void) {
+  const pedido = ++ultimoPedido;
   const doc = document as DocumentoComTransicao;
   const jaEsta = document.documentElement.classList.contains(temaResolvido(tema));
   if (jaEsta || typeof doc.startViewTransition !== "function" || movimentoReduzido()) {
@@ -62,12 +74,18 @@ export function trocarTemaComRevelacao(tema: Tema, aplicar: () => void) {
   }
   const origem = origemDaTroca();
   const raio = raioAteOCantoMaisLonge(origem, window.innerWidth, window.innerHeight);
+  let aplicou = false;
   const transicao = doc.startViewTransition(() => {
+    aplicou = true;
     flushSync(() => {
       aplicarClasseDoTema(tema);
       aplicar();
     });
   });
+  // Dois cliques rápidos: a transição nova aborta a velha e as promessas da velha rejeitam com
+  // AbortError ("Old view transition aborted by new view transition"). É o caminho normal, não um
+  // erro: as rejeições são tratadas aqui para não virarem "Unhandled Promise Rejection".
+  transicao.updateCallbackDone?.catch(ignorar);
   transicao.ready
     .then(() => {
       document.documentElement.animate(
@@ -75,5 +93,13 @@ export function trocarTemaComRevelacao(tema: Tema, aplicar: () => void) {
         { duration: DURACAO_TROCA_TEMA_MS, easing: CURVA, pseudoElement: "::view-transition-new(root)" },
       );
     })
-    .catch(() => undefined);
+    .catch(ignorar);
+  // Se a transição acabou (bem ou abortada) sem rodar a troca e nenhuma outra foi pedida depois,
+  // aplica o tema na hora: o tema final é sempre o último pedido.
+  const garantirTemaFinal = () => {
+    if (aplicou || pedido !== ultimoPedido) return;
+    aplicarClasseDoTema(tema);
+    aplicar();
+  };
+  transicao.finished?.then(garantirTemaFinal, garantirTemaFinal);
 }
