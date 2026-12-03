@@ -374,7 +374,7 @@ export default function Insumos() {
   const mostrarValor = resumo?.valorEstoque != null && hasPermission(SENSITIVE_PERMISSIONS.VIEW_EXPENSES);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-secao">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <h1 className="text-[26px] font-bold leading-tight tracking-tight">Insumos e peças</h1>
         <div className="flex items-center gap-2">

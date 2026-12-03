@@ -3773,9 +3773,9 @@ export default function Equipamentos() {
   const sequenciaFotoFormulario = fotoEdicaoSeq.current;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-secao">
       {/* A lista fica montada (só escondida) sob a Nova entrada: volta na mesma rolagem. */}
-      {!detalhesDialogOpen && idAjusteRota == null && !paginaAjusteAberta && idVerificacaoRota == null && !verificacaoDialogOpen && (<div className={cn("space-y-6", (dialogOpen || rotaNovaEntrada || idEdicaoRota != null) && "hidden")}>
+      {!detalhesDialogOpen && idAjusteRota == null && !paginaAjusteAberta && idVerificacaoRota == null && !verificacaoDialogOpen && (<div className={cn("space-y-secao", (dialogOpen || rotaNovaEntrada || idEdicaoRota != null) && "hidden")}>
       {/* Header */}
       <PageHeader
         titulo="Equipamentos"

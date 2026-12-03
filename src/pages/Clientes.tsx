@@ -582,7 +582,7 @@ export default function Clientes() {
   const iniciais = (nome: string) => nome.trim().split(/\s+/).slice(0, 2).map((parte) => parte[0]?.toUpperCase() ?? "").join("");
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-secao">
       {/* Header */}
       <PageHeader
         titulo="Clientes"

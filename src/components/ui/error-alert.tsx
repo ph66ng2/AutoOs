@@ -109,7 +109,7 @@ export function ErrorAlert({
           <button
             onClick={handleCopy}
             className={cn(
-              "shrink-0 rounded-md p-1.5 transition-colors",
+              "shrink-0 rounded-md p-2 transition-colors",
               "hover:bg-background/50",
               copied ? "text-status-ok" : styles.text,
             )}

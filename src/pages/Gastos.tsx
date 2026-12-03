@@ -194,7 +194,7 @@ export default function Gastos() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-secao">
       <PageHeader titulo="Finanças">
         <div className="flex flex-wrap items-center gap-2">
           <Select value={`${ano}-${mes}`} onValueChange={(valor) => { const [a, m] = valor.split("-").map(Number); setAno(a); setMes(m); }}>

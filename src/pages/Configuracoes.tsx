@@ -776,7 +776,7 @@ export default function Configuracoes() {
 
   return (
     <EscopoAvisoAoSair aviso={avisoAoSair}>
-    <div className="space-y-6">
+    <div className="space-y-secao">
       <PageHeader titulo="Configurações" />
       {avisoAoSair.dialogo}
 

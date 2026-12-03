@@ -171,7 +171,7 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
   const listaVazia = !error && (totalGeral !== undefined ? totalGeral === 0 : !loading && orcamentos.length === 0 && !filtrando);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-secao">
       {/* Na lista vazia o botão fica só no centro, junto da explicação. */}
       {renderCabecalho ? renderCabecalho(listaVazia ? null : botaoNovo) : !listaVazia && botaoNovo && <div className="flex justify-end">{botaoNovo}</div>}
 
