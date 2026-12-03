@@ -1,5 +1,7 @@
 # Referência visual
 
+> **Espaço (régua de 8, decisão 30, 03/12/2026):** as pranchetas do canvas foram refeitas com a régua (8 dentro do assunto, 16 no grupo, 24 até a borda, 32 entre seções). As imagens desta pasta exportadas antes dessa data ainda mostram o espaço antigo; na dúvida, vale o canvas e o `MANUAL.md`.
+
 Imagens das pranchetas do canvas, exportadas em 13/11/2026 com dados de exemplo. Cada tela tem versão clara e escura. Leia `../ALVO.md` antes: ele diz o que nas imagens é desenho sem dado no app.
 
 `design-system/` tem os tokens, as classes de referência e o guia de cada componente. `design-system/tokens.css` é referência: no app, os valores entram nas variáveis do shadcn em `src/index.css` (plano, fase 1).

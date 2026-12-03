@@ -29,7 +29,19 @@ O AutoOS é o sistema de uma assistência técnica: recepção, verificação, o
 
 ## Espaço, tamanho e forma
 
-- Grade de 4px, com preferência pelos múltiplos de 8: `space-2` entre itens relacionados, `space-4` entre campos e cartões, `space-5` dentro de cartão e modal, `space-6` nas laterais de modal e página.
+- **Régua de 8: o espaço diz o que é do mesmo assunto.** Coisas do mesmo assunto ficam perto; quando o assunto muda, o espaço aumenta, sempre um degrau da régua:
+
+  | Relação | Espaço | Token |
+  |---|---|---|
+  | Título → descrição, rótulo → campo, ícone → texto de um item | 8 | `espaco-junto` (`space-2`) |
+  | Entre campos, itens e linhas do mesmo grupo; conteúdo → botão | 16 | `espaco-grupo` (`space-4`) |
+  | Do conteúdo até a borda do cartão, modal ou painel | 24 | `espaco-borda` (`space-6`) |
+  | Entre cartões e seções da página | 32 | `espaco-secao` (`space-8`) |
+
+- Tudo alinhado à mesma margem esquerda. Em tela baixa (até 899 px de altura), `espaco-secao` cai para 24 e `espaco-borda` para 20.
+- **Não usar o mesmo espaço em tudo.** 16 em todo lugar parece arrumado, mas apaga a hierarquia: quem lê não sabe onde termina um assunto.
+- Dentro de um componente compacto (selo, chip, linha de tabela, botão com ícone) valem 4 e 12. Fora da régua (2, 6, 10, 14, 18…) só com motivo escrito no componente.
+- A régua é ponto de partida; o ajuste final é olhando a tela. Texto difícil de ler ou botão apertado se resolve com fonte maior ou área de toque maior, não só com espaço.
 - Alturas de controle: 32 (`control-sm`, linha da tabela), 40 (`control`), 44 (`control-field`, campo de modal), 48 (`control-touch`, toque).
 - Raios: `radius` 8 em botão e campo, `radius-lg` 12 em blocos internos, `radius-xl` 16 em cartão, modal e menu, `radius-pill` em selo e chip.
 - Borda separa; sombra só no que flutua (`shadow-menu`, `shadow-modal`, `shadow-float`). Cartões de página não têm sombra.

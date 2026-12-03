@@ -119,6 +119,11 @@
   --space-6: 24px;
   --space-8: 32px;
   --space-10: 40px;
+  /* Régua de 8 por relação (ALVO 30): o espaço diz o que é do mesmo assunto. */
+  --espaco-junto: var(--space-2);  /* 8: título → descrição, rótulo → campo */
+  --espaco-grupo: var(--space-4);  /* 16: entre campos e itens; conteúdo → botão */
+  --espaco-borda: var(--space-6);  /* 24: conteúdo até a borda do cartão, modal, painel */
+  --espaco-secao: var(--space-8);  /* 32: entre cartões e seções da página */
   --radius-sm: 6px;
   --radius: 8px;
   --radius-lg: 12px;
@@ -147,4 +152,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-rapida: 0ms; --dur-padrao: 0ms; --dur-lenta: 0ms; }
+}
+
+/* Tela baixa (720p, 768p): a página precisa caber sem rolar à toa. */
+@media (max-height: 899px) {
+  :root { --espaco-borda: var(--space-5); --espaco-secao: var(--space-6); }
 }

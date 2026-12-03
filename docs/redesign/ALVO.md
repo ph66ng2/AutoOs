@@ -82,6 +82,7 @@ Cada linha é algo que o dono pediu ou aprovou. Onde diz **rejeitado**, foi test
 27. **Documentação de design no canvas** (página "Documentação", 5 folhas): é a referência de acabamento. Regra nova de UI entra nela e no ALVO ao mesmo tempo.
 28. **Sem subtítulo que explica a tela** (decisão do dono, 18/11/2026). Se a tela não fica clara sozinha, ela está errada; um subtítulo não conserta. Ficam só o subtítulo que é dado ("5 orçamentos abertos", "18 ativos") e o que é consequência ("Desligar não apaga nada…", "Nada foi baixado do estoque").
 29. **Serviços sem interruptor de ativo.** "Excluir" desativa e o app não sabe reativar; um interruptor que só desliga confundiria. Filtro Ativos/Todos; o inativo aparece em Todos com o selo "Inativo" e só "Editar". Reativar serviço, se o dono quiser, é ticket próprio.
+30. **Régua de 8 para o espaço** (decisão do dono, 03/12/2026; ideia de um vídeo sobre a regra dos 8 pontos). O espaço mostra o que é do mesmo assunto: 8 dentro do assunto (título → descrição), 16 dentro do grupo (descrição → botão, entre campos), 24 do conteúdo até a borda do cartão, 32 entre seções. Não usar o mesmo espaço em tudo. 4 e 12 só dentro de componente compacto. O ajuste final é olhando a tela; texto ou toque apertado se resolve com fonte ou alvo maior. Regras e tokens em `referencia/design-system/MANUAL.md` ("Espaço, tamanho e forma").
 16. **PDFs não mudam.** OS, orçamento e orçamento de insumos continuam no modelo de `pdf-service.ts`; só a moldura da prévia muda.
 
 ### Temas
@@ -176,6 +177,7 @@ Abra a tela implementada ao lado da imagem em `referencia/telas/` e confira:
 - [ ] Os dois temas iguais em estrutura; o escuro escuro de verdade.
 - [ ] Nada em R$ no Início.
 - [ ] Notificações e avisos rápidos com a cor só no ícone, sem faixa lateral e sem fundo colorido.
+- [ ] Espaço pela régua: 8 dentro do assunto, 16 no grupo, 24 até a borda, 32 entre seções; nada de 16 em todo lugar.
 - [ ] Folga igual dos dois lados nos ícones de canto; animações dentro dos tempos e desligadas com movimento reduzido; item que expande é um botão só.
 - [ ] Nada pula: botão carregando, troca de rótulo, seleção e aba mantêm o tamanho (`PLANO_IMPLEMENTACAO.md`, 9.7).
 - [ ] Estados percorridos e anotados no PR, incluindo o conflito de concorrência nas telas que editam (`PLANO_IMPLEMENTACAO.md`, 9.6).
