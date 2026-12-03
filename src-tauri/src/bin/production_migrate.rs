@@ -221,7 +221,7 @@ mod tests {
     fn reserved_versions_come_from_the_shared_list() {
         // Trava o conteúdo atual de scripts/sqlx-reserved-migrations.txt; ao reservar
         // outra versão, atualize esta lista de propósito.
-        assert_eq!(reserved_migration_versions().unwrap(), vec![45, 46, 47, 66]);
+        assert_eq!(reserved_migration_versions().unwrap(), vec![45, 46, 47]);
     }
 
     #[test]
