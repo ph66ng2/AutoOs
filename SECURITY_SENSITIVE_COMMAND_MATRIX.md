@@ -9,7 +9,7 @@ Esta matriz fecha o inventário do passo 1.1 do NEXT_STEPS para o backend Rust a
 | Financeiro | `FINANCIAL_ACTIONS` | Campos financeiros em equipamentos, mudanças de status com impacto financeiro e custos de verificação técnica |
 | Estoque | `STOCK_CONTROL` | CRUD de produtos e movimentações de estoque |
 | Exclusão | `DELETE_RECORDS` | Deletes físicos ou lógicos |
-| Administrativo | `MANAGE_PROFILES`, `CONFIG_SMTP`, `CONFIG_WHATSAPP` | Perfis locais, backup/restore e configurações sensíveis |
+| Administrativo | `MANAGE_PROFILES`, `CONFIG_SMTP`, `CONFIG_WHATSAPP` | Perfis locais e configurações sensíveis. Backup e restore exigem autorização adicional. |
 
 Rota `/configuracoes` abre com qualquer de `MANAGE_PROFILES`, `CONFIG_SMTP`, `CONFIG_WHATSAPP`, `MANAGE_STATUS_LINKS`. Banco, Segurança e Suporte/Logs só com `MANAGE_PROFILES`. Cada comando continua checando a própria permissão no backend.
 
@@ -35,8 +35,8 @@ Rota `/configuracoes` abre com qualquer de `MANAGE_PROFILES`, `CONFIG_SMTP`, `CO
 | `reactivate_security_profile` | `src-tauri/src/commands/auth.rs` | `UPDATE` em perfis | Administrativo | Exigir `MANAGE_PROFILES` |
 | `salvar_config_smtp` | `src-tauri/src/commands/smtp.rs` | Gravação segura no keyring | Administrativo | Exigir `CONFIG_SMTP` |
 | `salvar_config_whatsapp` | `src-tauri/src/commands/whatsapp.rs` | Gravação segura no keyring | Administrativo | Exigir `CONFIG_WHATSAPP` |
-| `gerar_backup_postgres` | `src-tauri/src/commands/util.rs` | Execução de backup real | Administrativo | Exigir `MANAGE_PROFILES` |
-| `restaurar_backup_postgres` | `src-tauri/src/commands/util.rs` | Restore destrutivo | Administrativo | Exigir `MANAGE_PROFILES` |
+| `gerar_backup_postgres` | `src-tauri/src/commands/util.rs` | Execução de backup real | Administrativo | Exigir `MANAGE_PROFILES` e perfil ADMIN ativo da empresa da sessão. Em banco compartilhado, exigir concessão em `autoos_privado.administradores_plataforma` e reconfirmar o PIN. |
+| `restaurar_backup_postgres` | `src-tauri/src/commands/util.rs` | Restore destrutivo | Administrativo | Mesma autorização do backup. Exigir PIN e confirmação textual `RESTAURAR` também em banco de uma empresa. |
 
 ## Observações de Escopo
 
