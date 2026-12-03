@@ -256,6 +256,22 @@ fn is_regular_status_transition(from: &str, to: &str) -> bool {
         )
 }
 
+fn validate_equipment_edit_status(
+    current: &str,
+    requested: &str,
+    quote: Option<f64>,
+    stored_quote: Option<f64>,
+) -> Result<(), String> {
+    let current = normalize_status_key(current);
+    if !is_regular_status_transition(&current, requested) {
+        return Err("Transição de status inválida para esta edição. Use a ação de status da OS para corrigir uma etapa.".to_string());
+    }
+    if current != requested || quote.is_some() {
+        reject_zero_quote_total(quote, stored_quote, requested)?;
+    }
+    Ok(())
+}
+
 fn is_status_correction(from: &str, to: &str) -> bool {
     matches!(
         (from, to),
@@ -955,6 +971,19 @@ pub async fn atualizar_equipamento(id: i32, input: EquipamentoInput) -> Result<E
     require_cliente_da_empresa(&pool, input.cliente_id, empresa_id).await?;
     let responsavel = resolve_responsavel_snapshot(&pool, &input, empresa_id).await?;
 
+    let (current_status, stored_quote): (String, Option<f64>) = sqlx::query_as(
+        "SELECT COALESCE(status, ''), valor_orcamento::FLOAT8 FROM equipamentos
+         WHERE id = $1 AND empresa_id = $2 AND atualizado_em = $3::TIMESTAMPTZ",
+    )
+    .bind(id)
+    .bind(empresa_id)
+    .bind(&concurrency_token)
+    .fetch_optional(&pool)
+    .await
+    .map_err(super::operator_errors::mapear_erro_sql)?
+    .ok_or_else(|| concurrency_conflict_message("o equipamento"))?;
+    validate_equipment_edit_status(&current_status, &status, input.valor_orcamento, stored_quote)?;
+
     let updated_rows = sqlx::query(
         r#"
         UPDATE equipamentos SET
@@ -963,7 +992,7 @@ pub async fn atualizar_equipamento(id: i32, input: EquipamentoInput) -> Result<E
             paginas_impressas = $10, tecnologia = $11, conectividade = $12, data_entrada = $13,
             proprietario = $14, preco_compra = $15, preco_venda = $16, observacoes = $17,
             cliente_id = $18, cliente_nome = $19, cliente_telefone = $20, cliente_email = $21,
-            prazo_aprovacao = $22, valor_orcamento = $23,
+            prazo_aprovacao = COALESCE($22, prazo_aprovacao), valor_orcamento = COALESCE($23::NUMERIC, valor_orcamento),
             responsavel_contato_id = $24, responsavel_nome = $25,
             responsavel_email = $26, responsavel_telefone = $27,
             atualizado_em = NOW()
@@ -1532,6 +1561,17 @@ mod tests {
     fn p0_sensitive_status_gate_flags_status_only_changes_on_update() {
         assert!(!status_change_requires_sensitive_access("ENTREGUE", None, None, None));
         assert!(!status_change_requires_sensitive_access("EM_VERIFICACAO", None, None, None));
+    }
+
+    #[test]
+    fn edicao_generica_respeita_transicoes_e_valor_do_orcamento() {
+        assert!(validate_equipment_edit_status("Recebido", "EM_VERIFICACAO", None, None).is_ok());
+        assert!(validate_equipment_edit_status("RECEBIDO", "PRONTO", None, None).is_err());
+        assert!(validate_equipment_edit_status("VERIFICADO", "EM_VERIFICACAO", None, None).is_err());
+        assert!(validate_equipment_edit_status("VERIFICADO", "AGUARDANDO_APROVACAO", None, Some(150.0)).is_ok());
+        assert!(validate_equipment_edit_status("VERIFICADO", "AGUARDANDO_APROVACAO", None, None).is_err());
+        assert!(validate_equipment_edit_status("AGUARDANDO_APROVACAO", "AGUARDANDO_APROVACAO", Some(0.0), Some(150.0)).is_err());
+        assert!(validate_equipment_edit_status("AGUARDANDO_APROVACAO", "AGUARDANDO_APROVACAO", None, None).is_ok());
     }
 
     #[test]

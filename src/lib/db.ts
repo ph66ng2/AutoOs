@@ -704,13 +704,13 @@ export const db = {
   },
 
   /** Gera um backup .dump do PostgreSQL usando pg_dump */
-  async gerarBackupPostgres(): Promise<PostgresBackupResult> {
-    return invoke<PostgresBackupResult>("gerar_backup_postgres");
+  async gerarBackupPostgres(adminPin?: string): Promise<PostgresBackupResult> {
+    return invoke<PostgresBackupResult>("gerar_backup_postgres", { adminPin });
   },
 
   /** Restaura um backup PostgreSQL .dump ou .sql */
-  async restaurarBackupPostgres(filePath: string): Promise<PostgresRestoreResult> {
-    return invoke<PostgresRestoreResult>("restaurar_backup_postgres", { filePath });
+  async restaurarBackupPostgres(filePath: string, confirmacao: string, adminPin: string): Promise<PostgresRestoreResult> {
+    return invoke<PostgresRestoreResult>("restaurar_backup_postgres", { filePath, confirmacao, adminPin });
   },
 
   /** Consulta o snapshot local mínimo de suporte/observabilidade */

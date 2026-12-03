@@ -1,3 +1,4 @@
+import { IS_SAAS_BUILD } from "@/lib/runtime-mode";
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║  Configuracoes.tsx — Página de Configurações do Sistema      ║
@@ -201,7 +202,7 @@ export default function Configuracoes() {
   }
 
   async function loadBackupToolsStatus() {
-    if (!canManageProfiles) {
+    if (IS_SAAS_BUILD || !canManageProfiles) {
       setBackupToolsStatus(null);
       setBackupError(null);
       return;
@@ -539,7 +540,7 @@ export default function Configuracoes() {
     await loadSupportStatus();
   }
 
-  async function gerarBackupBanco() {
+  async function gerarBackupBanco(adminPin?: string) {
     const liberado = await ensureSensitiveAccess({
       title: "Gerar backup do banco",
       description: "Informe o PIN de administrador para gerar um backup PostgreSQL.",
@@ -554,7 +555,7 @@ export default function Configuracoes() {
     setBackupMessage(null);
 
     try {
-      const result = await db.gerarBackupPostgres();
+      const result = await db.gerarBackupPostgres(adminPin);
       setBackupMessage(`Backup gerado com sucesso em ${result.file_path}.`);
       await loadBackupToolsStatus();
     } catch (error: any) {
@@ -565,7 +566,7 @@ export default function Configuracoes() {
     }
   }
 
-  async function restaurarBackupBanco() {
+  async function restaurarBackupBanco(adminPin: string) {
     if (!restoreFilePath.trim()) {
       setRestoreError("Informe o caminho completo do arquivo de backup.");
       return;
@@ -595,8 +596,11 @@ export default function Configuracoes() {
     setRestoreMessage(null);
 
     try {
-      const result = await db.restaurarBackupPostgres(restoreFilePath.trim());
-      setRestoreMessage(`Restore concluído via ${result.restored_with} em ${new Date(result.restored_at).toLocaleString("pt-BR")}.`);
+      const result = await db.restaurarBackupPostgres(restoreFilePath.trim(), restoreConfirmText, adminPin);
+      const concessao = backupToolsStatus?.exige_pin
+        ? " Confira a concessão de administrador da plataforma no banco restaurado."
+        : "";
+      setRestoreMessage(`Restore concluído via ${result.restored_with} em ${new Date(result.restored_at).toLocaleString("pt-BR")}.${concessao}`);
       setRestoreConfirmText("");
       await loadSchemaStatus();
       await loadBackupToolsStatus();
@@ -760,6 +764,7 @@ export default function Configuracoes() {
 
         {canManageProfiles && (
           <ConfiguracoesTabInfra
+            key={`${tab}:${accessStatus?.active_profile_id ?? ""}`}
             canManageProfiles={canManageProfiles}
             schemaLoading={schemaLoading}
             schemaStatus={schemaStatus}

@@ -124,6 +124,8 @@ Este build da linha interna contém 0001–0044, 0047 (PDF oficial do portal, #1
 
 No sync semanal **master → feature**, preservar as migrations 0045/0046 da `feature` e os arquivos vindos da `master`, sem renumerar migrations aplicadas. Reconciliar a união de `REQUIRED_PROMOTION_MIGRATIONS` e atualizar `EXPECTED_MIGRATION_COUNT` pelo número de arquivos, não pelo maior ID: após PDF + #184 + #185 + #189, 48 arquivos na `master` (0001–0044, 0047–0050) e 50 na `feature` (0001–0050). Rodar `node scripts/check-sqlx-migrations.mjs`, `cargo test --manifest-path src-tauri/Cargo.toml --bin production_migrate`, `npm run build:saas` e `npm run test:run` na `feature`. Nenhum merge nem aplicação em produção faz parte desta correção.
 
+O porte da migration `0066_administradores_plataforma.sql` usa o mesmo arquivo nas duas linhas. Nesta etapa a `feature` contém 52 arquivos (0001–0050, 0066 e 0067), com 0051–0065 reservadas até o sync. Ao incorporar essas versões, remova as reservas correspondentes e atualize a contagem e a lista de promoção.
+
 ## Perfis legados sem empresa (migration 0067)
 
 O administrador criado pela 0001 ficou com `empresa_id` NULL (a 0014 só adicionou a coluna). Como o login e a recuperação de PIN só enxergam perfis de empresa ativa, a `0067_backfill_empresa_perfis_legados.sql` vincula os perfis sem empresa à empresa ativa **somente quando há exatamente uma** (`LOWER(status) = 'ativo'`). Com zero ou várias empresas ativas nada muda e a migration só emite `RAISE NOTICE`; nesse caso a regularização continua manual. Perfis que já têm empresa não são tocados e a segunda execução é um no-op.

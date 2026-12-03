@@ -1,10 +1,13 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ErrorAlert } from "@/components/ui/error-alert";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TabsContent } from "@/components/ui/tabs";
 import { UpdateChecker } from "@/components/UpdateChecker";
+import { IS_SAAS_BUILD } from "@/lib/runtime-mode";
 import type { DatabaseSchemaStatus, PostgresBackupToolsStatus } from "@/types";
 import type { RestoreMode } from "./detect-restore-mode";
 
@@ -29,8 +32,8 @@ export type ConfiguracoesTabInfraProps = {
   restoreMode: RestoreMode;
   restoreReady: boolean;
   loadBackupToolsStatus: () => void | Promise<void>;
-  gerarBackupBanco: () => void | Promise<void>;
-  restaurarBackupBanco: () => void | Promise<void>;
+  gerarBackupBanco: (adminPin?: string) => void | Promise<void>;
+  restaurarBackupBanco: (adminPin: string) => void | Promise<void>;
 };
 
 export function ConfiguracoesTabInfra({
@@ -57,6 +60,15 @@ export function ConfiguracoesTabInfra({
   gerarBackupBanco,
   restaurarBackupBanco,
 }: ConfiguracoesTabInfraProps) {
+  const [adminPin, setAdminPin] = useState("");
+  const [confirmarBackup, setConfirmarBackup] = useState(false);
+  const [pinBackup, setPinBackup] = useState("");
+
+  function fecharConfirmacaoBackup() {
+    setConfirmarBackup(false);
+    setPinBackup("");
+  }
+
   return (
     <TabsContent value="infra" className="space-y-4">
       <Card>
@@ -137,7 +149,7 @@ export function ConfiguracoesTabInfra({
         </CardContent>
       </Card>
 
-      <Card>
+      {!IS_SAAS_BUILD && <Card>
         <CardHeader>
           <CardTitle>Backup e restore do banco</CardTitle>
           <CardDescription>
@@ -202,16 +214,49 @@ export function ConfiguracoesTabInfra({
                 <Button type="button" variant="outline" onClick={() => void loadBackupToolsStatus()} disabled={backupLoading || backupBusy || restoreBusy}>
                   {backupLoading ? "Validando..." : "Validar ferramentas"}
                 </Button>
-                <Button
+                {backupToolsStatus && <Button
                   type="button"
-                  onClick={() => void gerarBackupBanco()}
+                  onClick={() => {
+                    if (backupToolsStatus.exige_pin) {
+                      setConfirmarBackup(true);
+                    } else {
+                      void gerarBackupBanco();
+                    }
+                  }}
                   disabled={backupBusy || backupLoading || restoreBusy || !backupToolsStatus?.pg_dump_available}
                 >
                   {backupBusy ? "Gerando backup..." : "Gerar backup agora"}
-                </Button>
+                </Button>}
               </div>
 
-              <div className="space-y-4 border-t pt-4">
+              {backupToolsStatus?.exige_pin && (
+                <Dialog open={confirmarBackup} onOpenChange={(open) => { if (!open) fecharConfirmacaoBackup(); }}>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>Gerar backup do banco</DialogTitle>
+                      <DialogDescription>Confirme seu PIN para gerar o backup completo.</DialogDescription>
+                    </DialogHeader>
+                    <form className="space-y-4" onSubmit={(event) => {
+                      event.preventDefault();
+                      if (!pinBackup.trim()) return;
+                      fecharConfirmacaoBackup();
+                      void gerarBackupBanco(pinBackup);
+                    }}>
+                      <div className="space-y-2">
+                        <Label htmlFor="backup-admin-pin">PIN do administrador</Label>
+                        <Input id="backup-admin-pin" type="password" inputMode="numeric" autoComplete="off"
+                          maxLength={8} value={pinBackup} onChange={(event) => setPinBackup(event.target.value)} />
+                      </div>
+                      <DialogFooter>
+                        <Button type="button" variant="outline" onClick={fecharConfirmacaoBackup}>Cancelar</Button>
+                        <Button type="submit" disabled={!pinBackup.trim() || backupBusy || restoreBusy}>Gerar backup</Button>
+                      </DialogFooter>
+                    </form>
+                  </DialogContent>
+                </Dialog>
+              )}
+
+              {backupToolsStatus && <div className="space-y-4 border-t pt-4">
                 <div>
                   <div className="font-medium">Restore manual</div>
                   <p className="text-sm text-muted-foreground">
@@ -249,6 +294,19 @@ export function ConfiguracoesTabInfra({
                   </div>
 
                   <div className="space-y-2">
+                    <Label htmlFor="restore-admin-pin">PIN do administrador</Label>
+                    <Input
+                      id="restore-admin-pin"
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={8}
+                      value={adminPin}
+                      onChange={(event) => setAdminPin(event.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
                     <Label>Ferramenta detectada</Label>
                     <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm">
                       {restoreMode === "pg_restore"
@@ -260,19 +318,14 @@ export function ConfiguracoesTabInfra({
                   </div>
                 </div>
 
-                {restoreError && (
-                  <ErrorAlert variant="error" context="Restore" message={restoreError} />
-                )}
-
-                {restoreMessage && (
-                  <ErrorAlert variant="success" context="Restore" message={restoreMessage} />
-                )}
-
                 <div className="flex justify-end">
                   <Button
                     type="button"
                     variant="destructive"
-                    onClick={() => void restaurarBackupBanco()}
+                    onClick={() => {
+                      setAdminPin("");
+                      void restaurarBackupBanco(adminPin);
+                    }}
                     disabled={
                       restoreBusy
                       || backupBusy
@@ -280,17 +333,26 @@ export function ConfiguracoesTabInfra({
                       || !restoreMode
                       || !restoreReady
                       || !restoreFilePath.trim()
+                      || !adminPin.trim()
                       || restoreConfirmText.trim().toUpperCase() !== "RESTAURAR"
                     }
                   >
                     {restoreBusy ? "Restaurando backup..." : "Restaurar backup agora"}
                   </Button>
                 </div>
-              </div>
+              </div>}
+
+              {restoreError && (
+                <ErrorAlert variant="error" context="Restore" message={restoreError} />
+              )}
+
+              {restoreMessage && (
+                <ErrorAlert variant="success" context="Restore" message={restoreMessage} />
+              )}
             </>
           )}
         </CardContent>
-      </Card>
+      </Card>}
 
     </TabsContent>
   );

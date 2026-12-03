@@ -677,6 +677,7 @@ export interface PostgresBackupToolsStatus {
   host?: string | null;
   port?: number | null;
   backup_directory: string;
+  exige_pin: boolean;
   pg_dump_available: boolean;
   pg_restore_available: boolean;
   psql_available: boolean;

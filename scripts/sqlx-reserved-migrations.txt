@@ -18,5 +18,3 @@
 63
 64
 65
-# 0066 (administradores_plataforma) é da PR #299 e ainda não está nesta branch.
-66
