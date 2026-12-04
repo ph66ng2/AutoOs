@@ -203,6 +203,7 @@ export default function Configuracoes() {
   const [integracoesDescartadas, setIntegracoesDescartadas] = useState(0);
   function trocarDeAba(proxima: string) {
     avisoAoSair.sairComAviso(() => {
+      setStatus(null);
       setIntegracoesDescartadas((vezes) => vezes + 1);
       resetSmtp({ ...smtpSalvo, password: "" });
       setSmtpEditUnlocked(false);
@@ -308,6 +309,7 @@ export default function Configuracoes() {
 
   useEffect(() => {
     if (tab !== "smtp") return;
+    setStatus(null);
     let vigente = true;
     async function loadConfig() {
       if (!canConfigureSmtp) {
@@ -442,6 +444,10 @@ export default function Configuracoes() {
   }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
   useEffect(() => {
+    setStatus(null);
+  }, [tab, accessStatus?.active_profile_id]);
+
+  useEffect(() => {
     if (tab === "seguranca") void loadProfilesCatalog();
   }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
@@ -483,6 +489,7 @@ export default function Configuracoes() {
   }
 
   function aplicarSmtp(config: SmtpConfigCompleta | null) {
+    setStatus(null);
     setSmtpCompleta(config);
     setHasPassword(Boolean(config?.has_password));
     const valores = valoresSmtp(config);
@@ -500,7 +507,12 @@ export default function Configuracoes() {
       aplicarSmtp(await SmtpConfigService.promoverDesteComputador(smtpCompleta?.detalhes_origem?.empresa_atualizado_em ?? null));
       setStatus("A configuração SMTP deste computador agora vale para toda a empresa.");
     } catch (error: any) {
-      setStatus(typeof error === "string" ? error : (error?.message || "Falha ao levar a configuração para a empresa."));
+      const msg = typeof error === "string" ? error : (error?.message || "Falha ao levar a configuração para a empresa.");
+      if (msg.includes("Conflito de concorrência")) {
+        setStatus(await atualizarSmtpAposConflito(SmtpConfigService.buscar, aplicarSmtp, msg));
+      } else {
+        setStatus(msg);
+      }
     } finally {
       setSmtpOcupado(false);
     }

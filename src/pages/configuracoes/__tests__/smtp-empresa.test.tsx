@@ -145,6 +145,26 @@ describe("Configurações › SMTP da empresa", () => {
     expect(await screen.findByText("smtp.local.com")).toBeInTheDocument();
   });
 
+  it("conflito ao promover recarrega a configuração e mostra aviso atualizado", async () => {
+    const user = await abrir();
+    m.smtpPromover.mockRejectedValueOnce("Conflito de concorrência: configuração desatualizada.");
+    await user.click(screen.getByRole("button", { name: "Usar a configuração deste computador para toda a empresa" }));
+    await user.click(await screen.findByRole("button", { name: "Usar para toda a empresa" }));
+    await waitFor(() => expect(m.smtpBuscar).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/A configuração foi atualizada/)).toBeInTheDocument();
+  });
+
+  it("limpa o status SMTP ao trocar de aba", async () => {
+    const user = await abrir();
+    m.smtpPromover.mockRejectedValueOnce("falha de teste");
+    await user.click(screen.getByRole("button", { name: "Usar a configuração deste computador para toda a empresa" }));
+    await user.click(await screen.findByRole("button", { name: "Usar para toda a empresa" }));
+    expect(await screen.findByText("falha de teste")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Geral" }));
+    await user.click(screen.getByRole("tab", { name: "Integrações" }));
+    expect(screen.queryByText("falha de teste")).not.toBeInTheDocument();
+  });
+
   it("sem interruptor de override local: a empresa sempre vale primeiro", async () => {
     await abrir();
     expect(within(cartaoSmtp()).queryByRole("switch", { name: /nesta máquina/ })).not.toBeInTheDocument();
