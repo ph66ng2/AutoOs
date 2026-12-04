@@ -298,6 +298,25 @@ pub(crate) struct SmtpPublico {
 }
 
 impl LinhaConfigEmpresa {
+    /// Recusa misturar chaves dentro da mesma linha de empresa. A chamada deve ocorrer
+    /// enquanto a linha está travada para atualização, antes de qualquer gravação.
+    pub(crate) fn validar_chave_integracoes(&self, empresa_id: i32, chave: &ChaveConfig) -> Result<(), String> {
+        let smtp_invalido = self.smtp_senha_cifrada.is_some()
+            && !matches!(self.abrir_smtp(empresa_id, Ok(chave)), Ok(Some(_)));
+        let slack_invalido = self.slack_token_cifrado.is_some()
+            && !matches!(self.abrir_token_slack(empresa_id, Ok(chave)), Ok(Some(_)));
+        if smtp_invalido || slack_invalido {
+            let campos = match (smtp_invalido, slack_invalido) {
+                (true, true) => "senha SMTP e token Slack",
+                (true, false) => "senha SMTP",
+                (false, true) => "token Slack",
+                (false, false) => unreachable!(),
+            };
+            return Err(format!("Não é possível gravar nesta empresa: a configuração da empresa ({campos}) foi cifrada com outra chave. Este computador não pode gravar nela para não misturar chaves; use um computador com a chave correta."));
+        }
+        Ok(())
+    }
+
     pub(crate) fn smtp_publico(&self) -> Option<SmtpPublico> {
         Some(SmtpPublico {
             host: self.smtp_host.clone()?,
@@ -547,6 +566,30 @@ mod testes {
         assert_eq!(linha.abrir_token_slack(5, Ok(&chave)).unwrap().as_deref(), Some("xoxb-ficticio"));
         assert!(linha.abrir_smtp(5, Ok(&chave)).unwrap().is_none());
         assert!(LinhaConfigEmpresa::default().abrir_token_slack(5, Err(&ChaveIndisponivel::Ausente)).unwrap().is_none());
+    }
+
+    #[test]
+    fn validacao_de_gravacao_exige_chave_comum_aos_segredos_da_linha() {
+        let chave_a = chave(1, 7);
+        let chave_b = chave(1, 8);
+        let linha = LinhaConfigEmpresa {
+            smtp_host: Some("smtp.exemplo.test".into()),
+            smtp_porta: Some(465),
+            smtp_usa_tls: Some(true),
+            smtp_usuario: Some("envio@exemplo.test".into()),
+            smtp_remetente_nome: Some("Loja".into()),
+            smtp_remetente_email: Some("envio@exemplo.test".into()),
+            smtp_senha_cifrada: Some(cifrar(&chave_a, 5, &SMTP, "senha-ficticia").unwrap()),
+            smtp_senha_versao_chave: Some(1),
+            slack_token_cifrado: Some(cifrar(&chave_a, 5, &CampoSecreto::TokenSlack, "xoxb-ficticio").unwrap()),
+            slack_token_versao_chave: Some(1),
+            ..Default::default()
+        };
+        assert!(linha.validar_chave_integracoes(5, &chave_a).is_ok());
+        let erro = linha.validar_chave_integracoes(5, &chave_b).unwrap_err();
+        assert!(erro.contains("senha SMTP e token Slack"));
+        assert!(!erro.contains("senha-ficticia") && !erro.contains("xoxb-ficticio"));
+        assert!(LinhaConfigEmpresa::default().validar_chave_integracoes(5, &chave_b).is_ok());
     }
 
     #[test]

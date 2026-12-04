@@ -366,12 +366,8 @@ fn chave_para_gravar() -> Result<segredos_empresa::ChaveConfig, String> {
     })
 }
 
-const ERRO_CHAVE_EMPRESA: &str = "Não é possível gravar a configuração da empresa neste computador: a configuração atual da empresa foi cifrada com outra chave (o segredo não confere). Use um computador com a chave correta.";
-
-fn validar_chave_smtp_existente(linha: Option<&LinhaConfigEmpresa>, empresa_id: i32, chave: &segredos_empresa::ChaveConfig) -> Result<(), String> {
-    if let Some(linha) = linha.filter(|linha| linha.smtp_senha_cifrada.is_some()) {
-        linha.abrir_smtp(empresa_id, Ok(chave)).map_err(|_| ERRO_CHAVE_EMPRESA)?.ok_or(ERRO_CHAVE_EMPRESA)?;
-    }
+fn validar_chave_integracoes_existentes(linha: Option<&LinhaConfigEmpresa>, empresa_id: i32, chave: &segredos_empresa::ChaveConfig) -> Result<(), String> {
+    if let Some(linha) = linha { linha.validar_chave_integracoes(empresa_id, chave)?; }
     Ok(())
 }
 
@@ -401,7 +397,7 @@ pub async fn salvar_config_smtp_empresa(config: SmtpConfigInput) -> Result<SmtpC
     if linha.as_ref().and_then(|l| l.smtp_atualizado_em) != token {
         return Err("Conflito de concorrência: a configuração SMTP da empresa foi alterada em outro computador. Recarregue antes de salvar novamente.".to_string());
     }
-    validar_chave_smtp_existente(linha.as_ref(), empresa_id, &chave)?;
+    validar_chave_integracoes_existentes(linha.as_ref(), empresa_id, &chave)?;
     let password = match senha_nova {
         Some(senha) => senha,
         None => {
@@ -487,7 +483,7 @@ pub async fn promover_config_smtp_local(empresa_atualizado_em: Option<String>) -
     if linha.as_ref().and_then(|l| l.smtp_atualizado_em) != token {
         return Err("Conflito de concorrência: a configuração SMTP da empresa foi alterada em outro computador. Recarregue antes de salvar novamente.".to_string());
     }
-    validar_chave_smtp_existente(linha.as_ref(), empresa_id, &chave)?;
+    validar_chave_integracoes_existentes(linha.as_ref(), empresa_id, &chave)?;
     segredos_empresa::gravar_smtp(&mut *tx, empresa_id, &smtp, &chave, &actor.nome, token).await?;
     tx.commit().await.map_err(|_| "Não foi possível concluir a gravação SMTP.".to_string())?;
     record_security_event(

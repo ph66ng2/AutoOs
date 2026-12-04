@@ -477,7 +477,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         }).await.unwrap_err();
         let erro_promover_slack = suporte::promover_token_suporte_local(ts_slack).await.unwrap_err();
         for erro in [&erro_smtp, &erro_promover_smtp, &erro_slack, &erro_promover_slack] {
-            if !erro.contains("Não é possível gravar a configuração da empresa neste computador") || !erro.contains("o segredo não confere") {
+            if !erro.contains("Não é possível gravar nesta empresa") || !erro.contains("outra chave") {
                 return Err(anyhow!("wrong-key integration write did not return the safe rejection"));
             }
         }
@@ -486,6 +486,51 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
             || depois.slack_token_cifrado != antes.slack_token_cifrado || depois.slack_atualizado_em != antes.slack_atualizado_em {
             return Err(anyhow!("wrong-key operations changed a company secret or timestamp"));
         }
+
+        // Caso cruzado: SMTP vazio e Slack cifrado com A não podem receber SMTP cifrado com B.
+        sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET smtp_host = NULL, smtp_porta = NULL, smtp_usa_tls = NULL, smtp_usuario = NULL, smtp_remetente_nome = NULL, smtp_remetente_email = NULL, smtp_senha_cifrada = NULL, smtp_senha_versao_chave = NULL, smtp_atualizado_em = NULL, smtp_atualizado_por = NULL WHERE empresa_id = $1")
+            .bind(empresa_id).execute(pool).await?;
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_errada);
+        let cruzado_antes = segredos_empresa::ler_linha(pool, empresa_id).await.map_err(|_| anyhow!("failed to snapshot cross-key row"))?.unwrap_or_default();
+        let erro_smtp_cruzado = smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".into(), port: 2527, username: "novo".into(), from_name: "Novo".into(),
+            from_email: "novo@test.local".into(), use_tls: false, password: Some("senha-nova-ficticia".into()),
+            empresa_atualizado_em: None,
+        }).await.unwrap_err();
+        let erro_promocao_cruzada = smtp::promover_config_smtp_local(None).await.unwrap_err();
+        if !erro_smtp_cruzado.contains("token Slack") || !erro_promocao_cruzada.contains("token Slack") {
+            return Err(anyhow!("SMTP writes did not identify the Slack key mismatch"));
+        }
+        let cruzado_depois = segredos_empresa::ler_linha(pool, empresa_id).await.map_err(|_| anyhow!("failed to verify cross-key row"))?.unwrap_or_default();
+        if cruzado_depois.smtp_senha_cifrada != cruzado_antes.smtp_senha_cifrada
+            || cruzado_depois.slack_token_cifrado != cruzado_antes.slack_token_cifrado
+            || cruzado_depois.smtp_atualizado_em != cruzado_antes.smtp_atualizado_em {
+            return Err(anyhow!("cross-key SMTP writes changed the company row"));
+        }
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_a);
+        smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".into(), port: 2527, username: "novo".into(), from_name: "Novo".into(),
+            from_email: "novo@test.local".into(), use_tls: false, password: Some("senha-nova-ficticia".into()),
+            empresa_atualizado_em: None,
+        }).await.map_err(|_| anyhow!("SMTP missing secret could not be added with the matching key"))?;
+
+        // Caso inverso: Slack vazio e SMTP cifrado com A não podem receber token cifrado com B.
+        sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET slack_token_cifrado = NULL, slack_token_versao_chave = NULL, slack_atualizado_em = NULL, slack_atualizado_por = NULL WHERE empresa_id = $1")
+            .bind(empresa_id).execute(pool).await?;
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_errada);
+        let erro_slack_cruzado = suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-ficticio-novo".into()), canal: "C0CE5M6GTRV".into(),
+            destino: Some("empresa".into()), empresa_atualizado_em: None,
+        }).await.unwrap_err();
+        if !erro_slack_cruzado.contains("senha SMTP") {
+            return Err(anyhow!("Slack write did not identify the SMTP key mismatch"));
+        }
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_a);
+        suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-ficticio-novo".into()), canal: "C0CE5M6GTRV".into(),
+            destino: Some("empresa".into()), empresa_atualizado_em: None,
+        }).await.map_err(|_| anyhow!("Slack missing secret could not be added with the matching key"))?;
+
         std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_a);
         let chave_certa = segredos_empresa::chave_atual().map_err(|_| anyhow!("original encryption key unavailable"))?;
         if depois.abrir_smtp(empresa_id, Ok(&chave_certa)).map_err(|_| anyhow!("company SMTP failed to decrypt after wrong-key attempts"))?.is_none()
@@ -513,6 +558,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET smtp_senha_cifrada = NULL, smtp_senha_versao_chave = NULL, smtp_atualizado_em = NULL, slack_token_cifrado = NULL, slack_token_versao_chave = NULL, slack_atualizado_em = NULL WHERE empresa_id = $1")
             .bind(empresa_id).execute(pool).await?;
         std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
+        sqlx::query("DELETE FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1").bind(empresa_id).execute(pool).await?;
         smtp::salvar_config_smtp_empresa(SmtpConfigInput {
             host: "127.0.0.1".into(), port: 2528, username: "primeiro".into(), from_name: "Primeiro".into(),
             from_email: "primeiro@test.local".into(), use_tls: false, password: Some("senha-primeira-ficticia".into()),
