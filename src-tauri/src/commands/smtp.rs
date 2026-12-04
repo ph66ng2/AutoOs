@@ -366,6 +366,15 @@ fn chave_para_gravar() -> Result<segredos_empresa::ChaveConfig, String> {
     })
 }
 
+const ERRO_CHAVE_EMPRESA: &str = "Não é possível gravar a configuração da empresa neste computador: a configuração atual da empresa foi cifrada com outra chave (o segredo não confere). Use um computador com a chave correta.";
+
+fn validar_chave_smtp_existente(linha: Option<&LinhaConfigEmpresa>, empresa_id: i32, chave: &segredos_empresa::ChaveConfig) -> Result<(), String> {
+    if let Some(linha) = linha.filter(|linha| linha.smtp_senha_cifrada.is_some()) {
+        linha.abrir_smtp(empresa_id, Ok(chave)).map_err(|_| ERRO_CHAVE_EMPRESA)?.ok_or(ERRO_CHAVE_EMPRESA)?;
+    }
+    Ok(())
+}
+
 /// Grava o SMTP da empresa da sessão (todos os computadores passam a usá-lo). Senha em branco
 /// mantém a atual da empresa.
 #[tauri::command]
@@ -392,6 +401,7 @@ pub async fn salvar_config_smtp_empresa(config: SmtpConfigInput) -> Result<SmtpC
     if linha.as_ref().and_then(|l| l.smtp_atualizado_em) != token {
         return Err("Conflito de concorrência: a configuração SMTP da empresa foi alterada em outro computador. Recarregue antes de salvar novamente.".to_string());
     }
+    validar_chave_smtp_existente(linha.as_ref(), empresa_id, &chave)?;
     let password = match senha_nova {
         Some(senha) => senha,
         None => {
@@ -468,10 +478,16 @@ pub async fn promover_config_smtp_local(empresa_atualizado_em: Option<String>) -
         from_email: local.from_email,
         password: local.password,
     };
+    let mut tx = pool.begin().await.map_err(|_| "Não foi possível iniciar a gravação SMTP.".to_string())?;
+    let linha = sqlx::query_as::<_, LinhaConfigEmpresa>("SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE")
+        .bind(empresa_id).fetch_optional(&mut *tx).await.map_err(|_| "Não foi possível ler a configuração SMTP da empresa.".to_string())?;
     let token = empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
         .map_err(|_| "Token de concorrência SMTP inválido. Recarregue antes de salvar novamente.".to_string())?
         .map(|dt| dt.with_timezone(&Utc));
-    let mut tx = pool.begin().await.map_err(|_| "Não foi possível iniciar a gravação SMTP.".to_string())?;
+    if linha.as_ref().and_then(|l| l.smtp_atualizado_em) != token {
+        return Err("Conflito de concorrência: a configuração SMTP da empresa foi alterada em outro computador. Recarregue antes de salvar novamente.".to_string());
+    }
+    validar_chave_smtp_existente(linha.as_ref(), empresa_id, &chave)?;
     segredos_empresa::gravar_smtp(&mut *tx, empresa_id, &smtp, &chave, &actor.nome, token).await?;
     tx.commit().await.map_err(|_| "Não foi possível concluir a gravação SMTP.".to_string())?;
     record_security_event(

@@ -28,6 +28,7 @@ import { toast } from "sonner";
 import { TabsContent, Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { db } from "@/lib/db";
 import { SmtpConfigService } from "@/lib/smtp-config";
+import { atualizarSmtpAposConflito } from "@/lib/smtp-conflito";
 import { WhatsappConfigService } from "@/lib/whatsapp-config";
 import { PhotoTunnelConfigService } from "@/lib/photo-tunnel-config";
 import { SensitiveAccessService } from "@/lib/sensitive-access";
@@ -542,7 +543,11 @@ export default function Configuracoes() {
       return true;
     } catch (error: any) {
       const msg = typeof error === "string" ? error : (error?.message || "Falha ao salvar configuração SMTP.");
-      setStatus(msg);
+      if (msg.includes("Conflito de concorrência")) {
+        setStatus(await atualizarSmtpAposConflito(SmtpConfigService.buscar, aplicarSmtp, msg));
+      } else {
+        setStatus(msg);
+      }
     } finally {
       setSaving(false);
     }

@@ -67,7 +67,7 @@ export function OrigemIntegracao({ nome, detalhes, ocupado = false, onPromover }
         </p>
       )}
 
-      {detalhes.neste_computador && detalhes.chave_disponivel && (
+      {detalhes.neste_computador && detalhes.chave_disponivel && !(detalhes.empresa_configurada && detalhes.empresa_indisponivel_motivo) && (
         <div className="flex justify-end">
           <Button type="button" variant="outline" size="sm" disabled={ocupado} onClick={() => setConfirmando(true)}>
             Usar a configuração deste computador para toda a empresa

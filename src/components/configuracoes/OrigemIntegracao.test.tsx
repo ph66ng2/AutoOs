@@ -68,6 +68,19 @@ describe("OrigemIntegracao", () => {
     expect(screen.queryByRole("button", { name: /para toda a empresa/ })).not.toBeInTheDocument();
   });
 
+  it("configuração da empresa ilegível por chave diferente não oferece promover", () => {
+    render(<OrigemIntegracao nome="SMTP" detalhes={detalhes({
+      origem: "computador",
+      empresa_configurada: true,
+      empresa_disponivel: false,
+      chave_disponivel: true,
+      neste_computador: true,
+      empresa_indisponivel_motivo: "o segredo não confere",
+    })} onPromover={vi.fn()} />);
+    expect(screen.getByRole("status")).toHaveTextContent("indisponível neste computador");
+    expect(screen.queryByRole("button", { name: /Usar a configuração deste computador/ })).not.toBeInTheDocument();
+  });
+
   it("sem configuração no cofre deste computador: não oferece promover", () => {
     render(<OrigemIntegracao nome="SMTP" detalhes={detalhes({ neste_computador: false })} onPromover={vi.fn()} />);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();

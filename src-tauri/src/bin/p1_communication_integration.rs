@@ -277,7 +277,8 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
     ).fetch_one(pool).await?;
     sqlx::query("UPDATE configuracoes_sistema SET suporte_slack_empresa_id = $1, suporte_slack_canal = 'C0CE5M6GTRV' WHERE id = 1")
         .bind(empresa_id).execute(pool).await?;
-    std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
+    let chave_a = chave_de_teste();
+    std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_a);
     let resultado: Result<()> = async {
         trocar_permissoes(pool, profile_id, &[auth::PERMISSION_COMMUNICATION_SETTINGS]).await?;
         let (porta, _captura, servidor) = start_fake_smtp_server()?;
@@ -376,15 +377,15 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
             return Err(anyhow!("company smtp did not receive the message"));
         }
 
-        // Sem a chave: a configuração da empresa fica indisponível e o cofre local vale.
+        // Com chave diferente: a configuração da empresa fica indisponível e o cofre local vale.
         trocar_permissoes(pool, profile_id, &[auth::PERMISSION_COMMUNICATION_SETTINGS]).await?;
-        std::env::remove_var(segredos_empresa::VARIAVEL_CHAVE);
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
         let sem_chave = smtp::carregar_config_smtp().await.map_err(|error| anyhow!(error))?;
         let detalhes = &sem_chave.detalhes_origem;
-        if !detalhes.empresa_configurada || detalhes.empresa_disponivel || detalhes.chave_disponivel
+        if !detalhes.empresa_configurada || detalhes.empresa_disponivel || !detalhes.chave_disponivel
             || detalhes.origem != Some(OrigemConfig::Computador) || detalhes.empresa_indisponivel_motivo.is_none()
         {
-            return Err(anyhow!("company smtp without key should be unavailable: {:?}", detalhes));
+            return Err(anyhow!("company smtp with a different key should be unavailable: {:?}", detalhes));
         }
         if smtp::salvar_config_smtp_empresa(SmtpConfigInput {
             host: "127.0.0.1".to_string(),
@@ -399,7 +400,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         .await
         .is_ok()
         {
-            return Err(anyhow!("company smtp saved without encryption key"));
+            return Err(anyhow!("company smtp saved with a key that cannot decrypt the current secret"));
         }
         std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
         let outra_chave = smtp::carregar_config_smtp().await.map_err(|error| anyhow!(error))?;
@@ -408,6 +409,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         }
 
         // Os dois comandos públicos do Slack rejeitam timestamps obsoletos.
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_a);
         let chave = segredos_empresa::chave_atual().map_err(|motivo| anyhow!(motivo.mensagem()))?;
         sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET slack_token_cifrado = NULL, slack_token_versao_chave = NULL, slack_atualizado_em = NULL, slack_atualizado_por = NULL WHERE empresa_id = $1")
             .bind(empresa_id).execute(pool).await?;
@@ -447,6 +449,49 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         if linha.abrir_token_slack(empresa_id, Ok(&chave)).map_err(|error| anyhow!(error))?.as_deref() != Some("xoxb-ficticio-c") {
             return Err(anyhow!("company slack token did not round-trip"));
         }
+
+        // Uma chave diferente não pode substituir segredos existentes, nem ao salvar nem ao promover.
+        let smtp_local = serde_json::json!({
+            "host": "127.0.0.1", "port": 2526, "username": "local",
+            "from_name": "Local Teste", "from_email": "local@test.local",
+            "use_tls": false, "password": "senha-local-ficticia"
+        });
+        Entry::new(KEYRING_SERVICE, SMTP_KEYRING_USER).map_err(|_| anyhow!("failed to access fake SMTP keyring entry"))?
+            .set_password(&smtp_local.to_string()).map_err(|_| anyhow!("failed to set fake SMTP keyring config"))?;
+        let slack_local = Entry::new(KEYRING_SERVICE, SLACK_KEYRING_USER).map_err(|_| anyhow!("failed to access fake Slack keyring entry"))?;
+        slack_local.set_password("xoxb-ficticio-local").map_err(|_| anyhow!("failed to set fake Slack keyring token"))?;
+        let antes = segredos_empresa::ler_linha(pool, empresa_id).await.map_err(|_| anyhow!("failed to snapshot company secrets"))?.unwrap_or_default();
+        let ts_smtp = antes.smtp_atualizado_em.map(segredos_empresa::timestamp_integracao_para_tela);
+        let ts_slack = antes.slack_atualizado_em.map(segredos_empresa::timestamp_integracao_para_tela);
+        let chave_errada = chave_de_teste();
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_errada);
+        let erro_smtp = smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".into(), port: 2527, username: "novo".into(), from_name: "Novo".into(),
+            from_email: "novo@test.local".into(), use_tls: false, password: Some("senha-nova-ficticia".into()),
+            empresa_atualizado_em: ts_smtp.clone(),
+        }).await.unwrap_err();
+        let erro_promover_smtp = smtp::promover_config_smtp_local(ts_smtp).await.unwrap_err();
+        let erro_slack = suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-ficticio-novo".into()), canal: "C0CE5M6GTRV".into(),
+            destino: Some("empresa".into()), empresa_atualizado_em: ts_slack.clone(),
+        }).await.unwrap_err();
+        let erro_promover_slack = suporte::promover_token_suporte_local(ts_slack).await.unwrap_err();
+        for erro in [&erro_smtp, &erro_promover_smtp, &erro_slack, &erro_promover_slack] {
+            if !erro.contains("Não é possível gravar a configuração da empresa neste computador") || !erro.contains("o segredo não confere") {
+                return Err(anyhow!("wrong-key integration write did not return the safe rejection"));
+            }
+        }
+        let depois = segredos_empresa::ler_linha(pool, empresa_id).await.map_err(|_| anyhow!("failed to verify company secret snapshot"))?.unwrap_or_default();
+        if depois.smtp_senha_cifrada != antes.smtp_senha_cifrada || depois.smtp_atualizado_em != antes.smtp_atualizado_em
+            || depois.slack_token_cifrado != antes.slack_token_cifrado || depois.slack_atualizado_em != antes.slack_atualizado_em {
+            return Err(anyhow!("wrong-key operations changed a company secret or timestamp"));
+        }
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_a);
+        let chave_certa = segredos_empresa::chave_atual().map_err(|_| anyhow!("original encryption key unavailable"))?;
+        if depois.abrir_smtp(empresa_id, Ok(&chave_certa)).map_err(|_| anyhow!("company SMTP failed to decrypt after wrong-key attempts"))?.is_none()
+            || depois.abrir_token_slack(empresa_id, Ok(&chave_certa)).map_err(|_| anyhow!("company Slack token failed to decrypt after wrong-key attempts"))?.is_none() {
+            return Err(anyhow!("company secrets could not be read with the original key"));
+        }
         if linha.abrir_token_slack(empresa_id + 1, Ok(&chave)).is_ok() {
             return Err(anyhow!("company slack token opened for another company"));
         }
@@ -463,6 +508,20 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         if trocado.detalhes_origem.empresa_disponivel || trocado.detalhes_origem.origem == Some(OrigemConfig::Empresa) {
             return Err(anyhow!("swapped ciphertext was accepted as the smtp password"));
         }
+
+        // Uma empresa sem esses segredos pode configurar ambos pela primeira vez com a chave B.
+        sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET smtp_senha_cifrada = NULL, smtp_senha_versao_chave = NULL, smtp_atualizado_em = NULL, slack_token_cifrado = NULL, slack_token_versao_chave = NULL, slack_atualizado_em = NULL WHERE empresa_id = $1")
+            .bind(empresa_id).execute(pool).await?;
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
+        smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".into(), port: 2528, username: "primeiro".into(), from_name: "Primeiro".into(),
+            from_email: "primeiro@test.local".into(), use_tls: false, password: Some("senha-primeira-ficticia".into()),
+            empresa_atualizado_em: None,
+        }).await.map_err(|_| anyhow!("initial SMTP secret could not be configured with key B"))?;
+        suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-primeiro-ficticio".into()), canal: "C0CE5M6GTRV".into(),
+            destino: Some("empresa".into()), empresa_atualizado_em: None,
+        }).await.map_err(|_| anyhow!("initial Slack secret could not be configured with key B"))?;
 
         let eventos: Vec<String> = sqlx::query_scalar(
             "SELECT event_type || ' ' || COALESCE(details, '') FROM security_audit_log WHERE profile_id = $1",

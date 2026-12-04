@@ -343,6 +343,15 @@ fn chave_para_gravar() -> Result<segredos_empresa::ChaveConfig, String> {
     })
 }
 
+const ERRO_CHAVE_EMPRESA: &str = "Não é possível gravar a configuração da empresa neste computador: a configuração atual da empresa foi cifrada com outra chave (o segredo não confere). Use um computador com a chave correta.";
+
+fn validar_chave_slack_existente(linha: Option<&segredos_empresa::LinhaConfigEmpresa>, empresa_id: i32, chave: &segredos_empresa::ChaveConfig) -> Result<(), String> {
+    if let Some(linha) = linha.filter(|linha| linha.slack_token_cifrado.is_some()) {
+        linha.abrir_token_slack(empresa_id, Ok(chave)).map_err(|_| ERRO_CHAVE_EMPRESA)?.ok_or(ERRO_CHAVE_EMPRESA)?;
+    }
+    Ok(())
+}
+
 /// Grava o canal (empresa) e, se veio, o token do bot (na empresa, cifrado, ou no cofre deste
 /// computador, conforme `destino`).
 #[tauri::command]
@@ -380,13 +389,14 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
         .empresa_para_salvar(actor.role == "ADMIN")?;
     match (token, chave.as_ref()) {
         (Some(token), Some(chave)) => {
-            let timestamp_atual: Option<DateTime<Utc>> = sqlx::query_scalar(
-                "SELECT slack_atualizado_em FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE",
+            let linha = sqlx::query_as::<_, segredos_empresa::LinhaConfigEmpresa>(
+                "SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE",
             ).bind(empresa_id).fetch_optional(&mut *tx).await
-                .map_err(super::operator_errors::mapear_erro_sql)?.flatten();
-            if timestamp_atual != token_esperado {
+                .map_err(super::operator_errors::mapear_erro_sql)?;
+            if linha.as_ref().and_then(|l| l.slack_atualizado_em) != token_esperado {
                 return Err("Conflito de concorrência: o token do Slack da empresa foi alterado em outro computador. Recarregue antes de salvar novamente.".to_string());
             }
+            validar_chave_slack_existente(linha.as_ref(), empresa_id, chave)?;
             segredos_empresa::gravar_token_slack(&mut *tx, empresa_id, token, chave, &actor.nome, token_esperado).await?;
         }
         (Some(token), None) => {
@@ -437,12 +447,21 @@ pub async fn promover_token_suporte_local(empresa_atualizado_em: Option<String>)
     let token = token_local().ok_or("Este computador não tem token do suporte guardado no cofre.")?;
     let chave = chave_para_gravar()?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let destino = destino_suporte(&pool, actor.id).await?;
+    let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    let destino = destino_suporte(&mut *tx, actor.id).await?;
     let empresa_id = destino.exigir_empresa_elegivel()?;
     let token_esperado = empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
         .map_err(|_| "Token de concorrência Slack inválido. Recarregue antes de salvar novamente.".to_string())?
         .map(|dt| dt.with_timezone(&Utc));
-    segredos_empresa::gravar_token_slack(&pool, empresa_id, &token, &chave, &actor.nome, token_esperado).await?;
+    let linha = sqlx::query_as::<_, segredos_empresa::LinhaConfigEmpresa>(
+        "SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE",
+    ).bind(empresa_id).fetch_optional(&mut *tx).await.map_err(super::operator_errors::mapear_erro_sql)?;
+    if linha.as_ref().and_then(|l| l.slack_atualizado_em) != token_esperado {
+        return Err("Conflito de concorrência: o token do Slack da empresa foi alterado em outro computador. Recarregue antes de salvar novamente.".to_string());
+    }
+    validar_chave_slack_existente(linha.as_ref(), empresa_id, &chave)?;
+    segredos_empresa::gravar_token_slack(&mut *tx, empresa_id, &token, &chave, &actor.nome, token_esperado).await?;
+    tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
     record_security_event(
         "SUPORTE_SLACK_TOKEN_PROMOVIDO",
         Some(&actor),
