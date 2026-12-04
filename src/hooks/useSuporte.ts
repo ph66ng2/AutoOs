@@ -155,5 +155,22 @@ export function useConfigSuporte() {
     setConfig(salvo);
     return salvo;
   }, []);
-  return { config, error, salvar, recarregar: carregar };
+  /** Grava o token na configuração da empresa (cifrado; vale para todos os computadores). */
+  const salvarDaEmpresa = useCallback(async (canal: string, token?: string | null) => {
+    const salvo = await db.salvarConfigSuporteEmpresa(canal, token);
+    setConfig(salvo);
+    return salvo;
+  }, []);
+  /** "Usar a configuração deste computador para toda a empresa". */
+  const promover = useCallback(async () => {
+    const salvo = await db.promoverTokenSuporteLocal();
+    setConfig(salvo);
+    return salvo;
+  }, []);
+  /** "Usar a configuração deste computador nesta máquina". */
+  const usarNesteComputador = useCallback(async (usar: boolean) => {
+    await db.definirUsoLocalIntegracao("slack", usar);
+    await carregar();
+  }, [carregar]);
+  return { config, error, salvar, salvarDaEmpresa, promover, usarNesteComputador, recarregar: carregar };
 }

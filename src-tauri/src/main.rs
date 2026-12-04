@@ -201,6 +201,7 @@ fn main() {
             commands::modelos_mensagem::excluir_modelo_mensagem,
             commands::suporte::obter_config_suporte,
             commands::suporte::salvar_config_suporte,
+            commands::suporte::promover_token_suporte_local,
             commands::suporte::abrir_chamado_suporte,
             commands::suporte::listar_chamados_suporte,
             commands::suporte::buscar_chamado_suporte,
@@ -314,6 +315,9 @@ fn main() {
             // SMTP
             commands::smtp::salvar_config_smtp,
             commands::smtp::carregar_config_smtp,
+            commands::smtp::salvar_config_smtp_empresa,
+            commands::smtp::promover_config_smtp_local,
+            commands::segredos_empresa::definir_uso_local_integracao,
             commands::smtp::enviar_email,
             commands::smtp::copia_gerencia_da_empresa,
             // WhatsApp

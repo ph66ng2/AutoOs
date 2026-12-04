@@ -224,6 +224,8 @@ async fn main() -> Result<()> {
             }
         }
 
+        cenario_smtp_da_empresa(&pool, empresa_id, profile_id).await?;
+
         println!("P1_COMM_SMTP_MESSAGE_OK=ok");
         println!("P1_COMM_WHATSAPP_REQUEST_OK=ok");
         println!("P1_COMM_AUDIT_OK=ok");
@@ -235,6 +237,173 @@ async fn main() -> Result<()> {
 
     cleanup_state(&pool, cleanup).await?;
     run_result
+}
+
+/// Chave de teste gerada na hora (nunca uma chave real).
+fn chave_de_teste() -> String {
+    use base64::Engine;
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+async fn trocar_permissoes(pool: &PgPool, profile_id: i32, permissoes: &[&str]) -> Result<()> {
+    sqlx::query("UPDATE security_profiles SET permissions = $1, atualizado_em = NOW() WHERE id = $2")
+        .bind(serde_json::to_string(permissoes)?)
+        .bind(profile_id)
+        .execute(pool)
+        .await
+        .context("failed to update temp profile permissions")?;
+    auth::lock_sensitive_access().await.map_err(|error| anyhow!(error))?;
+    auth::unlock_sensitive_access(PIN.to_string())
+        .await
+        .map_err(|error| anyhow!("failed to unlock temp profile: {}", error))?;
+    Ok(())
+}
+
+/// SMTP configurado uma vez para a empresa: senha cifrada no banco, envio usando a da empresa
+/// mesmo com outro SMTP no cofre local, nada de segredo na resposta, colaborador sem permissão
+/// não lê nem grava, sem chave cai para o cofre local, adulteração no banco não decifra.
+async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32) -> Result<()> {
+    use commands::segredos_empresa::{self, OrigemConfig};
+    const SENHA: &str = "senha-empresa-ficticia";
+    std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
+    let resultado: Result<()> = async {
+        trocar_permissoes(pool, profile_id, &[auth::PERMISSION_COMMUNICATION_SETTINGS]).await?;
+        let (porta, _captura, servidor) = start_fake_smtp_server()?;
+        let resposta = smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".to_string(),
+            port: porta,
+            username: "empresa".to_string(),
+            from_name: "Empresa Teste".to_string(),
+            from_email: "empresa@test.local".to_string(),
+            use_tls: false,
+            password: Some(SENHA.to_string()),
+        })
+        .await
+        .map_err(|error| anyhow!("failed to save company smtp: {}", error))?;
+        let json = serde_json::to_string(&resposta)?;
+        if json.contains(SENHA) || resposta.detalhes_origem.origem != Some(OrigemConfig::Empresa) || !resposta.has_password {
+            return Err(anyhow!("company smtp response leaked the password or wrong origin: {json}"));
+        }
+        let cifrada: Vec<u8> = sqlx::query_scalar(
+            "SELECT smtp_senha_cifrada FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1",
+        )
+        .bind(empresa_id)
+        .fetch_one(pool)
+        .await
+        .context("failed to read company smtp row")?;
+        if cifrada.windows(SENHA.len()).any(|janela| janela == SENHA.as_bytes()) {
+            return Err(anyhow!("company smtp password stored in plain text"));
+        }
+
+        // Colaborador sem permissão: envia pela configuração da empresa, mas não lê nem grava.
+        trocar_permissoes(pool, profile_id, &[]).await?;
+        if smtp::carregar_config_smtp().await.is_ok()
+            || smtp::promover_config_smtp_local().await.is_ok()
+            || smtp::salvar_config_smtp_empresa(SmtpConfigInput::default()).await.is_ok()
+            || segredos_empresa::definir_uso_local_integracao(segredos_empresa::UsoLocalInput {
+                integracao: "smtp".to_string(),
+                usar_neste_computador: true,
+            })
+            .await
+            .is_ok()
+        {
+            return Err(anyhow!("operator unexpectedly managed the company smtp config"));
+        }
+        smtp::enviar_email(EmailSendInput {
+            orcamento_equipamento_id: None,
+            equipamento_id: None,
+            destinatario: "Cliente Empresa".to_string(),
+            email: "cliente@test.local".to_string(),
+            cc: None,
+            assunto: "P1 SMTP da empresa".to_string(),
+            corpo: "Enviado pela configuracao da empresa".to_string(),
+            corpo_texto: None,
+            corpo_html: None,
+            anexos: None,
+        })
+        .await
+        .map_err(|error| anyhow!("failed to send through company smtp: {}", error))?;
+        let capturado = servidor.join().map_err(|_| anyhow!("fake smtp thread panicked"))??;
+        if !capturado.raw_message.contains("Subject: P1 SMTP da empresa") {
+            return Err(anyhow!("company smtp did not receive the message"));
+        }
+
+        // Sem a chave: a configuração da empresa fica indisponível e o cofre local vale.
+        trocar_permissoes(pool, profile_id, &[auth::PERMISSION_COMMUNICATION_SETTINGS]).await?;
+        std::env::remove_var(segredos_empresa::VARIAVEL_CHAVE);
+        let sem_chave = smtp::carregar_config_smtp().await.map_err(|error| anyhow!(error))?;
+        let detalhes = &sem_chave.detalhes_origem;
+        if !detalhes.empresa_configurada || detalhes.empresa_disponivel || detalhes.chave_disponivel
+            || detalhes.origem != Some(OrigemConfig::Computador) || detalhes.empresa_indisponivel_motivo.is_none()
+        {
+            return Err(anyhow!("company smtp without key should be unavailable: {:?}", detalhes));
+        }
+        if smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".to_string(),
+            port: porta,
+            username: "empresa".to_string(),
+            from_name: "Empresa Teste".to_string(),
+            from_email: "empresa@test.local".to_string(),
+            use_tls: false,
+            password: Some(SENHA.to_string()),
+        })
+        .await
+        .is_ok()
+        {
+            return Err(anyhow!("company smtp saved without encryption key"));
+        }
+        std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
+        let outra_chave = smtp::carregar_config_smtp().await.map_err(|error| anyhow!(error))?;
+        if outra_chave.detalhes_origem.empresa_disponivel {
+            return Err(anyhow!("company smtp opened with a different key"));
+        }
+
+        // Token do Slack gravado e lido; texto cifrado trocado de campo não decifra.
+        let chave = segredos_empresa::chave_atual().map_err(|motivo| anyhow!(motivo.mensagem()))?;
+        segredos_empresa::gravar_token_slack(pool, empresa_id, "xoxb-ficticio", &chave, "teste")
+            .await
+            .map_err(|error| anyhow!(error))?;
+        let linha = segredos_empresa::ler_linha(pool, empresa_id).await.map_err(|error| anyhow!(error))?.unwrap_or_default();
+        if linha.abrir_token_slack(empresa_id, Ok(&chave)).map_err(|error| anyhow!(error))?.as_deref() != Some("xoxb-ficticio") {
+            return Err(anyhow!("company slack token did not round-trip"));
+        }
+        if linha.abrir_token_slack(empresa_id + 1, Ok(&chave)).is_ok() {
+            return Err(anyhow!("company slack token opened for another company"));
+        }
+        sqlx::query(
+            "UPDATE autoos_privado.config_integracoes_empresa
+             SET smtp_senha_cifrada = slack_token_cifrado, smtp_senha_versao_chave = slack_token_versao_chave
+             WHERE empresa_id = $1",
+        )
+        .bind(empresa_id)
+        .execute(pool)
+        .await
+        .context("failed to swap ciphertexts")?;
+        let trocado = smtp::carregar_config_smtp().await.map_err(|error| anyhow!(error))?;
+        if trocado.detalhes_origem.empresa_disponivel || trocado.detalhes_origem.origem == Some(OrigemConfig::Empresa) {
+            return Err(anyhow!("swapped ciphertext was accepted as the smtp password"));
+        }
+
+        let eventos: Vec<String> = sqlx::query_scalar(
+            "SELECT event_type || ' ' || COALESCE(details, '') FROM security_audit_log WHERE profile_id = $1",
+        )
+        .bind(profile_id)
+        .fetch_all(pool)
+        .await
+        .context("failed to read audit")?;
+        if !eventos.iter().any(|evento| evento.starts_with("SMTP_EMPRESA_CONFIG_SALVA"))
+            || eventos.iter().any(|evento| evento.contains(SENHA) || evento.contains("xoxb-ficticio"))
+        {
+            return Err(anyhow!("company smtp audit missing or leaked a secret"));
+        }
+        Ok(())
+    }
+    .await;
+    std::env::remove_var(segredos_empresa::VARIAVEL_CHAVE);
+    resultado
 }
 
 async fn current_default_profile_id(pool: &PgPool) -> Result<Option<i32>> {

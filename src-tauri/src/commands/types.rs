@@ -314,8 +314,8 @@ pub struct ComunicacaoInput {
     pub erro: Option<String>,
 }
 
-/// Input para configurar SMTP.
-#[derive(Debug, Deserialize, Default)]
+/// Input para configurar SMTP. `Debug` manual: a senha nunca aparece em log.
+#[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct SmtpConfigInput {
     pub host: String,
@@ -327,9 +327,21 @@ pub struct SmtpConfigInput {
     pub password: Option<String>,
 }
 
-/// Config SMTP retornada ao frontend (sem senha).
-#[derive(Debug, Serialize)]
-pub struct SmtpConfigResponse {
+impl std::fmt::Debug for SmtpConfigInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpConfigInput")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("use_tls", &self.use_tls)
+            .field("password_informada", &self.password.as_deref().is_some_and(|p| !p.trim().is_empty()))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Campos de uma configuração SMTP sem a senha (só `has_password`).
+#[derive(Debug, Serialize, Clone)]
+pub struct SmtpConfigPublica {
     pub host: String,
     pub port: u16,
     pub username: String,
@@ -339,8 +351,25 @@ pub struct SmtpConfigResponse {
     pub has_password: bool,
 }
 
-/// Config SMTP armazenada no keyring (com senha).
-#[derive(Debug, Serialize, Deserialize)]
+/// Config SMTP retornada ao frontend (sem senha). Os campos do topo são os da configuração em
+/// uso neste computador (compatível com a tela antiga); `detalhes_origem`, `empresa` e
+/// `computador` dizem de onde ela vem e o que existe em cada lugar.
+#[derive(Debug, Serialize)]
+pub struct SmtpConfigResponse {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub from_name: String,
+    pub from_email: String,
+    pub use_tls: bool,
+    pub has_password: bool,
+    pub detalhes_origem: crate::commands::segredos_empresa::DetalhesOrigem,
+    pub empresa: Option<SmtpConfigPublica>,
+    pub computador: Option<SmtpConfigPublica>,
+}
+
+/// Config SMTP armazenada no keyring (com senha). `Debug` manual: a senha nunca aparece em log.
+#[derive(Serialize, Deserialize, Clone)]
 pub struct SmtpConfigStored {
     pub host: String,
     pub port: u16,
@@ -349,6 +378,31 @@ pub struct SmtpConfigStored {
     pub from_email: String,
     pub use_tls: bool,
     pub password: String,
+}
+
+impl std::fmt::Debug for SmtpConfigStored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpConfigStored")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("use_tls", &self.use_tls)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SmtpConfigStored {
+    pub fn publica(&self) -> SmtpConfigPublica {
+        SmtpConfigPublica {
+            host: self.host.clone(),
+            port: self.port,
+            username: self.username.clone(),
+            from_name: self.from_name.clone(),
+            from_email: self.from_email.clone(),
+            use_tls: self.use_tls,
+            has_password: !self.password.is_empty(),
+        }
+    }
 }
 
 /// Anexo enviado por email.

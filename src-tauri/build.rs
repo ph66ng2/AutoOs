@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=AUTOOS_DATABASE_URL");
     println!("cargo:rerun-if-env-changed=AUTOOS_SLACK_BOT_TOKEN");
+    println!("cargo:rerun-if-env-changed=AUTOOS_CONFIG_ENCRYPTION_KEY");
     println!("cargo:rerun-if-changed=.env");
 
     let release_url = std::env::var("AUTOOS_DATABASE_URL")
@@ -19,6 +20,17 @@ fn main() {
         .filter(|value| value.starts_with("xoxb-"))
     {
         println!("cargo:rustc-env=COMPILE_TIME_SLACK_BOT_TOKEN={token}");
+    }
+    // Chave que cifra a senha SMTP e o token do Slack guardados por empresa no banco
+    // (commands/segredos_empresa.rs). Mesmo modelo dos secrets acima: fica dentro do executável.
+    // Sem ela, a configuração da empresa fica indisponível no computador e vale o cofre local.
+    // Em tempo de execução, a variável AUTOOS_CONFIG_ENCRYPTION_KEY tem prioridade (dev/testes).
+    if let Some(chave) = std::env::var("AUTOOS_CONFIG_ENCRYPTION_KEY")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        println!("cargo:rustc-env=COMPILE_TIME_CONFIG_ENCRYPTION_KEY={chave}");
     }
     tauri_build::build()
 }

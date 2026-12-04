@@ -1,11 +1,17 @@
 //! Suporte pelo Slack (só a BMITAG). A pessoa abre um chamado no AutoOS e ele vira uma thread
-//! no canal configurado; o atendimento (automático ou humano) responde na thread. O token do
-//! bot fica no cofre do sistema deste computador (nunca no banco); o canal fica no banco.
+//! no canal configurado; o atendimento (automático ou humano) responde na thread. O canal fica
+//! no banco. O token do bot vem, nesta ordem (`segredos_empresa::escolher_origem`): cofre deste
+//! computador quando marcado "usar deste computador nesta máquina"; configuração da empresa no
+//! banco (cifrada, `autoos_privado.config_integracoes_empresa`); cofre deste computador;
+//! instalador (secret do release). O token nunca vai em texto puro ao banco nem à tela.
 //! O endereço da API pode ser trocado por `AUTOOS_SLACK_API_URL` (testes com servidor falso).
 
 use crate::commands::auth::{
-    record_security_event, require_permission, require_sensitive_access,
+    profile_has_permission, record_security_event, require_permission, require_sensitive_access,
     PERMISSION_COMMUNICATION_SETTINGS,
+};
+use crate::commands::segredos_empresa::{
+    self, chave_atual, escolher_origem, ler_linha, uso_local, DetalhesOrigem, OrigemConfig,
 };
 use crate::db::get_pool;
 use base64::Engine;
@@ -14,7 +20,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::FromRow;
-use tracing::{error, instrument};
+use tracing::{error, instrument, warn};
 
 const KEYRING_SERVICE: &str = "autoos";
 const KEYRING_USER: &str = "suporte_slack_token";
@@ -57,8 +63,65 @@ pub(crate) fn escolher_token(cofre: Option<&str>, instalacao: Option<&str>) -> O
         .map(str::to_string)
 }
 
-pub(crate) fn token_suporte() -> Option<String> {
-    escolher_token(token_do_cofre().as_deref(), token_da_instalacao().as_deref())
+/// Token só do cofre deste computador (sem o do instalador).
+fn token_local() -> Option<String> {
+    escolher_token(token_do_cofre().as_deref(), None)
+}
+
+/// Situação do token na empresa do suporte, sem o segredo: o token aberto (para uso) e os
+/// detalhes para a tela.
+struct EstadoToken {
+    em_uso: Option<(String, OrigemConfig)>,
+    detalhes: DetalhesOrigem,
+}
+
+async fn estado_token(pool: &sqlx::PgPool, empresa_id: i32) -> EstadoToken {
+    let local = token_local();
+    let instalacao = token_da_instalacao();
+    let usar_local = uso_local().slack;
+    let chave = chave_atual();
+    let mut detalhes = DetalhesOrigem {
+        neste_computador: local.is_some(),
+        instalador: instalacao.is_some(),
+        usar_neste_computador: usar_local,
+        ..Default::default()
+    };
+    let mut empresa = None;
+    match ler_linha(pool, empresa_id).await {
+        Ok(linha) => {
+            detalhes.chave_disponivel = chave.is_ok();
+            let linha = linha.unwrap_or_default();
+            detalhes.empresa_configurada = linha.slack_token_cifrado.is_some();
+            detalhes.empresa_atualizado_em = linha.slack_atualizado_em;
+            detalhes.empresa_atualizado_por = linha.slack_atualizado_por.clone();
+            match linha.abrir_token_slack(empresa_id, chave.as_ref()) {
+                Ok(token) => empresa = token.filter(|t| t.starts_with("xoxb-")),
+                Err(motivo) => {
+                    warn!("Token do suporte da empresa indisponível neste computador: {motivo}");
+                    detalhes.empresa_indisponivel_motivo = Some(motivo);
+                }
+            }
+            if let (Err(motivo), None) = (&chave, &detalhes.empresa_indisponivel_motivo) {
+                detalhes.empresa_indisponivel_motivo = Some(motivo.mensagem().to_string());
+            }
+        }
+        Err(motivo) => detalhes.empresa_indisponivel_motivo = Some(motivo),
+    }
+    detalhes.empresa_disponivel = empresa.is_some();
+    let usar_local = usar_local && local.is_some();
+    let em_uso = escolher_origem(usar_local, local, empresa, instalacao);
+    detalhes.origem = em_uso.as_ref().map(|(_, origem)| *origem);
+    EstadoToken { em_uso, detalhes }
+}
+
+/// Token para falar com o Slack em nome da empresa do suporte.
+pub(crate) async fn token_suporte(pool: &sqlx::PgPool, empresa_id: i32) -> Option<String> {
+    if uso_local().slack {
+        if let Some(local) = token_local() {
+            return Some(local);
+        }
+    }
+    estado_token(pool, empresa_id).await.em_uso.map(|(token, _)| token)
 }
 
 /// Canal no formato do Slack (C… público, G… privado antigo).
@@ -69,6 +132,9 @@ pub(crate) fn canal_valido(canal: &str) -> bool {
         && (canal.starts_with('C') || canal.starts_with('G'))
         && canal.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
+
+const SUPORTE_NAO_CONFIGURADO: &str =
+    "Suporte não configurado neste computador. Peça a quem administra para cadastrar em Configurações › Integrações.";
 
 const SUPORTE_SEM_VINCULO: &str =
     "Há várias empresas ativas e o canal de suporte está sem vínculo. Um administrador da empresa de suporte precisa salvar o canal novamente em Configurações › Integrações.";
@@ -229,12 +295,26 @@ async fn slack_enviar_arquivo(
 
 #[derive(Debug, Serialize)]
 pub struct ConfigSuporte {
-    /// Este computador tem o token do bot no cofre.
+    /// Há um token do bot em uso neste computador (de qualquer origem).
     pub token_neste_computador: bool,
-    /// O token em uso veio no instalador (nada guardado no cofre deste computador).
+    /// O token em uso veio no instalador.
     pub token_da_instalacao: bool,
     pub canal: Option<String>,
     pub empresa_elegivel: bool,
+    /// Origem do token e configuração da empresa (sem o token). Só para quem configura
+    /// integrações (Comunicação externa ou Administrador).
+    pub detalhes_origem: Option<DetalhesOrigem>,
+}
+
+fn montar_config(estado: EstadoToken, canal: Option<String>, mostrar_detalhes: bool) -> ConfigSuporte {
+    let origem = estado.detalhes.origem;
+    ConfigSuporte {
+        token_neste_computador: estado.em_uso.is_some(),
+        token_da_instalacao: origem == Some(OrigemConfig::Instalador),
+        canal,
+        empresa_elegivel: true,
+        detalhes_origem: mostrar_detalhes.then_some(estado.detalhes),
+    }
 }
 
 #[tauri::command]
@@ -245,29 +325,48 @@ pub async fn obter_config_suporte() -> Result<ConfigSuporte, String> {
         token_da_instalacao: false,
         canal: None,
         empresa_elegivel: false,
+        detalhes_origem: None,
     };
     let Ok(perfil) = perfil_da_leitura(Some(true)) else { return Ok(indisponivel) };
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let destino = destino_suporte(&pool, perfil.id).await?;
-    if destino.empresa_elegivel()?.is_none() {
+    let Some(empresa_id) = destino.empresa_elegivel()? else {
         return Ok(indisponivel);
+    };
+    let estado = estado_token(&pool, empresa_id).await;
+    let mostrar = profile_has_permission(&perfil, PERMISSION_COMMUNICATION_SETTINGS);
+    Ok(montar_config(estado, destino.canal, mostrar))
+}
+
+#[derive(Deserialize)]
+pub struct ConfigSuporteInput {
+    /// Vazio mantém o token atual.
+    pub token: Option<String>,
+    pub canal: String,
+    /// Onde gravar o token informado: `empresa` (banco, cifrado; vale para todos os
+    /// computadores) ou `computador` (cofre deste computador). Ausente = `computador`, como antes.
+    #[serde(default)]
+    pub destino: Option<String>,
+}
+
+impl std::fmt::Debug for ConfigSuporteInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigSuporteInput")
+            .field("canal", &self.canal)
+            .field("destino", &self.destino)
+            .field("token_informado", &self.token.as_deref().is_some_and(|t| !t.trim().is_empty()))
+            .finish()
     }
-    Ok(ConfigSuporte {
-        token_neste_computador: token_suporte().is_some(),
-        token_da_instalacao: token_do_cofre().is_none() && token_da_instalacao().is_some(),
-        canal: destino.canal,
-        empresa_elegivel: true,
+}
+
+fn chave_para_gravar() -> Result<segredos_empresa::ChaveConfig, String> {
+    chave_atual().map_err(|motivo| {
+        format!("Não é possível salvar para a empresa neste computador: {}.", motivo.mensagem())
     })
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ConfigSuporteInput {
-    /// Vazio mantém o token já guardado neste computador.
-    pub token: Option<String>,
-    pub canal: String,
-}
-
-/// Grava o canal (empresa) e, se veio, o token do bot (cofre deste computador).
+/// Grava o canal (empresa) e, se veio, o token do bot (na empresa, cifrado, ou no cofre deste
+/// computador, conforme `destino`).
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSuporte, String> {
@@ -277,6 +376,19 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
     if !canal_valido(&canal) {
         return Err("Informe o ID do canal do Slack (começa com C, ex.: C0CE5M6GTRV).".to_string());
     }
+    let para_empresa = match input.destino.as_deref() {
+        None | Some("computador") => false,
+        Some("empresa") => true,
+        Some(_) => return Err("Destino do token inválido.".to_string()),
+    };
+    let token = input.token.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if token.is_some_and(|token| !token.starts_with("xoxb-")) {
+        return Err("Use o Bot User OAuth Token do app (começa com xoxb-).".to_string());
+    }
+    let chave = match (token, para_empresa) {
+        (Some(_), true) => Some(chave_para_gravar()?),
+        _ => None,
+    };
     let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
     // Serializa as tentativas de vincular um canal legado sem empresa.
     sqlx::query("SELECT id FROM configuracoes_sistema WHERE id = 1 FOR UPDATE")
@@ -285,17 +397,21 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
         .map_err(super::operator_errors::mapear_erro_sql)?;
     let empresa_id = destino_suporte(&mut *tx, actor.id).await?
         .empresa_para_salvar(actor.role == "ADMIN")?;
-    let token = input.token.as_deref().map(str::trim).filter(|t| !t.is_empty());
-    if let Some(token) = token {
-        if !token.starts_with("xoxb-") {
-            return Err("Use o Bot User OAuth Token do app (começa com xoxb-).".to_string());
+    match (token, chave.as_ref()) {
+        (Some(token), Some(chave)) => {
+            segredos_empresa::gravar_token_slack(&mut *tx, empresa_id, token, chave, &actor.nome).await?;
         }
-        entrada_token()?.set_password(token).map_err(|e| {
-            error!("Erro ao guardar o token do suporte: {}", e);
-            e.to_string()
-        })?;
-    } else if token_suporte().is_none() {
-        return Err("Informe o token do bot do suporte (xoxb-) neste computador.".to_string());
+        (Some(token), None) => {
+            entrada_token()?.set_password(token).map_err(|e| {
+                error!("Erro ao guardar o token do suporte: {}", e);
+                e.to_string()
+            })?;
+        }
+        (None, _) => {
+            if token_suporte(&pool, empresa_id).await.is_none() {
+                return Err("Informe o token do bot do suporte (xoxb-).".to_string());
+            }
+        }
     }
     sqlx::query(
         "UPDATE configuracoes_sistema
@@ -308,19 +424,43 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
         .await
         .map_err(super::operator_errors::mapear_erro_sql)?;
     tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    let destino_token = match (token.is_some(), para_empresa) {
+        (false, _) => "nenhum",
+        (true, true) => "empresa",
+        (true, false) => "computador",
+    };
     record_security_event(
         "SUPORTE_SLACK_CONFIGURADO",
         Some(&actor),
-        format!("canal={canal}; empresa_id={empresa_id}; token_novo={}", token.is_some()),
+        format!("canal={canal}; empresa_id={empresa_id}; token_novo={}; destino_token={destino_token}", token.is_some()),
         true,
     )
     .await;
-    Ok(ConfigSuporte {
-        token_neste_computador: token_suporte().is_some(),
-        token_da_instalacao: token_do_cofre().is_none() && token_da_instalacao().is_some(),
-        canal: Some(canal),
-        empresa_elegivel: true,
-    })
+    let estado = estado_token(&pool, empresa_id).await;
+    Ok(montar_config(estado, Some(canal), true))
+}
+
+/// "Usar a configuração deste computador para toda a empresa": copia o token do cofre deste
+/// computador para a configuração da empresa do suporte, cifrado.
+#[tauri::command]
+#[instrument(skip_all)]
+pub async fn promover_token_suporte_local() -> Result<ConfigSuporte, String> {
+    let actor = require_permission(PERMISSION_COMMUNICATION_SETTINGS)?;
+    let token = token_local().ok_or("Este computador não tem token do suporte guardado no cofre.")?;
+    let chave = chave_para_gravar()?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let destino = destino_suporte(&pool, actor.id).await?;
+    let empresa_id = destino.exigir_empresa_elegivel()?;
+    segredos_empresa::gravar_token_slack(&pool, empresa_id, &token, &chave, &actor.nome).await?;
+    record_security_event(
+        "SUPORTE_SLACK_TOKEN_PROMOVIDO",
+        Some(&actor),
+        format!("empresa_id={empresa_id}; versao_chave={}", chave.versao()),
+        true,
+    )
+    .await;
+    let estado = estado_token(&pool, empresa_id).await;
+    Ok(montar_config(estado, destino.canal, true))
 }
 
 // ─── Chamados ─────────────────────────────────────────────
@@ -505,7 +645,7 @@ pub async fn abrir_chamado_suporte(input: AbrirChamadoInput) -> Result<ChamadoSu
         return Err("Descreva o problema (até 4000 caracteres).".to_string());
     }
     let imagens = decodificar_imagens(&input.imagens)?;
-    let token = token_suporte().ok_or("Suporte não configurado neste computador. Peça a quem administra para cadastrar em Configurações › Integrações.")?;
+    let token = token_suporte(&pool, empresa_id).await.ok_or(SUPORTE_NAO_CONFIGURADO)?;
     let canal = destino.canal.ok_or("Canal do suporte não configurado. Peça a quem administra para cadastrar em Configurações › Integrações.")?;
 
     let tela = tela_do_diagnostico(input.tela.as_deref());
@@ -842,8 +982,13 @@ async fn sincronizar_threads(
     perfil_id: i32,
     alvo: Option<i32>,
 ) -> Result<Vec<RespostaNova>, String> {
-    let Some(token) = token_suporte() else { return Ok(Vec::new()) };
-    let empresa_id = empresa_do_suporte(pool, perfil_id).await?;
+    let empresa_id = match empresa_do_suporte(pool, perfil_id).await {
+        Ok(empresa_id) => empresa_id,
+        // Computador sem token próprio nem do instalador numa empresa sem suporte: nada a
+        // consultar (como antes, a leitura periódica fica em silêncio).
+        Err(_) if token_local().is_none() && token_da_instalacao().is_none() => return Ok(Vec::new()),
+        Err(erro) => return Err(erro),
+    };
     let abertos: Vec<(i32, String, String)> = sqlx::query_as(CHAMADOS_PARA_CONSULTAR)
         .bind(empresa_id)
         .bind(perfil_id)
@@ -855,6 +1000,7 @@ async fn sincronizar_threads(
     if abertos.is_empty() {
         return Ok(Vec::new());
     }
+    let Some(token) = token_suporte(pool, empresa_id).await else { return Ok(Vec::new()) };
     let client = cliente_slack()?;
     let bot = bot_proprio(&client, &token).await;
     let mut novas = Vec::new();
@@ -1085,7 +1231,7 @@ pub async fn responder_chamado_suporte(input: ResponderChamadoInput) -> Result<C
         return Err("Escreva a mensagem (até 4000 caracteres).".to_string());
     }
     let imagens = decodificar_imagens(&input.imagens)?;
-    let token = token_suporte().ok_or("Suporte não configurado neste computador. Peça a quem administra para cadastrar em Configurações › Integrações.")?;
+    let token = token_suporte(&pool, empresa_id).await.ok_or(SUPORTE_NAO_CONFIGURADO)?;
     let (situacao, canal, thread_ts) = thread_do_chamado(&pool, empresa_id, perfil.id, input.id).await?;
     if situacao != "aberto" {
         return Err("Este chamado já foi resolvido. Abra um novo para outro assunto.".to_string());
@@ -1150,7 +1296,7 @@ pub async fn retorno_chamado_suporte(id: i32, resolvido: bool) -> Result<Chamado
     let perfil = require_sensitive_access()?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = empresa_do_suporte(&pool, perfil.id).await?;
-    let token = token_suporte().ok_or("Suporte não configurado neste computador. Peça a quem administra para cadastrar em Configurações › Integrações.")?;
+    let token = token_suporte(&pool, empresa_id).await.ok_or(SUPORTE_NAO_CONFIGURADO)?;
     let (situacao, canal, thread_ts) = thread_do_chamado(&pool, empresa_id, perfil.id, id).await?;
     if situacao != "aberto" {
         return Err("Este chamado já foi resolvido.".to_string());

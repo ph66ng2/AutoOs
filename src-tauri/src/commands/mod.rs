@@ -30,6 +30,7 @@ pub mod servicos;
 pub mod verificacoes;
 pub mod comunicacoes;
 pub mod smtp;
+pub mod segredos_empresa;
 pub mod whatsapp;
 pub mod util;
 pub mod gastos;
