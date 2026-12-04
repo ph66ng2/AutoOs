@@ -1,9 +1,9 @@
 //! Suporte pelo Slack (só a BMITAG). A pessoa abre um chamado no AutoOS e ele vira uma thread
 //! no canal configurado; o atendimento (automático ou humano) responde na thread. O canal fica
-//! no banco. O token do bot vem, nesta ordem (`segredos_empresa::escolher_origem`): cofre deste
-//! computador quando marcado "usar deste computador nesta máquina"; configuração da empresa no
-//! banco (cifrada, `autoos_privado.config_integracoes_empresa`); cofre deste computador;
-//! instalador (secret do release). O token nunca vai em texto puro ao banco nem à tela.
+//! no banco. O token do bot vem, nesta ordem (`segredos_empresa::escolher_origem`): configuração
+//! da empresa no banco (cifrada, `autoos_privado.config_integracoes_empresa`); cofre deste
+//! computador (legado, só quando a empresa não tem token utilizável aqui). Nenhum token vem no
+//! instalador. O token nunca vai em texto puro ao banco nem à tela.
 //! O endereço da API pode ser trocado por `AUTOOS_SLACK_API_URL` (testes com servidor falso).
 
 use crate::commands::auth::{
@@ -11,7 +11,7 @@ use crate::commands::auth::{
     PERMISSION_COMMUNICATION_SETTINGS,
 };
 use crate::commands::segredos_empresa::{
-    self, chave_atual, escolher_origem, ler_linha, uso_local, DetalhesOrigem, OrigemConfig,
+    self, chave_atual, escolher_origem, ler_linha, DetalhesOrigem, OrigemConfig,
 };
 use crate::db::get_pool;
 use base64::Engine;
@@ -47,25 +47,9 @@ fn token_do_cofre() -> Option<String> {
     entrada_token().ok()?.get_password().ok().filter(|t| !t.trim().is_empty())
 }
 
-/// Token que veio no instalador (secret `AUTOOS_SLACK_BOT_TOKEN` do release).
-fn token_da_instalacao() -> Option<String> {
-    option_env!("COMPILE_TIME_SLACK_BOT_TOKEN").and_then(|token| escolher_token(None, Some(token)))
-}
-
-/// O token guardado no cofre deste computador vale mais que o da instalação (permite trocar
-/// num computador sem gerar outra versão). Só aceita token de bot (`xoxb-`).
-pub(crate) fn escolher_token(cofre: Option<&str>, instalacao: Option<&str>) -> Option<String> {
-    [cofre, instalacao]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|token| !token.is_empty() && (token.starts_with("xoxb-") || cofre == Some(token)))
-        .map(str::to_string)
-}
-
-/// Token só do cofre deste computador (sem o do instalador).
+/// Token guardado no cofre deste computador (legado).
 fn token_local() -> Option<String> {
-    escolher_token(token_do_cofre().as_deref(), None)
+    token_do_cofre().map(|token| token.trim().to_string())
 }
 
 /// Situação do token na empresa do suporte, sem o segredo: o token aberto (para uso) e os
@@ -75,17 +59,9 @@ struct EstadoToken {
     detalhes: DetalhesOrigem,
 }
 
-async fn estado_token(pool: &sqlx::PgPool, empresa_id: i32) -> EstadoToken {
-    let local = token_local();
-    let instalacao = token_da_instalacao();
-    let usar_local = uso_local().slack;
+/// Token da empresa aberto com a chave deste computador, e os detalhes (sem o token) para a tela.
+async fn token_da_empresa(pool: &sqlx::PgPool, empresa_id: i32, detalhes: &mut DetalhesOrigem) -> Option<String> {
     let chave = chave_atual();
-    let mut detalhes = DetalhesOrigem {
-        neste_computador: local.is_some(),
-        instalador: instalacao.is_some(),
-        usar_neste_computador: usar_local,
-        ..Default::default()
-    };
     let mut empresa = None;
     match ler_linha(pool, empresa_id).await {
         Ok(linha) => {
@@ -108,20 +84,24 @@ async fn estado_token(pool: &sqlx::PgPool, empresa_id: i32) -> EstadoToken {
         Err(motivo) => detalhes.empresa_indisponivel_motivo = Some(motivo),
     }
     detalhes.empresa_disponivel = empresa.is_some();
-    let usar_local = usar_local && local.is_some();
-    let em_uso = escolher_origem(usar_local, local, empresa, instalacao);
+    empresa
+}
+
+async fn estado_token(pool: &sqlx::PgPool, empresa_id: i32) -> EstadoToken {
+    let local = token_local();
+    let mut detalhes = DetalhesOrigem { neste_computador: local.is_some(), ..Default::default() };
+    let empresa = token_da_empresa(pool, empresa_id, &mut detalhes).await;
+    let em_uso = escolher_origem(empresa, local);
     detalhes.origem = em_uso.as_ref().map(|(_, origem)| *origem);
     EstadoToken { em_uso, detalhes }
 }
 
-/// Token para falar com o Slack em nome da empresa do suporte.
+/// Token para falar com o Slack em nome da empresa do suporte: o da empresa; sem ele, o do cofre
+/// deste computador (lido só nesse caso).
 pub(crate) async fn token_suporte(pool: &sqlx::PgPool, empresa_id: i32) -> Option<String> {
-    if uso_local().slack {
-        if let Some(local) = token_local() {
-            return Some(local);
-        }
-    }
-    estado_token(pool, empresa_id).await.em_uso.map(|(token, _)| token)
+    let empresa = token_da_empresa(pool, empresa_id, &mut DetalhesOrigem::default()).await;
+    let local = if empresa.is_some() { None } else { token_local() };
+    escolher_origem(empresa, local).map(|(token, _)| token)
 }
 
 /// Canal no formato do Slack (C… público, G… privado antigo).
@@ -295,10 +275,8 @@ async fn slack_enviar_arquivo(
 
 #[derive(Debug, Serialize)]
 pub struct ConfigSuporte {
-    /// Há um token do bot em uso neste computador (de qualquer origem).
+    /// Há um token do bot em uso neste computador (da empresa ou do cofre local).
     pub token_neste_computador: bool,
-    /// O token em uso veio no instalador.
-    pub token_da_instalacao: bool,
     pub canal: Option<String>,
     pub empresa_elegivel: bool,
     /// Origem do token e configuração da empresa (sem o token). Só para quem configura
@@ -307,10 +285,8 @@ pub struct ConfigSuporte {
 }
 
 fn montar_config(estado: EstadoToken, canal: Option<String>, mostrar_detalhes: bool) -> ConfigSuporte {
-    let origem = estado.detalhes.origem;
     ConfigSuporte {
         token_neste_computador: estado.em_uso.is_some(),
-        token_da_instalacao: origem == Some(OrigemConfig::Instalador),
         canal,
         empresa_elegivel: true,
         detalhes_origem: mostrar_detalhes.then_some(estado.detalhes),
@@ -322,7 +298,6 @@ fn montar_config(estado: EstadoToken, canal: Option<String>, mostrar_detalhes: b
 pub async fn obter_config_suporte() -> Result<ConfigSuporte, String> {
     let indisponivel = ConfigSuporte {
         token_neste_computador: false,
-        token_da_instalacao: false,
         canal: None,
         empresa_elegivel: false,
         detalhes_origem: None,
@@ -984,9 +959,9 @@ async fn sincronizar_threads(
 ) -> Result<Vec<RespostaNova>, String> {
     let empresa_id = match empresa_do_suporte(pool, perfil_id).await {
         Ok(empresa_id) => empresa_id,
-        // Computador sem token próprio nem do instalador numa empresa sem suporte: nada a
-        // consultar (como antes, a leitura periódica fica em silêncio).
-        Err(_) if token_local().is_none() && token_da_instalacao().is_none() => return Ok(Vec::new()),
+        // Computador sem token próprio numa empresa sem suporte: nada a consultar (como antes,
+        // a leitura periódica fica em silêncio).
+        Err(_) if token_local().is_none() => return Ok(Vec::new()),
         Err(erro) => return Err(erro),
     };
     let abertos: Vec<(i32, String, String)> = sqlx::query_as(CHAMADOS_PARA_CONSULTAR)
@@ -1369,17 +1344,6 @@ mod tests {
         assert!(legado.empresa_para_salvar(false).is_err());
         assert_eq!(legado.empresa_para_salvar(true).unwrap(), 3);
         assert!(destino(None, None, 2).empresa_para_salvar(true).is_err());
-    }
-
-    #[test]
-    fn token_do_cofre_vale_mais_que_o_da_instalacao() {
-        use super::escolher_token;
-        assert_eq!(escolher_token(Some("xoxb-cofre"), Some("xoxb-instalacao")).as_deref(), Some("xoxb-cofre"));
-        assert_eq!(escolher_token(None, Some("xoxb-instalacao")).as_deref(), Some("xoxb-instalacao"));
-        assert_eq!(escolher_token(Some("  "), Some("xoxb-instalacao")).as_deref(), Some("xoxb-instalacao"));
-        // Da instalação só entra token de bot.
-        assert_eq!(escolher_token(None, Some("xapp-1-abc")), None);
-        assert_eq!(escolher_token(None, None), None);
     }
 
     #[test]

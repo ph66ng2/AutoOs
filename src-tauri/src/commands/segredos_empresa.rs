@@ -10,16 +10,16 @@
 //! ou do secret de mesmo nome compilado no instalador (`COMPILE_TIME_CONFIG_ENCRYPTION_KEY`).
 //! Formato: base64 ou hex de 32 bytes, com prefixo opcional `v<N>:` para a versão (padrão 1).
 //! Sem chave, a configuração da empresa fica indisponível neste computador e o app usa o cofre
-//! local, como antes. Nada aqui grava segredo em texto puro, devolve segredo ao frontend ou
+//! local, como antes. A chave não é credencial de SMTP/Slack: nenhum segredo de integração vem
+//! no instalador; a configuração da empresa no banco é o único caminho central. Nada aqui grava segredo em texto puro, devolve segredo ao frontend ou
 //! escreve segredo em log/auditoria/mensagem de erro.
 
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use chrono::{DateTime, Utc};
-use keyring::Entry;
 use rand::RngCore;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::FromRow;
 use tracing::warn;
 use zeroize::Zeroizing;
@@ -27,8 +27,6 @@ use zeroize::Zeroizing;
 pub(crate) const VARIAVEL_CHAVE: &str = "AUTOOS_CONFIG_ENCRYPTION_KEY";
 const TAMANHO_NONCE: usize = 24;
 const TAMANHO_ETIQUETA: usize = 16;
-const KEYRING_SERVICE: &str = "autoos";
-const KEYRING_USO_LOCAL: &str = "integracoes_uso_local";
 
 // ─── Chave ───────────────────────────────────────────────
 
@@ -184,49 +182,14 @@ pub(crate) fn decifrar(
 pub enum OrigemConfig {
     Empresa,
     Computador,
-    Instalador,
 }
 
-/// Precedência: (1) cofre deste computador quando marcado "usar a configuração deste computador
-/// nesta máquina"; (2) configuração da empresa; (3) cofre deste computador; (4) instalador.
-pub(crate) fn escolher_origem<T>(
-    usar_neste_computador: bool,
-    computador: Option<T>,
-    empresa: Option<T>,
-    instalador: Option<T>,
-) -> Option<(T, OrigemConfig)> {
-    let (prioritario, computador) = if usar_neste_computador { (computador, None) } else { (None, computador) };
-    prioritario
-        .map(|valor| (valor, OrigemConfig::Computador))
-        .or_else(|| empresa.map(|valor| (valor, OrigemConfig::Empresa)))
+/// Precedência: (1) configuração da empresa no banco; (2) cofre deste computador (legado), só
+/// quando a empresa não tem configuração ou ela não pode ser decifrada aqui.
+pub(crate) fn escolher_origem<T>(empresa: Option<T>, computador: Option<T>) -> Option<(T, OrigemConfig)> {
+    empresa
+        .map(|valor| (valor, OrigemConfig::Empresa))
         .or_else(|| computador.map(|valor| (valor, OrigemConfig::Computador)))
-        .or_else(|| instalador.map(|valor| (valor, OrigemConfig::Instalador)))
-}
-
-/// Marcação local "usar a configuração deste computador nesta máquina", por integração. Fica
-/// no cofre deste computador (não é segredo, mas é preferência da máquina, não da empresa).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct UsoLocal {
-    pub smtp: bool,
-    pub slack: bool,
-}
-
-pub(crate) fn uso_local() -> UsoLocal {
-    Entry::new(KEYRING_SERVICE, KEYRING_USO_LOCAL)
-        .ok()
-        .and_then(|entrada| entrada.get_password().ok())
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default()
-}
-
-pub(crate) fn salvar_uso_local(uso: UsoLocal) -> Result<(), String> {
-    let entrada = Entry::new(KEYRING_SERVICE, KEYRING_USO_LOCAL)
-        .map_err(|_| "Não foi possível abrir o cofre deste computador.".to_string())?;
-    let json = serde_json::to_string(&uso).map_err(|e| e.to_string())?;
-    entrada
-        .set_password(&json)
-        .map_err(|_| "Não foi possível gravar a preferência no cofre deste computador.".to_string())
 }
 
 /// O que a tela de Configurações mostra sobre a origem (nunca o segredo).
@@ -244,10 +207,6 @@ pub struct DetalhesOrigem {
     pub empresa_atualizado_por: Option<String>,
     /// O cofre deste computador tem a configuração (com senha/token).
     pub neste_computador: bool,
-    /// O instalador trouxe um valor de fallback.
-    pub instalador: bool,
-    /// "Usar a configuração deste computador nesta máquina" marcado.
-    pub usar_neste_computador: bool,
     /// Este computador tem a chave e pode gravar a configuração da empresa.
     pub chave_disponivel: bool,
 }
@@ -452,38 +411,6 @@ pub(crate) async fn gravar_token_slack<'e>(
     Ok(())
 }
 
-// ─── Comando compartilhado ───────────────────────────────
-
-#[derive(Debug, Deserialize)]
-pub struct UsoLocalInput {
-    /// `smtp` ou `slack`.
-    pub integracao: String,
-    pub usar_neste_computador: bool,
-}
-
-/// Marca/desmarca "usar a configuração deste computador nesta máquina" (só este PC; a
-/// configuração da empresa não muda).
-#[tauri::command]
-#[tracing::instrument(skip_all)]
-pub async fn definir_uso_local_integracao(input: UsoLocalInput) -> Result<bool, String> {
-    let actor = super::auth::require_permission(super::auth::PERMISSION_COMMUNICATION_SETTINGS)?;
-    let mut uso = uso_local();
-    match input.integracao.as_str() {
-        "smtp" => uso.smtp = input.usar_neste_computador,
-        "slack" => uso.slack = input.usar_neste_computador,
-        _ => return Err("Integração desconhecida.".to_string()),
-    }
-    salvar_uso_local(uso)?;
-    super::auth::record_security_event(
-        "INTEGRACAO_USO_LOCAL_ALTERADO",
-        Some(&actor),
-        format!("integracao={}; usar_neste_computador={}", input.integracao, input.usar_neste_computador),
-        true,
-    )
-    .await;
-    Ok(input.usar_neste_computador)
-}
-
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -568,16 +495,11 @@ mod testes {
     #[test]
     fn precedencia_das_origens() {
         use OrigemConfig::*;
-        // Sem marcação: empresa > computador > instalador.
-        assert_eq!(escolher_origem(false, Some("pc"), Some("emp"), Some("inst")), Some(("emp", Empresa)));
-        assert_eq!(escolher_origem(false, Some("pc"), None, Some("inst")), Some(("pc", Computador)));
-        assert_eq!(escolher_origem(false, None, None, Some("inst")), Some(("inst", Instalador)));
-        assert_eq!(escolher_origem::<&str>(false, None, None, None), None);
-        // Marcação "usar deste computador": o cofre local vence a empresa.
-        assert_eq!(escolher_origem(true, Some("pc"), Some("emp"), Some("inst")), Some(("pc", Computador)));
-        // Marcação sem nada no cofre local: segue para a empresa.
-        assert_eq!(escolher_origem(true, None, Some("emp"), Some("inst")), Some(("emp", Empresa)));
-        assert_eq!(escolher_origem(true, None, None, Some("inst")), Some(("inst", Instalador)));
+        // A empresa vem primeiro; o cofre local só vale sem configuração da empresa utilizável.
+        assert_eq!(escolher_origem(Some("emp"), Some("pc")), Some(("emp", Empresa)));
+        assert_eq!(escolher_origem(None, Some("pc")), Some(("pc", Computador)));
+        assert_eq!(escolher_origem(Some("emp"), None), Some(("emp", Empresa)));
+        assert_eq!(escolher_origem::<&str>(None, None), None);
     }
 
     #[test]

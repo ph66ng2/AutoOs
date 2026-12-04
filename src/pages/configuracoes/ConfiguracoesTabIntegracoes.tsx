@@ -32,7 +32,6 @@ export type ConfiguracoesTabIntegracoesProps = {
   senhaNoDestino?: boolean;
   smtpOcupado?: boolean;
   onPromoverSmtp?: () => void | Promise<void>;
-  onUsarSmtpNesteComputador?: (usar: boolean) => void | Promise<void>;
   registerWhatsapp: UseFormRegister<WhatsappFormValues>;
   handleSubmitWhatsapp: UseFormHandleSubmit<WhatsappFormValues>;
   onSubmitWhatsapp: SubmitHandler<WhatsappFormValues>;
@@ -112,7 +111,6 @@ export function ConfiguracoesTabIntegracoes({
   senhaNoDestino = hasPassword,
   smtpOcupado = false,
   onPromoverSmtp,
-  onUsarSmtpNesteComputador,
   registerWhatsapp,
   handleSubmitWhatsapp,
   onSubmitWhatsapp,
@@ -164,7 +162,6 @@ export function ConfiguracoesTabIntegracoes({
                   detalhes={smtpDetalhes}
                   ocupado={smtpOcupado || saving}
                   onPromover={() => onPromoverSmtp?.()}
-                  onUsarNesteComputador={(usar) => onUsarSmtpNesteComputador?.(usar)}
                 />
               )}
               {status && <p className="pb-2 text-sm text-muted-foreground">{status}</p>}

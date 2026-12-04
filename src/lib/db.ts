@@ -1108,11 +1108,6 @@ export const db = {
     return invoke<SmtpConfigCompleta>("promover_config_smtp_local");
   },
 
-  /** Marca "usar a configuração deste computador nesta máquina" → Rust: definir_uso_local_integracao */
-  async definirUsoLocalIntegracao(integracao: "smtp" | "slack", usarNesteComputador: boolean): Promise<boolean> {
-    return invoke<boolean>("definir_uso_local_integracao", { input: { integracao, usar_neste_computador: usarNesteComputador } });
-  },
-
   /** Abre um chamado no canal do Slack → Rust: abrir_chamado_suporte */
   async abrirChamadoSuporte(input: AbrirChamadoInput): Promise<ChamadoSuporte> {
     return invoke<ChamadoSuporte>("abrir_chamado_suporte", { input });

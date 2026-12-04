@@ -9,7 +9,6 @@ const m = vi.hoisted(() => ({
   salvarConfigSuporte: vi.fn(),
   salvarConfigSuporteEmpresa: vi.fn(),
   promoverTokenSuporteLocal: vi.fn(),
-  definirUsoLocalIntegracao: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({ db: m }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -24,13 +23,11 @@ const DETALHES: DetalhesOrigem = {
   empresa_atualizado_em: null,
   empresa_atualizado_por: null,
   neste_computador: true,
-  instalador: false,
-  usar_neste_computador: false,
   chave_disponivel: true,
 };
 
 function config(detalhes: DetalhesOrigem | null = DETALHES): ConfigSuporte {
-  return { canal: "C0CE5M6GTRV", token_neste_computador: true, token_da_instalacao: false, empresa_elegivel: true, detalhes_origem: detalhes };
+  return { canal: "C0CE5M6GTRV", token_neste_computador: true, empresa_elegivel: true, detalhes_origem: detalhes };
 }
 
 function montar() {
@@ -44,7 +41,6 @@ describe("SuporteSlackCard: token por empresa", () => {
     m.salvarConfigSuporte.mockResolvedValue(config());
     m.salvarConfigSuporteEmpresa.mockResolvedValue(config({ ...DETALHES, origem: "empresa", empresa_configurada: true, empresa_disponivel: true }));
     m.promoverTokenSuporteLocal.mockResolvedValue(config({ ...DETALHES, origem: "empresa", empresa_configurada: true, empresa_disponivel: true }));
-    m.definirUsoLocalIntegracao.mockResolvedValue(true);
   });
 
   it("mostra a origem do token em uso", async () => {
@@ -85,12 +81,10 @@ describe("SuporteSlackCard: token por empresa", () => {
     expect(await screen.findByTestId("origem-em-uso")).toHaveTextContent("Configuração da empresa");
   });
 
-  it("override local chama a preferência do Slack e recarrega", async () => {
-    const user = userEvent.setup();
+  it("não tem interruptor para preferir o token local ao da empresa", async () => {
     montar();
-    await user.click(await screen.findByRole("switch", { name: "Usar a configuração deste computador nesta máquina" }));
-    await waitFor(() => expect(m.definirUsoLocalIntegracao).toHaveBeenCalledWith("slack", true));
-    await waitFor(() => expect(m.obterConfigSuporte).toHaveBeenCalledTimes(2));
+    await screen.findByTestId("origem-em-uso");
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   });
 
   it("sem a chave: não oferece gravar para a empresa", async () => {
@@ -104,7 +98,7 @@ describe("SuporteSlackCard: token por empresa", () => {
   it("perfil sem detalhes (resposta antiga) mostra o cartão como antes", async () => {
     m.obterConfigSuporte.mockResolvedValue(config(null));
     montar();
-    expect(await screen.findByText("Configurado neste computador")).toBeInTheDocument();
+    expect(await screen.findByText("Configurado")).toBeInTheDocument();
     expect(screen.queryByTestId("origem-em-uso")).not.toBeInTheDocument();
   });
 });

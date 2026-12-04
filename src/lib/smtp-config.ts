@@ -36,9 +36,4 @@ export const SmtpConfigService = {
   async promoverDesteComputador(): Promise<SmtpConfigCompleta> {
     return db.promoverConfigSmtpLocal();
   },
-
-  /** "Usar a configuração deste computador nesta máquina" (vale mais que a da empresa aqui). */
-  async usarNesteComputador(usar: boolean): Promise<void> {
-    await db.definirUsoLocalIntegracao("smtp", usar);
-  },
 };

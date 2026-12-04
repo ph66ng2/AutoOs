@@ -9,7 +9,6 @@ const m = vi.hoisted(() => ({
   smtpSalvar: vi.fn(),
   smtpSalvarDaEmpresa: vi.fn(),
   smtpPromover: vi.fn(),
-  smtpUsarNesteComputador: vi.fn(),
   whatsappBuscar: vi.fn(),
   fotosBuscar: vi.fn(),
   obterConfigSuporte: vi.fn(),
@@ -32,7 +31,6 @@ vi.mock("@/lib/smtp-config", () => ({
     salvar: m.smtpSalvar,
     salvarDaEmpresa: m.smtpSalvarDaEmpresa,
     promoverDesteComputador: m.smtpPromover,
-    usarNesteComputador: m.smtpUsarNesteComputador,
   },
 }));
 vi.mock("@/lib/whatsapp-config", () => ({ WhatsappConfigService: { buscar: m.whatsappBuscar, salvar: vi.fn() } }));
@@ -82,8 +80,6 @@ const DETALHES = {
   empresa_atualizado_em: "2026-12-01T13:00:00Z",
   empresa_atualizado_por: "Paulo",
   neste_computador: true,
-  instalador: false,
-  usar_neste_computador: false,
   chave_disponivel: true,
 };
 
@@ -99,7 +95,7 @@ describe("Configurações › SMTP da empresa", () => {
     m.smtpPromover.mockResolvedValue({ ...COMPUTADOR, detalhes_origem: DETALHES, empresa: COMPUTADOR, computador: COMPUTADOR });
     m.whatsappBuscar.mockResolvedValue({ provider: "EVOLUTION", api_url: "", has_token: false });
     m.fotosBuscar.mockResolvedValue({ has_token: false, env_override: false, public_host: "fotos.empresa.com" });
-    m.obterConfigSuporte.mockResolvedValue({ canal: "C123", token_neste_computador: true, token_da_instalacao: false });
+    m.obterConfigSuporte.mockResolvedValue({ canal: "C123", token_neste_computador: true });
   });
 
   async function abrir() {
@@ -149,11 +145,9 @@ describe("Configurações › SMTP da empresa", () => {
     expect(await screen.findByText("smtp.local.com")).toBeInTheDocument();
   });
 
-  it("override local liga pelo interruptor e recarrega", async () => {
-    const user = await abrir();
-    await user.click(within(cartaoSmtp()).getByRole("switch", { name: "Usar a configuração deste computador nesta máquina" }));
-    await waitFor(() => expect(m.smtpUsarNesteComputador).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(m.smtpBuscar).toHaveBeenCalledTimes(2));
+  it("sem interruptor de override local: a empresa sempre vale primeiro", async () => {
+    await abrir();
+    expect(within(cartaoSmtp()).queryByRole("switch", { name: /nesta máquina/ })).not.toBeInTheDocument();
   });
 
   it("sem a chave: Editar grava só neste computador e avisa", async () => {

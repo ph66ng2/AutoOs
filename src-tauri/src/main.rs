@@ -317,7 +317,6 @@ fn main() {
             commands::smtp::carregar_config_smtp,
             commands::smtp::salvar_config_smtp_empresa,
             commands::smtp::promover_config_smtp_local,
-            commands::segredos_empresa::definir_uso_local_integracao,
             commands::smtp::enviar_email,
             commands::smtp::copia_gerencia_da_empresa,
             // WhatsApp

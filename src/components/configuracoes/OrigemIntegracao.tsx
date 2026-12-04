@@ -1,13 +1,11 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Switch } from "@/components/ui/switch";
 import type { DetalhesOrigem, OrigemConfig } from "@/types";
 
 export const ROTULO_ORIGEM: Record<OrigemConfig, string> = {
   empresa: "Configuração da empresa",
   computador: "Este computador",
-  instalador: "Instalador",
 };
 
 function quandoFormatado(iso: string | null): string | null {
@@ -31,15 +29,14 @@ type Props = {
   detalhes: DetalhesOrigem;
   ocupado?: boolean;
   onPromover: () => void | Promise<void>;
-  onUsarNesteComputador: (usar: boolean) => void | Promise<void>;
 };
 
 /**
- * Origem da configuração em uso (empresa, este computador ou instalador), quem atualizou a da
- * empresa e as ações: levar a deste computador para a empresa e preferir a deste computador
- * só nesta máquina. Nunca mostra segredo.
+ * Origem da configuração em uso (empresa ou este computador), quem atualizou a da empresa e a
+ * ação de levar a deste computador para a empresa. A da empresa sempre vale primeiro; a deste
+ * computador só é usada enquanto a empresa não tem uma utilizável aqui. Nunca mostra segredo.
  */
-export function OrigemIntegracao({ nome, detalhes, ocupado = false, onPromover, onUsarNesteComputador }: Props) {
+export function OrigemIntegracao({ nome, detalhes, ocupado = false, onPromover }: Props) {
   const [confirmando, setConfirmando] = useState(false);
   const atualizacao = detalhes.empresa_configurada ? textoAtualizacao(detalhes) : null;
   const indisponivel = detalhes.empresa_indisponivel_motivo
@@ -64,23 +61,17 @@ export function OrigemIntegracao({ nome, detalhes, ocupado = false, onPromover, 
         </p>
       )}
 
-      {detalhes.neste_computador && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Switch
-              id={`uso-local-${nome}`}
-              label="Usar a configuração deste computador nesta máquina"
-              checked={detalhes.usar_neste_computador}
-              disabled={ocupado}
-              onCheckedChange={(usar) => void onUsarNesteComputador(usar)}
-            />
-            <label htmlFor={`uso-local-${nome}`} className="text-sm">Usar a configuração deste computador nesta máquina</label>
-          </div>
-          {detalhes.chave_disponivel && (
-            <Button type="button" variant="outline" size="sm" disabled={ocupado} onClick={() => setConfirmando(true)}>
-              Usar a configuração deste computador para toda a empresa
-            </Button>
-          )}
+      {detalhes.origem === "computador" && detalhes.empresa_disponivel === false && (
+        <p className="text-xs text-muted-foreground">
+          Enquanto a empresa não tiver uma configuração utilizável aqui, vale a deste computador.
+        </p>
+      )}
+
+      {detalhes.neste_computador && detalhes.chave_disponivel && (
+        <div className="flex justify-end">
+          <Button type="button" variant="outline" size="sm" disabled={ocupado} onClick={() => setConfirmando(true)}>
+            Usar a configuração deste computador para toda a empresa
+          </Button>
         </div>
       )}
 

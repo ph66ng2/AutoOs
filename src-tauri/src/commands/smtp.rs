@@ -8,12 +8,12 @@
 //! ║  - enviar_email: Envia email real via SMTP                   ║
 //! ╚══════════════════════════════════════════════════════════════╝
 //!
-//! Precedência no envio (ver `segredos_empresa::escolher_origem`): cofre deste computador
-//! quando marcado "usar a configuração deste computador nesta máquina" → configuração da
-//! empresa (banco, senha cifrada) → cofre deste computador.
+//! Precedência no envio (ver `segredos_empresa::escolher_origem`): configuração da empresa
+//! (banco, senha cifrada) → cofre deste computador (legado, só quando a empresa não tem
+//! configuração ou ela não pode ser decifrada aqui). Nenhuma credencial SMTP vem no instalador.
 
 use crate::commands::segredos_empresa::{
-    self, chave_atual, escolher_origem, ler_linha, uso_local, DetalhesOrigem, LinhaConfigEmpresa,
+    self, chave_atual, escolher_origem, ler_linha, DetalhesOrigem, LinhaConfigEmpresa,
     SmtpDaEmpresa,
 };
 use crate::commands::types::{
@@ -111,10 +111,10 @@ async fn smtp_da_empresa_da_sessao() -> Option<SmtpConfigStored> {
 
 /// Configuração SMTP para enviar, pela precedência do módulo.
 async fn config_smtp_em_uso() -> Result<SmtpConfigStored, String> {
-    let local = smtp_local().filter(|config| !config.password.is_empty());
-    let usar_local = uso_local().smtp && local.is_some();
-    let empresa = if usar_local { None } else { smtp_da_empresa_da_sessao().await };
-    let (config, origem) = escolher_origem(usar_local, local, empresa, None)
+    let empresa = smtp_da_empresa_da_sessao().await;
+    // O cofre local só é lido quando a empresa não tem configuração utilizável aqui.
+    let local = if empresa.is_some() { None } else { smtp_local().filter(|config| !config.password.is_empty()) };
+    let (config, origem) = escolher_origem(empresa, local)
         .ok_or_else(|| "Configure o SMTP primeiro".to_string())?;
     debug!("SMTP em uso: {:?}", origem);
     Ok(config)
@@ -293,12 +293,10 @@ async fn linha_da_empresa_da_sessao() -> Result<(i32, Option<LinhaConfigEmpresa>
 
 async fn montar_resposta_smtp() -> SmtpConfigResponse {
     let local = smtp_local();
-    let uso = uso_local();
     let chave = chave_atual();
     let leitura = linha_da_empresa_da_sessao().await;
     let mut detalhes = DetalhesOrigem {
         neste_computador: local.as_ref().is_some_and(|config| !config.password.is_empty()),
-        usar_neste_computador: uso.smtp,
         chave_disponivel: chave.is_ok() && leitura.is_ok(),
         ..Default::default()
     };
@@ -333,8 +331,7 @@ async fn montar_resposta_smtp() -> SmtpConfigResponse {
     detalhes.empresa_disponivel = empresa_aberta.is_some();
     let computador = local.as_ref().map(SmtpConfigStored::publica);
     let local_com_senha = local.filter(|config| !config.password.is_empty());
-    let usar_local = uso.smtp && local_com_senha.is_some();
-    let em_uso = escolher_origem(usar_local, local_com_senha, empresa_aberta, None);
+    let em_uso = escolher_origem(empresa_aberta, local_com_senha);
     detalhes.origem = em_uso.as_ref().map(|(_, origem)| *origem);
     let publica = em_uso
         .map(|(config, _)| config.publica())

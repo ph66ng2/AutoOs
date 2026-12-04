@@ -18,11 +18,12 @@ function mensagemDeErro(causa: unknown, padrao: string) {
 
 /**
  * Configurações › Integrações: canal do Slack (vale para a empresa) e token do bot. O token
- * fica cifrado na configuração da empresa (todos os computadores usam) ou no cofre deste
- * computador; o instalador pode trazer um de reserva. A tela nunca recebe o token.
+ * fica cifrado na configuração da empresa (vale primeiro, em todos os computadores) ou no cofre
+ * deste computador (legado, só enquanto a empresa não tem um). Nenhum token vem no instalador.
+ * A tela nunca recebe o token.
  */
 export function SuporteSlackCard() {
-  const { config, error, salvar, salvarDaEmpresa, promover, usarNesteComputador } = useConfigSuporte();
+  const { config, error, salvar, salvarDaEmpresa, promover } = useConfigSuporte();
   const [canal, setCanal] = useState("");
   const [token, setToken] = useState("");
   const [salvando, setSalvando] = useState(false);
@@ -82,7 +83,7 @@ export function SuporteSlackCard() {
           {!config?.token_neste_computador || !config.canal
             ? "Não configurado neste computador"
             : detalhes?.origem ? `Em uso: ${ROTULO_ORIGEM[detalhes.origem]}`
-            : config.token_da_instalacao ? "Configurado pela instalação" : "Configurado neste computador"}
+            : "Configurado"}
         </span>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -93,10 +94,6 @@ export function SuporteSlackCard() {
             detalhes={detalhes}
             ocupado={salvando}
             onPromover={() => executar(promover, "O token deste computador agora vale para toda a empresa.")}
-            onUsarNesteComputador={(usar) => executar(
-              () => usarNesteComputador(usar),
-              usar ? "Este computador passa a usar o próprio token." : "Este computador volta a seguir a configuração da empresa.",
-            )}
           />
         )}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -106,7 +103,7 @@ export function SuporteSlackCard() {
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="suporte-token">
-              Token do bot {precisaToken ? "" : config?.token_da_instalacao ? "(veio na instalação; preencha só para usar outro)" : "(guardado; preencha só para trocar)"}
+              Token do bot {precisaToken ? "" : "(guardado; preencha só para trocar)"}
             </Label>
             <Input id="suporte-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder="xoxb-…" />
           </div>

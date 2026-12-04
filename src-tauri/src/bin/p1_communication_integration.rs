@@ -303,12 +303,6 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         if smtp::carregar_config_smtp().await.is_ok()
             || smtp::promover_config_smtp_local().await.is_ok()
             || smtp::salvar_config_smtp_empresa(SmtpConfigInput::default()).await.is_ok()
-            || segredos_empresa::definir_uso_local_integracao(segredos_empresa::UsoLocalInput {
-                integracao: "smtp".to_string(),
-                usar_neste_computador: true,
-            })
-            .await
-            .is_ok()
         {
             return Err(anyhow!("operator unexpectedly managed the company smtp config"));
         }

@@ -505,22 +505,6 @@ export default function Configuracoes() {
     }
   }
 
-  async function onUsarSmtpNesteComputador(usar: boolean) {
-    setSmtpOcupado(true);
-    setStatus(null);
-    try {
-      await SmtpConfigService.usarNesteComputador(usar);
-      aplicarSmtp(await SmtpConfigService.buscar());
-      setStatus(usar
-        ? "Este computador passa a usar a própria configuração SMTP."
-        : "Este computador volta a seguir a configuração da empresa.");
-    } catch (error: any) {
-      setStatus(typeof error === "string" ? error : (error?.message || "Falha ao alterar a preferência deste computador."));
-    } finally {
-      setSmtpOcupado(false);
-    }
-  }
-
   async function onSubmit(values: SmtpFormValues) {
     if (!smtpEditUnlocked) {
       setStatus("Libere a edição com PIN de administrador para alterar a configuração SMTP.");
@@ -922,7 +906,6 @@ export default function Configuracoes() {
           senhaNoDestino={senhaNoDestino}
           smtpOcupado={smtpOcupado}
           onPromoverSmtp={onPromoverSmtp}
-          onUsarSmtpNesteComputador={onUsarSmtpNesteComputador}
           registerWhatsapp={registerWhatsapp}
           handleSubmitWhatsapp={handleSubmitWhatsapp}
           onSubmitWhatsapp={onSubmitWhatsapp}

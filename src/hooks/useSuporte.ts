@@ -167,10 +167,5 @@ export function useConfigSuporte() {
     setConfig(salvo);
     return salvo;
   }, []);
-  /** "Usar a configuração deste computador nesta máquina". */
-  const usarNesteComputador = useCallback(async (usar: boolean) => {
-    await db.definirUsoLocalIntegracao("slack", usar);
-    await carregar();
-  }, [carregar]);
-  return { config, error, salvar, salvarDaEmpresa, promover, usarNesteComputador, recarregar: carregar };
+  return { config, error, salvar, salvarDaEmpresa, promover, recarregar: carregar };
 }

@@ -844,7 +844,7 @@ export interface SmtpConfigInput extends SmtpConfig {
 }
 
 /** De onde vem a configuração em uso neste computador. */
-export type OrigemConfig = "empresa" | "computador" | "instalador";
+export type OrigemConfig = "empresa" | "computador";
 
 /** Origem e situação de uma integração (SMTP, Slack). Nunca traz o segredo. */
 export interface DetalhesOrigem {
@@ -858,10 +858,6 @@ export interface DetalhesOrigem {
   empresa_atualizado_por: string | null;
   /** O cofre deste computador tem a configuração (com senha/token). */
   neste_computador: boolean;
-  /** O instalador trouxe um valor de fallback. */
-  instalador: boolean;
-  /** "Usar a configuração deste computador nesta máquina" marcado. */
-  usar_neste_computador: boolean;
   /** Este computador pode gravar a configuração da empresa (tem a chave). */
   chave_disponivel: boolean;
 }
@@ -1475,10 +1471,8 @@ export interface ModeloMensagemInput {
 /** Suporte pelo Slack (0059). */
 export interface ConfigSuporte {
   empresa_elegivel: boolean;
-  /** Este computador tem o token do bot guardado. */
+  /** Há um token do bot em uso neste computador (da empresa ou do cofre local). */
   token_neste_computador: boolean;
-  /** O token em uso veio no instalador (nada guardado no cofre deste computador). */
-  token_da_instalacao?: boolean;
   canal: string | null;
   /** Origem do token e configuração da empresa; só para quem configura integrações. */
   detalhes_origem?: DetalhesOrigem | null;
