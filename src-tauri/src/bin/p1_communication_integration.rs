@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use commands::auth;
 use commands::smtp;
+use commands::suporte::{self, ConfigSuporteInput};
 use commands::types::{
     EmailAttachmentInput, EmailSendInput, SmtpConfigInput, WhatsappConfigInput, WhatsappSendInput,
 };
@@ -27,6 +28,7 @@ use std::time::Duration;
 const KEYRING_SERVICE: &str = "autoos";
 const SMTP_KEYRING_USER: &str = "smtp_config";
 const WHATSAPP_KEYRING_USER: &str = "whatsapp_config";
+const SLACK_KEYRING_USER: &str = "suporte_slack_token";
 const PROFILE_KEYRING_PREFIX: &str = "sensitive_access_profile_";
 const PIN: &str = "2468";
 
@@ -34,6 +36,7 @@ const PIN: &str = "2468";
 struct KeyringBackup {
     smtp: Option<String>,
     whatsapp: Option<String>,
+    slack: Option<String>,
 }
 
 #[derive(Default)]
@@ -269,6 +272,11 @@ async fn trocar_permissoes(pool: &PgPool, profile_id: i32, permissoes: &[&str]) 
 async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32) -> Result<()> {
     use commands::segredos_empresa::{self, OrigemConfig};
     const SENHA: &str = "senha-empresa-ficticia";
+    let vinculo_suporte_anterior: (Option<i32>, Option<String>) = sqlx::query_as(
+        "SELECT suporte_slack_empresa_id, suporte_slack_canal FROM configuracoes_sistema WHERE id = 1",
+    ).fetch_one(pool).await?;
+    sqlx::query("UPDATE configuracoes_sistema SET suporte_slack_empresa_id = $1, suporte_slack_canal = 'C0CE5M6GTRV' WHERE id = 1")
+        .bind(empresa_id).execute(pool).await?;
     std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, chave_de_teste());
     let resultado: Result<()> = async {
         trocar_permissoes(pool, profile_id, &[auth::PERMISSION_COMMUNICATION_SETTINGS]).await?;
@@ -318,7 +326,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         if atual.password != "senha-nova-ficticia" || primeiro.detalhes_origem.empresa_atualizado_em == resposta.detalhes_origem.empresa_atualizado_em {
             return Err(anyhow!("stale save changed the current smtp password or timestamp"));
         }
-        segredos_empresa::gravar_token_slack(pool, empresa_id, "xoxb-ficticio", &chave, "teste")
+        segredos_empresa::gravar_token_slack(pool, empresa_id, "xoxb-ficticio", &chave, "teste", None)
             .await.map_err(|_| anyhow!("failed to create slack-only integration row"))?;
         sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET smtp_host = NULL, smtp_porta = NULL, smtp_usa_tls = NULL, smtp_usuario = NULL, smtp_remetente_nome = NULL, smtp_remetente_email = NULL, smtp_senha_cifrada = NULL, smtp_senha_versao_chave = NULL, smtp_atualizado_em = NULL, smtp_atualizado_por = NULL WHERE empresa_id = $1")
             .bind(empresa_id).execute(pool).await?;
@@ -399,13 +407,44 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
             return Err(anyhow!("company smtp opened with a different key"));
         }
 
-        // Token do Slack gravado e lido; texto cifrado trocado de campo não decifra.
+        // Os dois comandos públicos do Slack rejeitam timestamps obsoletos.
         let chave = segredos_empresa::chave_atual().map_err(|motivo| anyhow!(motivo.mensagem()))?;
-        segredos_empresa::gravar_token_slack(pool, empresa_id, "xoxb-ficticio", &chave, "teste")
-            .await
-            .map_err(|error| anyhow!(error))?;
+        sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET slack_token_cifrado = NULL, slack_token_versao_chave = NULL, slack_atualizado_em = NULL, slack_atualizado_por = NULL WHERE empresa_id = $1")
+            .bind(empresa_id).execute(pool).await?;
+        let primeira = suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-ficticio-a".to_string()), canal: "C0CE5M6GTRV".to_string(),
+            destino: Some("empresa".to_string()), empresa_atualizado_em: None,
+        }).await.map_err(|_| anyhow!("initial company Slack save failed"))?;
+        let timestamp_visto = primeira.detalhes_origem.as_ref().and_then(|d| d.empresa_atualizado_em.clone());
+        if timestamp_visto.is_none() { return Err(anyhow!("initial company Slack save did not return its timestamp")); }
+        let salvo_b = suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-ficticio-b".to_string()), canal: "C0CE5M6GTRV".to_string(),
+            destino: Some("empresa".to_string()), empresa_atualizado_em: timestamp_visto.clone(),
+        }).await.map_err(|_| anyhow!("company Slack save with current timestamp failed"))?;
+        let stale_save = suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-ficticio-a".to_string()), canal: "C0CE5M6GTRV".to_string(),
+            destino: Some("empresa".to_string()), empresa_atualizado_em: timestamp_visto.clone(),
+        }).await;
+        Entry::new(KEYRING_SERVICE, SLACK_KEYRING_USER).map_err(|_| anyhow!("failed to create fake Slack keyring entry"))?
+            .set_password("xoxb-ficticio-a").map_err(|_| anyhow!("failed to set fake Slack keyring token"))?;
+        let stale_promote = suporte::promover_token_suporte_local(timestamp_visto).await;
+        if !stale_save.as_ref().is_err_and(|e| e.contains("Conflito de concorrência"))
+            || !stale_promote.as_ref().is_err_and(|e| e.contains("Conflito de concorrência")) {
+            return Err(anyhow!("stale Slack save or promotion was not rejected"));
+        }
+        let depois_dos_conflitos = segredos_empresa::ler_linha(pool, empresa_id).await
+            .map_err(|_| anyhow!("failed to read Slack token after concurrency conflicts"))?.unwrap_or_default();
+        if depois_dos_conflitos.abrir_token_slack(empresa_id, Ok(&chave))
+            .map_err(|_| anyhow!("failed to decrypt Slack token after concurrency conflicts"))?.as_deref() != Some("xoxb-ficticio-b") {
+            return Err(anyhow!("stale Slack operation changed the company token"));
+        }
+        let token_atual = salvo_b.detalhes_origem.as_ref().and_then(|d| d.empresa_atualizado_em.clone());
+        suporte::salvar_config_suporte(ConfigSuporteInput {
+            token: Some("xoxb-ficticio-c".to_string()), canal: "C0CE5M6GTRV".to_string(),
+            destino: Some("empresa".to_string()), empresa_atualizado_em: token_atual,
+        }).await.map_err(|_| anyhow!("company Slack save with current timestamp failed"))?;
         let linha = segredos_empresa::ler_linha(pool, empresa_id).await.map_err(|error| anyhow!(error))?.unwrap_or_default();
-        if linha.abrir_token_slack(empresa_id, Ok(&chave)).map_err(|error| anyhow!(error))?.as_deref() != Some("xoxb-ficticio") {
+        if linha.abrir_token_slack(empresa_id, Ok(&chave)).map_err(|error| anyhow!(error))?.as_deref() != Some("xoxb-ficticio-c") {
             return Err(anyhow!("company slack token did not round-trip"));
         }
         if linha.abrir_token_slack(empresa_id + 1, Ok(&chave)).is_ok() {
@@ -441,6 +480,8 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
     }
     .await;
     std::env::remove_var(segredos_empresa::VARIAVEL_CHAVE);
+    sqlx::query("UPDATE configuracoes_sistema SET suporte_slack_empresa_id = $1, suporte_slack_canal = $2 WHERE id = 1")
+        .bind(vinculo_suporte_anterior.0).bind(vinculo_suporte_anterior.1).execute(pool).await?;
     resultado
 }
 
@@ -533,12 +574,14 @@ fn backup_channel_keyring() -> Result<KeyringBackup> {
     Ok(KeyringBackup {
         smtp: read_keyring_password(SMTP_KEYRING_USER)?,
         whatsapp: read_keyring_password(WHATSAPP_KEYRING_USER)?,
+        slack: read_keyring_password(SLACK_KEYRING_USER)?,
     })
 }
 
 fn restore_channel_keyring(backup: &KeyringBackup) -> Result<()> {
     restore_keyring_password(SMTP_KEYRING_USER, backup.smtp.as_deref())?;
     restore_keyring_password(WHATSAPP_KEYRING_USER, backup.whatsapp.as_deref())?;
+    restore_keyring_password(SLACK_KEYRING_USER, backup.slack.as_deref())?;
     Ok(())
 }
 

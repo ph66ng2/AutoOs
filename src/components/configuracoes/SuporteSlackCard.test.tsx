@@ -51,12 +51,14 @@ describe("SuporteSlackCard: token por empresa", () => {
 
   it("com a chave, o token digitado vai para a empresa por padrão", async () => {
     const user = userEvent.setup();
+    const atualizadoEm = "2026-12-04T12:34:56.123456Z";
+    m.obterConfigSuporte.mockResolvedValue(config({ ...DETALHES, empresa_atualizado_em: atualizadoEm }));
     montar();
     await waitFor(() => expect(screen.getByLabelText("ID do canal")).toHaveValue("C0CE5M6GTRV"));
     expect(screen.getByRole("radio", { name: "Para toda a empresa" })).toBeChecked();
     await user.type(screen.getByLabelText(/Token do bot/), "xoxb-ficticio");
     await user.click(screen.getByRole("button", { name: "Salvar" }));
-    await waitFor(() => expect(m.salvarConfigSuporteEmpresa).toHaveBeenCalledWith("C0CE5M6GTRV", "xoxb-ficticio"));
+    await waitFor(() => expect(m.salvarConfigSuporteEmpresa).toHaveBeenCalledWith("C0CE5M6GTRV", "xoxb-ficticio", atualizadoEm));
     expect(m.salvarConfigSuporte).not.toHaveBeenCalled();
     expect(await screen.findByTestId("origem-em-uso")).toHaveTextContent("Configuração da empresa");
   });
@@ -74,10 +76,12 @@ describe("SuporteSlackCard: token por empresa", () => {
 
   it("promove o token deste computador para a empresa com confirmação", async () => {
     const user = userEvent.setup();
+    const atualizadoEm = "2026-12-04T12:34:56.654321Z";
+    m.obterConfigSuporte.mockResolvedValue(config({ ...DETALHES, empresa_atualizado_em: atualizadoEm }));
     montar();
     await user.click(await screen.findByRole("button", { name: "Usar a configuração deste computador para toda a empresa" }));
     await user.click(await screen.findByRole("button", { name: "Usar para toda a empresa" }));
-    await waitFor(() => expect(m.promoverTokenSuporteLocal).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(m.promoverTokenSuporteLocal).toHaveBeenCalledWith(atualizadoEm));
     expect(await screen.findByTestId("origem-em-uso")).toHaveTextContent("Configuração da empresa");
   });
 

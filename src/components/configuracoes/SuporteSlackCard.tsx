@@ -16,6 +16,10 @@ function mensagemDeErro(causa: unknown, padrao: string) {
   return mensagemVisivelAoOperador(causa) ?? (typeof causa === "string" ? causa : padrao);
 }
 
+function conflitoDeConcorrencia(causa: unknown) {
+  return String(causa).includes("Conflito de concorrência") || (causa instanceof Error && causa.message.includes("Conflito de concorrência"));
+}
+
 /**
  * Configurações › Integrações: canal do Slack (vale para a empresa) e token do bot. O token
  * fica cifrado na configuração da empresa (vale primeiro, em todos os computadores) ou no cofre
@@ -23,7 +27,7 @@ function mensagemDeErro(causa: unknown, padrao: string) {
  * A tela nunca recebe o token.
  */
 export function SuporteSlackCard() {
-  const { config, error, salvar, salvarDaEmpresa, promover } = useConfigSuporte();
+  const { config, error, salvar, salvarDaEmpresa, promover, recarregar } = useConfigSuporte();
   const [canal, setCanal] = useState("");
   const [token, setToken] = useState("");
   const [salvando, setSalvando] = useState(false);
@@ -54,6 +58,7 @@ export function SuporteSlackCard() {
         ? "Suporte configurado para toda a empresa."
         : tokenDigitado ? "Suporte configurado neste computador." : "Canal do suporte salvo.");
     } catch (causa) {
+      if (conflitoDeConcorrencia(causa)) await recarregar();
       toast.error(mensagemDeErro(causa, "Não foi possível salvar."));
     } finally {
       setSalvando(false);
@@ -67,6 +72,7 @@ export function SuporteSlackCard() {
       window.dispatchEvent(new Event(EVENTO_CONFIG_SUPORTE));
       toast.success(sucesso);
     } catch (causa) {
+      if (conflitoDeConcorrencia(causa)) await recarregar();
       toast.error(mensagemDeErro(causa, "Não foi possível concluir."));
     } finally {
       setSalvando(false);

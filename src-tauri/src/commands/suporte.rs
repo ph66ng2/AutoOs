@@ -15,6 +15,7 @@ use crate::commands::segredos_empresa::{
 };
 use crate::db::get_pool;
 use base64::Engine;
+use chrono::{DateTime, Utc};
 use keyring::Entry;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -322,6 +323,8 @@ pub struct ConfigSuporteInput {
     /// computadores) ou `computador` (cofre deste computador). Ausente = `computador`, como antes.
     #[serde(default)]
     pub destino: Option<String>,
+    /// Timestamp da configuração Slack da empresa exibido ao abrir o cartão.
+    pub empresa_atualizado_em: Option<String>,
 }
 
 impl std::fmt::Debug for ConfigSuporteInput {
@@ -357,6 +360,9 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
         Some(_) => return Err("Destino do token inválido.".to_string()),
     };
     let token = input.token.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let token_esperado = input.empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
+        .map_err(|_| "Token de concorrência Slack inválido. Recarregue antes de salvar novamente.".to_string())?
+        .map(|dt| dt.with_timezone(&Utc));
     if token.is_some_and(|token| !token.starts_with("xoxb-")) {
         return Err("Use o Bot User OAuth Token do app (começa com xoxb-).".to_string());
     }
@@ -374,7 +380,14 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
         .empresa_para_salvar(actor.role == "ADMIN")?;
     match (token, chave.as_ref()) {
         (Some(token), Some(chave)) => {
-            segredos_empresa::gravar_token_slack(&mut *tx, empresa_id, token, chave, &actor.nome).await?;
+            let timestamp_atual: Option<DateTime<Utc>> = sqlx::query_scalar(
+                "SELECT slack_atualizado_em FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE",
+            ).bind(empresa_id).fetch_optional(&mut *tx).await
+                .map_err(super::operator_errors::mapear_erro_sql)?.flatten();
+            if timestamp_atual != token_esperado {
+                return Err("Conflito de concorrência: o token do Slack da empresa foi alterado em outro computador. Recarregue antes de salvar novamente.".to_string());
+            }
+            segredos_empresa::gravar_token_slack(&mut *tx, empresa_id, token, chave, &actor.nome, token_esperado).await?;
         }
         (Some(token), None) => {
             entrada_token()?.set_password(token).map_err(|e| {
@@ -419,14 +432,17 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
 /// computador para a configuração da empresa do suporte, cifrado.
 #[tauri::command]
 #[instrument(skip_all)]
-pub async fn promover_token_suporte_local() -> Result<ConfigSuporte, String> {
+pub async fn promover_token_suporte_local(empresa_atualizado_em: Option<String>) -> Result<ConfigSuporte, String> {
     let actor = require_permission(PERMISSION_COMMUNICATION_SETTINGS)?;
     let token = token_local().ok_or("Este computador não tem token do suporte guardado no cofre.")?;
     let chave = chave_para_gravar()?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let destino = destino_suporte(&pool, actor.id).await?;
     let empresa_id = destino.exigir_empresa_elegivel()?;
-    segredos_empresa::gravar_token_slack(&pool, empresa_id, &token, &chave, &actor.nome).await?;
+    let token_esperado = empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
+        .map_err(|_| "Token de concorrência Slack inválido. Recarregue antes de salvar novamente.".to_string())?
+        .map(|dt| dt.with_timezone(&Utc));
+    segredos_empresa::gravar_token_slack(&pool, empresa_id, &token, &chave, &actor.nome, token_esperado).await?;
     record_security_event(
         "SUPORTE_SLACK_TOKEN_PROMOVIDO",
         Some(&actor),

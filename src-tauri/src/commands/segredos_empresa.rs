@@ -403,25 +403,35 @@ pub(crate) async fn gravar_token_slack<'e>(
     token: &str,
     chave: &ChaveConfig,
     autor: &str,
+    token_esperado: Option<DateTime<Utc>>,
 ) -> Result<(), String> {
     let cifrado = cifrar(chave, empresa_id, &CampoSecreto::TokenSlack, token)?;
-    sqlx::query(
+    let resultado = sqlx::query(
         "INSERT INTO autoos_privado.config_integracoes_empresa
             (empresa_id, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por)
-         VALUES ($1, $2, $3, now(), $4)
+         SELECT $1, $2, $3, GREATEST(now(), COALESCE($5::timestamptz, '-infinity') + interval '1 microsecond'), $4
+         WHERE $5::timestamptz IS NULL OR EXISTS (
+             SELECT 1 FROM autoos_privado.config_integracoes_empresa atual
+             WHERE atual.empresa_id = $1 AND atual.slack_atualizado_em IS NOT DISTINCT FROM $5::timestamptz
+         )
          ON CONFLICT (empresa_id) DO UPDATE SET
             slack_token_cifrado = EXCLUDED.slack_token_cifrado,
             slack_token_versao_chave = EXCLUDED.slack_token_versao_chave,
             slack_atualizado_em = EXCLUDED.slack_atualizado_em,
-            slack_atualizado_por = EXCLUDED.slack_atualizado_por",
+            slack_atualizado_por = EXCLUDED.slack_atualizado_por
+         WHERE autoos_privado.config_integracoes_empresa.slack_atualizado_em IS NOT DISTINCT FROM $5::timestamptz",
     )
     .bind(empresa_id)
     .bind(cifrado)
     .bind(chave.versao)
     .bind(autor)
+    .bind(token_esperado)
     .execute(executor)
     .await
     .map_err(|erro| format!("Não foi possível gravar a configuração da empresa: {}.", mensagem_erro_banco(&erro)))?;
+    if resultado.rows_affected() == 0 {
+        return Err("Conflito de concorrência: o token do Slack da empresa foi alterado em outro computador. Recarregue antes de salvar novamente.".to_string());
+    }
     Ok(())
 }
 

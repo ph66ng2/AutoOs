@@ -1079,13 +1079,13 @@ export const db = {
   },
 
   /** Grava canal e token do bot na configuração da empresa (cifrado) → Rust: salvar_config_suporte */
-  async salvarConfigSuporteEmpresa(canal: string, token?: string | null): Promise<ConfigSuporte> {
-    return invoke<ConfigSuporte>("salvar_config_suporte", { input: { canal, token: token?.trim() || null, destino: "empresa" } });
+  async salvarConfigSuporteEmpresa(canal: string, token: string | null | undefined, empresaAtualizadoEm: string | null): Promise<ConfigSuporte> {
+    return invoke<ConfigSuporte>("salvar_config_suporte", { input: { canal, token: token?.trim() || null, destino: "empresa", empresa_atualizado_em: empresaAtualizadoEm } });
   },
 
   /** Copia o token do cofre deste computador para a empresa → Rust: promover_token_suporte_local */
-  async promoverTokenSuporteLocal(): Promise<ConfigSuporte> {
-    return invoke<ConfigSuporte>("promover_token_suporte_local");
+  async promoverTokenSuporteLocal(empresaAtualizadoEm: string | null): Promise<ConfigSuporte> {
+    return invoke<ConfigSuporte>("promover_token_suporte_local", { empresaAtualizadoEm });
   },
 
   /** Configuração SMTP (sem senha): em uso, da empresa e deste computador → Rust: carregar_config_smtp */
