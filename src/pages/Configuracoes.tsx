@@ -496,7 +496,7 @@ export default function Configuracoes() {
     setSmtpOcupado(true);
     setStatus(null);
     try {
-      aplicarSmtp(await SmtpConfigService.promoverDesteComputador());
+      aplicarSmtp(await SmtpConfigService.promoverDesteComputador(smtpCompleta?.detalhes_origem?.empresa_atualizado_em ?? null));
       setStatus("A configuração SMTP deste computador agora vale para toda a empresa.");
     } catch (error: any) {
       setStatus(typeof error === "string" ? error : (error?.message || "Falha ao levar a configuração para a empresa."));
@@ -522,7 +522,7 @@ export default function Configuracoes() {
         from_email: values.from_email.trim(),
         use_tls: values.use_tls,
       };
-      const payload: SmtpConfigInput = { ...valores, password: values.password.trim() || undefined };
+      const payload: SmtpConfigInput = { ...valores, password: values.password.trim() || undefined, empresa_atualizado_em: smtpCompleta?.detalhes_origem?.empresa_atualizado_em ?? null };
 
       if (smtpDestino === "empresa") {
         aplicarSmtp(await SmtpConfigService.salvarDaEmpresa(payload));

@@ -1104,8 +1104,8 @@ export const db = {
   },
 
   /** Copia o SMTP do cofre deste computador para a empresa → Rust: promover_config_smtp_local */
-  async promoverConfigSmtpLocal(): Promise<SmtpConfigCompleta> {
-    return invoke<SmtpConfigCompleta>("promover_config_smtp_local");
+  async promoverConfigSmtpLocal(empresaAtualizadoEm: string | null): Promise<SmtpConfigCompleta> {
+    return invoke<SmtpConfigCompleta>("promover_config_smtp_local", { empresaAtualizadoEm });
   },
 
   /** Abre um chamado no canal do Slack → Rust: abrir_chamado_suporte */

@@ -68,7 +68,7 @@ async fn token_da_empresa(pool: &sqlx::PgPool, empresa_id: i32, detalhes: &mut D
             detalhes.chave_disponivel = chave.is_ok();
             let linha = linha.unwrap_or_default();
             detalhes.empresa_configurada = linha.slack_token_cifrado.is_some();
-            detalhes.empresa_atualizado_em = linha.slack_atualizado_em;
+            detalhes.empresa_atualizado_em = linha.slack_atualizado_em.map(segredos_empresa::timestamp_integracao_para_tela);
             detalhes.empresa_atualizado_por = linha.slack_atualizado_por.clone();
             match linha.abrir_token_slack(empresa_id, chave.as_ref()) {
                 Ok(token) => empresa = token.filter(|t| t.starts_with("xoxb-")),

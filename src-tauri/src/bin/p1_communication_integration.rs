@@ -93,6 +93,7 @@ async fn main() -> Result<()> {
             from_email: "autoos@test.local".to_string(),
             use_tls: false,
             password: Some("secret".to_string()),
+            empresa_atualizado_em: None,
         })
         .await
         .map_err(|error| anyhow!("failed to save smtp config: {}", error))?;
@@ -280,12 +281,54 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
             from_email: "empresa@test.local".to_string(),
             use_tls: false,
             password: Some(SENHA.to_string()),
+            empresa_atualizado_em: None,
         })
         .await
         .map_err(|error| anyhow!("failed to save company smtp: {}", error))?;
         let json = serde_json::to_string(&resposta)?;
         if json.contains(SENHA) || resposta.detalhes_origem.origem != Some(OrigemConfig::Empresa) || !resposta.has_password {
             return Err(anyhow!("company smtp response leaked the password or wrong origin: {json}"));
+        }
+        let token_visto = resposta.detalhes_origem.empresa_atualizado_em.clone();
+        let timestamp_banco: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT smtp_atualizado_em FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1",
+        ).bind(empresa_id).fetch_one(pool).await?;
+        if timestamp_banco.map(segredos_empresa::timestamp_integracao_para_tela) != token_visto {
+            return Err(anyhow!("SMTP timestamp round trip did not preserve the database token"));
+        }
+        let primeiro = smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".to_string(), port: porta, username: "empresa".to_string(),
+            from_name: "Empresa Teste".to_string(), from_email: "empresa@test.local".to_string(),
+            use_tls: false, password: Some("senha-nova-ficticia".to_string()),
+            empresa_atualizado_em: token_visto.clone(),
+        }).await.map_err(|erro| anyhow!("first concurrent smtp save failed: {}", erro))?;
+        let conflito = smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".to_string(), port: porta, username: "empresa".to_string(),
+            from_name: "Empresa Teste".to_string(), from_email: "empresa@test.local".to_string(),
+            use_tls: false, password: None, empresa_atualizado_em: token_visto,
+        }).await.unwrap_err();
+        if !conflito.contains("Conflito de concorrência") {
+            return Err(anyhow!("stale blank-password save was not rejected"));
+        }
+        let linha = segredos_empresa::ler_linha(pool, empresa_id).await.map_err(|_| anyhow!("failed to reload company smtp row"))?
+            .ok_or_else(|| anyhow!("company smtp row disappeared"))?;
+        let chave = segredos_empresa::chave_atual().map_err(|_| anyhow!("test encryption key unavailable"))?;
+        let atual = linha.abrir_smtp(empresa_id, Ok(&chave)).map_err(|_| anyhow!("failed to decrypt company smtp test fixture"))?
+            .ok_or_else(|| anyhow!("company smtp password disappeared"))?;
+        if atual.password != "senha-nova-ficticia" || primeiro.detalhes_origem.empresa_atualizado_em == resposta.detalhes_origem.empresa_atualizado_em {
+            return Err(anyhow!("stale save changed the current smtp password or timestamp"));
+        }
+        segredos_empresa::gravar_token_slack(pool, empresa_id, "xoxb-ficticio", &chave, "teste")
+            .await.map_err(|_| anyhow!("failed to create slack-only integration row"))?;
+        sqlx::query("UPDATE autoos_privado.config_integracoes_empresa SET smtp_host = NULL, smtp_porta = NULL, smtp_usa_tls = NULL, smtp_usuario = NULL, smtp_remetente_nome = NULL, smtp_remetente_email = NULL, smtp_senha_cifrada = NULL, smtp_senha_versao_chave = NULL, smtp_atualizado_em = NULL, smtp_atualizado_por = NULL WHERE empresa_id = $1")
+            .bind(empresa_id).execute(pool).await?;
+        let slack_only = smtp::salvar_config_smtp_empresa(SmtpConfigInput {
+            host: "127.0.0.1".to_string(), port: porta, username: "empresa".to_string(),
+            from_name: "Empresa Teste".to_string(), from_email: "empresa@test.local".to_string(),
+            use_tls: false, password: Some("senha-slack-only-ficticia".to_string()), empresa_atualizado_em: None,
+        }).await.map_err(|erro| anyhow!("smtp save over slack-only row failed: {}", erro))?;
+        if slack_only.detalhes_origem.empresa_atualizado_em.is_none() {
+            return Err(anyhow!("smtp timestamp was not set over a slack-only row"));
         }
         let cifrada: Vec<u8> = sqlx::query_scalar(
             "SELECT smtp_senha_cifrada FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1",
@@ -301,7 +344,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
         // Colaborador sem permissão: envia pela configuração da empresa, mas não lê nem grava.
         trocar_permissoes(pool, profile_id, &[]).await?;
         if smtp::carregar_config_smtp().await.is_ok()
-            || smtp::promover_config_smtp_local().await.is_ok()
+            || smtp::promover_config_smtp_local(None).await.is_ok()
             || smtp::salvar_config_smtp_empresa(SmtpConfigInput::default()).await.is_ok()
         {
             return Err(anyhow!("operator unexpectedly managed the company smtp config"));
@@ -343,6 +386,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
             from_email: "empresa@test.local".to_string(),
             use_tls: false,
             password: Some(SENHA.to_string()),
+            empresa_atualizado_em: None,
         })
         .await
         .is_ok()

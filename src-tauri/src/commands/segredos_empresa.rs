@@ -203,7 +203,7 @@ pub struct DetalhesOrigem {
     pub empresa_disponivel: bool,
     /// Por que a configuração da empresa não pode ser usada aqui.
     pub empresa_indisponivel_motivo: Option<String>,
-    pub empresa_atualizado_em: Option<DateTime<Utc>>,
+    pub empresa_atualizado_em: Option<String>,
     pub empresa_atualizado_por: Option<String>,
     /// O cofre deste computador tem a configuração (com senha/token).
     pub neste_computador: bool,
@@ -230,6 +230,10 @@ pub(crate) struct LinhaConfigEmpresa {
     pub slack_token_versao_chave: Option<i16>,
     pub slack_atualizado_em: Option<DateTime<Utc>>,
     pub slack_atualizado_por: Option<String>,
+}
+
+pub(crate) fn timestamp_integracao_para_tela(valor: DateTime<Utc>) -> String {
+    valor.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
 }
 
 const ERRO_TABELA_AUSENTE: &str =
@@ -346,14 +350,19 @@ pub(crate) async fn gravar_smtp<'e>(
     smtp: &SmtpDaEmpresa,
     chave: &ChaveConfig,
     autor: &str,
+    token: Option<DateTime<Utc>>,
 ) -> Result<(), String> {
     let campo = CampoSecreto::SenhaSmtp { host: &smtp.host, porta: smtp.port, usa_tls: smtp.use_tls, usuario: &smtp.username };
     let cifrada = cifrar(chave, empresa_id, &campo, &smtp.password)?;
-    sqlx::query(
+    let resultado = sqlx::query(
         "INSERT INTO autoos_privado.config_integracoes_empresa
             (empresa_id, smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome,
              smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, GREATEST(now(), COALESCE($11::timestamptz, '-infinity') + interval '1 microsecond'), $10
+         WHERE $11::timestamptz IS NULL OR EXISTS (
+             SELECT 1 FROM autoos_privado.config_integracoes_empresa atual
+             WHERE atual.empresa_id = $1 AND atual.smtp_atualizado_em IS NOT DISTINCT FROM $11::timestamptz
+         )
          ON CONFLICT (empresa_id) DO UPDATE SET
             smtp_host = EXCLUDED.smtp_host,
             smtp_porta = EXCLUDED.smtp_porta,
@@ -364,7 +373,8 @@ pub(crate) async fn gravar_smtp<'e>(
             smtp_senha_cifrada = EXCLUDED.smtp_senha_cifrada,
             smtp_senha_versao_chave = EXCLUDED.smtp_senha_versao_chave,
             smtp_atualizado_em = EXCLUDED.smtp_atualizado_em,
-            smtp_atualizado_por = EXCLUDED.smtp_atualizado_por",
+            smtp_atualizado_por = EXCLUDED.smtp_atualizado_por
+         WHERE autoos_privado.config_integracoes_empresa.smtp_atualizado_em IS NOT DISTINCT FROM $11::timestamptz",
     )
     .bind(empresa_id)
     .bind(&smtp.host)
@@ -376,9 +386,13 @@ pub(crate) async fn gravar_smtp<'e>(
     .bind(cifrada)
     .bind(chave.versao)
     .bind(autor)
+    .bind(token)
     .execute(executor)
     .await
     .map_err(|erro| format!("Não foi possível gravar a configuração da empresa: {}.", mensagem_erro_banco(&erro)))?;
+    if resultado.rows_affected() == 0 {
+        return Err("Conflito de concorrência: a configuração SMTP da empresa foi alterada em outro computador. Recarregue antes de salvar novamente.".to_string());
+    }
     Ok(())
 }
 
@@ -420,6 +434,14 @@ mod testes {
     }
 
     const SMTP: CampoSecreto<'static> = CampoSecreto::SenhaSmtp { host: "smtp.exemplo.test", porta: 465, usa_tls: true, usuario: "envio@exemplo.test" };
+
+    #[test]
+    fn timestamp_smtp_preserva_microssegundos_na_ida_e_volta() {
+        let valor = DateTime::parse_from_rfc3339("2026-12-04T12:34:56.123456Z").unwrap().with_timezone(&Utc);
+        let texto = timestamp_integracao_para_tela(valor);
+        assert_eq!(texto, "2026-12-04T12:34:56.123456Z");
+        assert_eq!(DateTime::parse_from_rfc3339(&texto).unwrap().with_timezone(&Utc), valor);
+    }
 
     #[test]
     fn cifra_e_decifra_ida_e_volta() {

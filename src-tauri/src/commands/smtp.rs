@@ -32,6 +32,7 @@ use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
 };
 use std::env;
+use chrono::{DateTime, Utc};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -314,7 +315,7 @@ async fn montar_resposta_smtp() -> SmtpConfigResponse {
                 has_password: linha.smtp_senha_cifrada.is_some(),
             });
             detalhes.empresa_configurada = linha.smtp_configurado();
-            detalhes.empresa_atualizado_em = linha.smtp_atualizado_em;
+            detalhes.empresa_atualizado_em = linha.smtp_atualizado_em.map(segredos_empresa::timestamp_integracao_para_tela);
             detalhes.empresa_atualizado_por = linha.smtp_atualizado_por.clone();
             match linha.abrir_smtp(*empresa_id, chave.as_ref()) {
                 Ok(aberta) => empresa_aberta = aberta.map(stored_da_empresa),
@@ -382,10 +383,19 @@ pub async fn salvar_config_smtp_empresa(config: SmtpConfigInput) -> Result<SmtpC
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
     let informou_senha = senha_nova.is_some();
+    let token = config.empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
+        .map_err(|_| "Token de concorrência SMTP inválido. Recarregue antes de salvar novamente.".to_string())?
+        .map(|dt| dt.with_timezone(&Utc));
+    let mut tx = pool.begin().await.map_err(|_| "Não foi possível iniciar a gravação SMTP.".to_string())?;
+    let linha = sqlx::query_as::<_, LinhaConfigEmpresa>("SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE")
+        .bind(empresa_id).fetch_optional(&mut *tx).await.map_err(|_| "Não foi possível ler a configuração SMTP da empresa.".to_string())?;
+    if linha.as_ref().and_then(|l| l.smtp_atualizado_em) != token {
+        return Err("Conflito de concorrência: a configuração SMTP da empresa foi alterada em outro computador. Recarregue antes de salvar novamente.".to_string());
+    }
     let password = match senha_nova {
         Some(senha) => senha,
         None => {
-            let linha = ler_linha(&pool, empresa_id).await?.unwrap_or_default();
+            let linha = linha.unwrap_or_default();
             match linha.abrir_smtp(empresa_id, Ok(&chave)) {
                 Ok(Some(atual)) => atual.password,
                 Ok(None) => return Err("Informe a senha do SMTP da empresa.".to_string()),
@@ -406,7 +416,8 @@ pub async fn salvar_config_smtp_empresa(config: SmtpConfigInput) -> Result<SmtpC
         from_email: config.from_email.trim().to_string(),
         password,
     };
-    segredos_empresa::gravar_smtp(&pool, empresa_id, &smtp, &chave, &actor.nome).await?;
+    segredos_empresa::gravar_smtp(&mut *tx, empresa_id, &smtp, &chave, &actor.nome, token).await?;
+    tx.commit().await.map_err(|_| "Não foi possível concluir a gravação SMTP.".to_string())?;
     record_security_event(
         "SMTP_EMPRESA_CONFIG_SALVA",
         Some(&actor),
@@ -429,7 +440,7 @@ pub async fn salvar_config_smtp_empresa(config: SmtpConfigInput) -> Result<SmtpC
 /// (com a senha) para a configuração da empresa, cifrada.
 #[tauri::command]
 #[instrument(skip_all)]
-pub async fn promover_config_smtp_local() -> Result<SmtpConfigResponse, String> {
+pub async fn promover_config_smtp_local(empresa_atualizado_em: Option<String>) -> Result<SmtpConfigResponse, String> {
     let actor = require_permission(PERMISSION_COMMUNICATION_SETTINGS)?;
     let local = load_stored_smtp_config()
         .map_err(|_| "Não foi possível ler o SMTP do cofre deste computador.".to_string())?
@@ -443,6 +454,7 @@ pub async fn promover_config_smtp_local() -> Result<SmtpConfigResponse, String> 
         from_email: local.from_email.clone(),
         use_tls: local.use_tls,
         password: None,
+        empresa_atualizado_em: None,
     })?;
     let chave = chave_para_gravar()?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
@@ -456,7 +468,12 @@ pub async fn promover_config_smtp_local() -> Result<SmtpConfigResponse, String> 
         from_email: local.from_email,
         password: local.password,
     };
-    segredos_empresa::gravar_smtp(&pool, empresa_id, &smtp, &chave, &actor.nome).await?;
+    let token = empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
+        .map_err(|_| "Token de concorrência SMTP inválido. Recarregue antes de salvar novamente.".to_string())?
+        .map(|dt| dt.with_timezone(&Utc));
+    let mut tx = pool.begin().await.map_err(|_| "Não foi possível iniciar a gravação SMTP.".to_string())?;
+    segredos_empresa::gravar_smtp(&mut *tx, empresa_id, &smtp, &chave, &actor.nome, token).await?;
+    tx.commit().await.map_err(|_| "Não foi possível concluir a gravação SMTP.".to_string())?;
     record_security_event(
         "SMTP_EMPRESA_CONFIG_PROMOVIDA",
         Some(&actor),

@@ -33,7 +33,7 @@ export const SmtpConfigService = {
   },
 
   /** "Usar a configuração deste computador para toda a empresa". */
-  async promoverDesteComputador(): Promise<SmtpConfigCompleta> {
-    return db.promoverConfigSmtpLocal();
+  async promoverDesteComputador(empresaAtualizadoEm: string | null): Promise<SmtpConfigCompleta> {
+    return db.promoverConfigSmtpLocal(empresaAtualizadoEm);
   },
 };

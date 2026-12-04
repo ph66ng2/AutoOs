@@ -77,7 +77,7 @@ const DETALHES = {
   empresa_configurada: true,
   empresa_disponivel: true,
   empresa_indisponivel_motivo: null,
-  empresa_atualizado_em: "2026-12-01T13:00:00Z",
+  empresa_atualizado_em: "2026-12-01T13:00:00.123456Z",
   empresa_atualizado_por: "Paulo",
   neste_computador: true,
   chave_disponivel: true,
@@ -123,7 +123,7 @@ describe("Configurações › SMTP da empresa", () => {
     await user.clear(screen.getByLabelText("Nome do Remetente"));
     await user.type(screen.getByLabelText("Nome do Remetente"), "Empresa Nova");
     await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
-    await waitFor(() => expect(m.smtpSalvarDaEmpresa).toHaveBeenCalledWith(expect.objectContaining({ host: "smtp.empresa.com", from_name: "Empresa Nova", password: undefined })));
+    await waitFor(() => expect(m.smtpSalvarDaEmpresa).toHaveBeenCalledWith(expect.objectContaining({ host: "smtp.empresa.com", from_name: "Empresa Nova", password: undefined, empresa_atualizado_em: "2026-12-01T13:00:00.123456Z" })));
     expect(m.smtpSalvar).not.toHaveBeenCalled();
   });
 

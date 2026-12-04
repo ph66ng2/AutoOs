@@ -325,6 +325,7 @@ pub struct SmtpConfigInput {
     pub from_email: String,
     pub use_tls: bool,
     pub password: Option<String>,
+    pub empresa_atualizado_em: Option<String>,
 }
 
 impl std::fmt::Debug for SmtpConfigInput {

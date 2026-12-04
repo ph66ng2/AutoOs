@@ -841,6 +841,7 @@ export interface SmtpConfig {
 
 export interface SmtpConfigInput extends SmtpConfig {
   password?: string;
+  empresa_atualizado_em?: string | null;
 }
 
 /** De onde vem a configuração em uso neste computador. */
