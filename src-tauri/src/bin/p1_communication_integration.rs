@@ -278,6 +278,7 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
     sqlx::query("UPDATE configuracoes_sistema SET suporte_slack_empresa_id = $1, suporte_slack_canal = 'C0CE5M6GTRV' WHERE id = 1")
         .bind(empresa_id).execute(pool).await?;
     let chave_a = chave_de_teste();
+    cenario_trava_integracao_vazia(pool, empresa_id, &chave_a).await?;
     std::env::set_var(segredos_empresa::VARIAVEL_CHAVE, &chave_a);
     let resultado: Result<()> = async {
         trocar_permissoes(pool, profile_id, &[auth::PERMISSION_COMMUNICATION_SETTINGS]).await?;
@@ -588,6 +589,57 @@ async fn cenario_smtp_da_empresa(pool: &PgPool, empresa_id: i32, profile_id: i32
     sqlx::query("UPDATE configuracoes_sistema SET suporte_slack_empresa_id = $1, suporte_slack_canal = $2 WHERE id = 1")
         .bind(vinculo_suporte_anterior.0).bind(vinculo_suporte_anterior.1).execute(pool).await?;
     resultado
+}
+
+/// Duas transações com chaves distintas disputam uma empresa sem linha de integração.
+/// A segunda usa o mesmo helper da produção e só valida depois de adquirir a trava.
+async fn cenario_trava_integracao_vazia(pool: &PgPool, empresa_id: i32, chave_a_texto: &str) -> Result<()> {
+    use commands::segredos_empresa::{self, SmtpDaEmpresa};
+    sqlx::query("DELETE FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1")
+        .bind(empresa_id).execute(pool).await?;
+    let chave_a = segredos_empresa::interpretar_chave(chave_a_texto).map_err(|_| anyhow!("invalid fixture key"))?;
+    let chave_b_texto = chave_de_teste();
+    let chave_b = segredos_empresa::interpretar_chave(&chave_b_texto).map_err(|_| anyhow!("invalid fixture key"))?;
+    let mut tx_a = pool.begin().await?;
+    let linha_a = segredos_empresa::travar_linha(&mut tx_a, empresa_id).await.map_err(|_| anyhow!("failed to lock empty integration row"))?;
+    if linha_a.as_ref().is_some_and(|linha| linha.smtp_senha_cifrada.is_some() || linha.slack_token_cifrado.is_some()) {
+        return Err(anyhow!("integration fixture was not empty"));
+    }
+    let pool_b = pool.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let second = tokio::spawn(async move {
+        let mut tx_b = pool_b.begin().await.map_err(|_| "begin failed")?;
+        let _ = started_tx.send(());
+        let linha = segredos_empresa::travar_linha(&mut tx_b, empresa_id).await.map_err(|_| "lock failed")?;
+        let validacao = linha.as_ref().ok_or("locked row missing")?.validar_chave_integracoes(empresa_id, &chave_b);
+        tx_b.rollback().await.map_err(|_| "rollback failed")?;
+        Ok::<bool, &str>(validacao.is_err())
+    });
+    started_rx.await?;
+    // Dá à segunda transação tempo para bater na linha já travada pela primeira.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let smtp = SmtpDaEmpresa {
+        host: "smtp.exemplo.test".to_string(), port: 465, use_tls: true,
+        username: "teste@exemplo.test".to_string(), from_name: "Teste".to_string(),
+        from_email: "teste@exemplo.test".to_string(), password: "senha-ficticia".to_string(),
+    };
+    segredos_empresa::gravar_smtp(&mut *tx_a, empresa_id, &smtp, &chave_a, "fixture", None)
+        .await.map_err(|_| anyhow!("failed to save first fixture integration"))?;
+    tx_a.commit().await?;
+    if !second.await.map_err(|_| anyhow!("second fixture transaction task failed"))?
+        .map_err(|_| anyhow!("second fixture transaction could not lock and validate"))? {
+        return Err(anyhow!("second transaction accepted a divergent integration key"));
+    }
+    let (smtp_cifrado, slack_cifrado): (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT smtp_senha_cifrada, slack_token_cifrado FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1",
+    ).bind(empresa_id).fetch_one(pool).await?;
+    if smtp_cifrado.is_none() || slack_cifrado.is_some() {
+        return Err(anyhow!("final fixture row contains an unexpected combination of secrets"));
+    }
+    // O restante do cenário testa as APIs a partir de uma empresa sem SMTP nem Slack.
+    sqlx::query("DELETE FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1")
+        .bind(empresa_id).execute(pool).await?;
+    Ok(())
 }
 
 async fn current_default_profile_id(pool: &PgPool) -> Result<Option<i32>> {

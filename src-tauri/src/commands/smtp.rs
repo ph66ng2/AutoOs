@@ -392,8 +392,7 @@ pub async fn salvar_config_smtp_empresa(config: SmtpConfigInput) -> Result<SmtpC
         .map_err(|_| "Token de concorrência SMTP inválido. Recarregue antes de salvar novamente.".to_string())?
         .map(|dt| dt.with_timezone(&Utc));
     let mut tx = pool.begin().await.map_err(|_| "Não foi possível iniciar a gravação SMTP.".to_string())?;
-    let linha = sqlx::query_as::<_, LinhaConfigEmpresa>("SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE")
-        .bind(empresa_id).fetch_optional(&mut *tx).await.map_err(|_| "Não foi possível ler a configuração SMTP da empresa.".to_string())?;
+    let linha = segredos_empresa::travar_linha(&mut tx, empresa_id).await?;
     if linha.as_ref().and_then(|l| l.smtp_atualizado_em) != token {
         return Err("Conflito de concorrência: a configuração SMTP da empresa foi alterada em outro computador. Recarregue antes de salvar novamente.".to_string());
     }
@@ -475,8 +474,7 @@ pub async fn promover_config_smtp_local(empresa_atualizado_em: Option<String>) -
         password: local.password,
     };
     let mut tx = pool.begin().await.map_err(|_| "Não foi possível iniciar a gravação SMTP.".to_string())?;
-    let linha = sqlx::query_as::<_, LinhaConfigEmpresa>("SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE")
-        .bind(empresa_id).fetch_optional(&mut *tx).await.map_err(|_| "Não foi possível ler a configuração SMTP da empresa.".to_string())?;
+    let linha = segredos_empresa::travar_linha(&mut tx, empresa_id).await?;
     let token = empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
         .map_err(|_| "Token de concorrência SMTP inválido. Recarregue antes de salvar novamente.".to_string())?
         .map(|dt| dt.with_timezone(&Utc));

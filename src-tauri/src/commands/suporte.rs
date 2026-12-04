@@ -385,10 +385,7 @@ pub async fn salvar_config_suporte(input: ConfigSuporteInput) -> Result<ConfigSu
         .empresa_para_salvar(actor.role == "ADMIN")?;
     match (token, chave.as_ref()) {
         (Some(token), Some(chave)) => {
-            let linha = sqlx::query_as::<_, segredos_empresa::LinhaConfigEmpresa>(
-                "SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE",
-            ).bind(empresa_id).fetch_optional(&mut *tx).await
-                .map_err(super::operator_errors::mapear_erro_sql)?;
+            let linha = segredos_empresa::travar_linha(&mut tx, empresa_id).await?;
             if linha.as_ref().and_then(|l| l.slack_atualizado_em) != token_esperado {
                 return Err("Conflito de concorrência: o token do Slack da empresa foi alterado em outro computador. Recarregue antes de salvar novamente.".to_string());
             }
@@ -449,9 +446,7 @@ pub async fn promover_token_suporte_local(empresa_atualizado_em: Option<String>)
     let token_esperado = empresa_atualizado_em.as_deref().map(DateTime::parse_from_rfc3339).transpose()
         .map_err(|_| "Token de concorrência Slack inválido. Recarregue antes de salvar novamente.".to_string())?
         .map(|dt| dt.with_timezone(&Utc));
-    let linha = sqlx::query_as::<_, segredos_empresa::LinhaConfigEmpresa>(
-        "SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email, smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por, slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE",
-    ).bind(empresa_id).fetch_optional(&mut *tx).await.map_err(super::operator_errors::mapear_erro_sql)?;
+    let linha = segredos_empresa::travar_linha(&mut tx, empresa_id).await?;
     if linha.as_ref().and_then(|l| l.slack_atualizado_em) != token_esperado {
         return Err("Conflito de concorrência: o token do Slack da empresa foi alterado em outro computador. Recarregue antes de salvar novamente.".to_string());
     }

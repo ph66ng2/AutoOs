@@ -265,6 +265,34 @@ pub(crate) async fn ler_linha(pool: &sqlx::PgPool, empresa_id: i32) -> Result<Op
     })
 }
 
+/// Garante e trava a linha estável da empresa antes de validar qualquer segredo existente.
+/// A linha recém-criada só persiste se a transação chamadora fizer commit; em erro ou conflito,
+/// o rollback também a remove. Todos os campos de integração são nullable e `criado_em` tem
+/// default, então a linha vazia equivale a uma empresa ainda sem integrações configuradas.
+pub(crate) async fn travar_linha<'a>(
+    tx: &mut sqlx::Transaction<'a, sqlx::Postgres>,
+    empresa_id: i32,
+) -> Result<Option<LinhaConfigEmpresa>, String> {
+    sqlx::query(
+        "INSERT INTO autoos_privado.config_integracoes_empresa (empresa_id) VALUES ($1)
+         ON CONFLICT (empresa_id) DO NOTHING",
+    )
+    .bind(empresa_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|erro| mensagem_erro_banco(&erro))?;
+    sqlx::query_as::<_, LinhaConfigEmpresa>(
+        "SELECT smtp_host, smtp_porta, smtp_usa_tls, smtp_usuario, smtp_remetente_nome, smtp_remetente_email,
+                smtp_senha_cifrada, smtp_senha_versao_chave, smtp_atualizado_em, smtp_atualizado_por,
+                slack_token_cifrado, slack_token_versao_chave, slack_atualizado_em, slack_atualizado_por
+         FROM autoos_privado.config_integracoes_empresa WHERE empresa_id = $1 FOR UPDATE",
+    )
+    .bind(empresa_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|erro| mensagem_erro_banco(&erro))
+}
+
 /// SMTP da empresa já pronto para uso (senha aberta só em memória).
 pub(crate) struct SmtpDaEmpresa {
     pub host: String,
