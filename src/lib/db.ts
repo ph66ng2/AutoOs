@@ -106,6 +106,8 @@ import type {
   ModeloMensagem,
   ModeloMensagemInput,
   ConfigSuporte,
+  SmtpConfigCompleta,
+  SmtpConfigInput,
   ChamadoSuporte,
   MensagemSuporte,
   RespostaNovaSuporte,
@@ -1074,6 +1076,36 @@ export const db = {
   /** Grava canal e, se informado, o token do bot neste computador → Rust: salvar_config_suporte */
   async salvarConfigSuporte(canal: string, token?: string | null): Promise<ConfigSuporte> {
     return invoke<ConfigSuporte>("salvar_config_suporte", { input: { canal, token: token?.trim() || null } });
+  },
+
+  /** Grava canal e token do bot na configuração da empresa (cifrado) → Rust: salvar_config_suporte */
+  async salvarConfigSuporteEmpresa(canal: string, token: string | null | undefined, empresaAtualizadoEm: string | null): Promise<ConfigSuporte> {
+    return invoke<ConfigSuporte>("salvar_config_suporte", { input: { canal, token: token?.trim() || null, destino: "empresa", empresa_atualizado_em: empresaAtualizadoEm } });
+  },
+
+  /** Copia o token do cofre deste computador para a empresa → Rust: promover_token_suporte_local */
+  async promoverTokenSuporteLocal(empresaAtualizadoEm: string | null): Promise<ConfigSuporte> {
+    return invoke<ConfigSuporte>("promover_token_suporte_local", { empresaAtualizadoEm });
+  },
+
+  /** Configuração SMTP (sem senha): em uso, da empresa e deste computador → Rust: carregar_config_smtp */
+  async carregarConfigSmtp(): Promise<SmtpConfigCompleta> {
+    return invoke<SmtpConfigCompleta>("carregar_config_smtp");
+  },
+
+  /** Grava o SMTP no cofre deste computador → Rust: salvar_config_smtp */
+  async salvarConfigSmtp(config: SmtpConfigInput): Promise<boolean> {
+    return invoke<boolean>("salvar_config_smtp", { config });
+  },
+
+  /** Grava o SMTP da empresa (senha cifrada; em branco mantém) → Rust: salvar_config_smtp_empresa */
+  async salvarConfigSmtpEmpresa(config: SmtpConfigInput): Promise<SmtpConfigCompleta> {
+    return invoke<SmtpConfigCompleta>("salvar_config_smtp_empresa", { config });
+  },
+
+  /** Copia o SMTP do cofre deste computador para a empresa → Rust: promover_config_smtp_local */
+  async promoverConfigSmtpLocal(empresaAtualizadoEm: string | null): Promise<SmtpConfigCompleta> {
+    return invoke<SmtpConfigCompleta>("promover_config_smtp_local", { empresaAtualizadoEm });
   },
 
   /** Abre um chamado no canal do Slack → Rust: abrir_chamado_suporte */

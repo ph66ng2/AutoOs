@@ -28,6 +28,7 @@ import { toast } from "sonner";
 import { TabsContent, Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { db } from "@/lib/db";
 import { SmtpConfigService } from "@/lib/smtp-config";
+import { atualizarSmtpAposConflito } from "@/lib/smtp-conflito";
 import { WhatsappConfigService } from "@/lib/whatsapp-config";
 import { PhotoTunnelConfigService } from "@/lib/photo-tunnel-config";
 import { SensitiveAccessService } from "@/lib/sensitive-access";
@@ -38,7 +39,7 @@ import { ConfiguracoesTabIntegracoes } from "@/pages/configuracoes/Configuracoes
 import { ConfiguracoesTabObservabilidade } from "@/pages/configuracoes/ConfiguracoesTabObservabilidade";
 import { ConfiguracoesTabPortal } from "@/pages/configuracoes/ConfiguracoesTabPortal";
 import { ConfiguracoesTabSeguranca } from "@/pages/configuracoes/ConfiguracoesTabSeguranca";
-import { SMTP_DEFAULTS, type SmtpFormValues, type WhatsappFormValues } from "@/pages/configuracoes/configuracoes-shared";
+import { SMTP_DEFAULTS, type DestinoSmtp, type SmtpFormValues, type WhatsappFormValues } from "@/pages/configuracoes/configuracoes-shared";
 import { detectRestoreMode } from "@/pages/configuracoes/detect-restore-mode";
 import { ABAS_CONFIGURACOES, abasConfiguracoes, type AbaConfiguracoesId } from "@/pages/configuracoes/abas";
 import { PageHeader } from "@/components/PageHeader";
@@ -54,6 +55,8 @@ import {
   type PostgresBackupToolsStatus,
   type SecurityAuditEvent,
   type SecurityProfile,
+  type SmtpConfig,
+  type SmtpConfigCompleta,
   type SmtpConfigInput,
   type WhatsappConfigInput,
 } from "@/types";
@@ -64,6 +67,10 @@ export default function Configuracoes() {
   const [saving, setSaving] = useState(false);
   const [hasPassword, setHasPassword] = useState(false);
   const [smtpSalvo, setSmtpSalvo] = useState(SMTP_DEFAULTS);
+  // Resposta completa do SMTP: em uso (resumo), da empresa e deste computador, com a origem.
+  const [smtpCompleta, setSmtpCompleta] = useState<SmtpConfigCompleta | null>(null);
+  const [smtpDestino, setSmtpDestino] = useState<DestinoSmtp>("computador");
+  const [smtpOcupado, setSmtpOcupado] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [smtpEditUnlocked, setSmtpEditUnlocked] = useState(false);
   const [whatsappLoading, setWhatsappLoading] = useState(true);
@@ -196,6 +203,7 @@ export default function Configuracoes() {
   const [integracoesDescartadas, setIntegracoesDescartadas] = useState(0);
   function trocarDeAba(proxima: string) {
     avisoAoSair.sairComAviso(() => {
+      setStatus(null);
       setIntegracoesDescartadas((vezes) => vezes + 1);
       resetSmtp({ ...smtpSalvo, password: "" });
       setSmtpEditUnlocked(false);
@@ -301,6 +309,7 @@ export default function Configuracoes() {
 
   useEffect(() => {
     if (tab !== "smtp") return;
+    setStatus(null);
     let vigente = true;
     async function loadConfig() {
       if (!canConfigureSmtp) {
@@ -313,16 +322,11 @@ export default function Configuracoes() {
       try {
         const config = await SmtpConfigService.buscar();
         if (!vigente) return;
-        const valores = config ?? SMTP_DEFAULTS;
-        setSmtpSalvo(valores);
-        resetSmtp({ ...valores, password: "" });
-        setHasPassword(!!config?.has_password);
+        aplicarSmtp(config);
       } catch (error) {
         if (!vigente) return;
         console.error("Erro ao carregar config SMTP:", error);
-        setSmtpSalvo(SMTP_DEFAULTS);
-        resetSmtp({ ...SMTP_DEFAULTS, password: "" });
-        setHasPassword(false);
+        aplicarSmtp(null);
       } finally {
         if (vigente) setLoading(false);
       }
@@ -440,6 +444,10 @@ export default function Configuracoes() {
   }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
   useEffect(() => {
+    setStatus(null);
+  }, [tab, accessStatus?.active_profile_id]);
+
+  useEffect(() => {
     if (tab === "seguranca") void loadProfilesCatalog();
   }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
@@ -467,6 +475,49 @@ export default function Configuracoes() {
     if (tab === "seguranca") void loadInactivityConfig();
   }, [tab, canManageProfiles, accessStatus?.active_profile_id]);
 
+  /** Só os campos do formulário (a resposta traz também origem e has_password). */
+  function valoresSmtp(config: SmtpConfig | null | undefined): typeof SMTP_DEFAULTS {
+    if (!config) return SMTP_DEFAULTS;
+    const { host, port, username, from_name, from_email, use_tls } = config;
+    return { host, port, username, from_name, from_email, use_tls };
+  }
+
+  /** Valores de partida do formulário para o destino: o que já existe lá, senão o que está em uso. */
+  function baseDoDestino(config: SmtpConfigCompleta | null, destino: DestinoSmtp) {
+    const doDestino = destino === "empresa" ? config?.empresa : config?.computador;
+    return { valores: valoresSmtp(doDestino ?? config), senha: Boolean(doDestino?.has_password) };
+  }
+
+  function aplicarSmtp(config: SmtpConfigCompleta | null) {
+    setStatus(null);
+    setSmtpCompleta(config);
+    setHasPassword(Boolean(config?.has_password));
+    const valores = valoresSmtp(config);
+    setSmtpSalvo(valores);
+    resetSmtp({ ...valores, password: "" });
+  }
+
+  const smtpEmUso = valoresSmtp(smtpCompleta);
+  const senhaNoDestino = baseDoDestino(smtpCompleta, smtpDestino).senha;
+
+  async function onPromoverSmtp() {
+    setSmtpOcupado(true);
+    setStatus(null);
+    try {
+      aplicarSmtp(await SmtpConfigService.promoverDesteComputador(smtpCompleta?.detalhes_origem?.empresa_atualizado_em ?? null));
+      setStatus("A configuração SMTP deste computador agora vale para toda a empresa.");
+    } catch (error: any) {
+      const msg = typeof error === "string" ? error : (error?.message || "Falha ao levar a configuração para a empresa.");
+      if (msg.includes("Conflito de concorrência")) {
+        setStatus(await atualizarSmtpAposConflito(SmtpConfigService.buscar, aplicarSmtp, msg));
+      } else {
+        setStatus(msg);
+      }
+    } finally {
+      setSmtpOcupado(false);
+    }
+  }
+
   async function onSubmit(values: SmtpFormValues) {
     if (!smtpEditUnlocked) {
       setStatus("Libere a edição com PIN de administrador para alterar a configuração SMTP.");
@@ -484,25 +535,42 @@ export default function Configuracoes() {
         from_email: values.from_email.trim(),
         use_tls: values.use_tls,
       };
-      const payload: SmtpConfigInput = { ...valores, password: values.password.trim() || undefined };
+      const payload: SmtpConfigInput = { ...valores, password: values.password.trim() || undefined, empresa_atualizado_em: smtpCompleta?.detalhes_origem?.empresa_atualizado_em ?? null };
 
-      await SmtpConfigService.salvar(payload);
-      setHasPassword(!!payload.password || hasPassword);
-      setSmtpSalvo(valores);
-      resetSmtp({ ...valores, password: "" });
-      setStatus("Configuração SMTP salva com sucesso.");
+      if (smtpDestino === "empresa") {
+        aplicarSmtp(await SmtpConfigService.salvarDaEmpresa(payload));
+        setStatus("Configuração SMTP da empresa salva. Todos os computadores passam a usá-la.");
+      } else {
+        await SmtpConfigService.salvar(payload);
+        const atualizada = await SmtpConfigService.buscar().catch(() => null);
+        if (atualizada) {
+          aplicarSmtp(atualizada);
+        } else {
+          setHasPassword(!!payload.password || hasPassword);
+          setSmtpSalvo(valores);
+          resetSmtp({ ...valores, password: "" });
+        }
+        setStatus("Configuração SMTP deste computador salva com sucesso.");
+      }
       return true;
     } catch (error: any) {
       const msg = typeof error === "string" ? error : (error?.message || "Falha ao salvar configuração SMTP.");
-      setStatus(msg);
+      if (msg.includes("Conflito de concorrência")) {
+        setStatus(await atualizarSmtpAposConflito(SmtpConfigService.buscar, aplicarSmtp, msg));
+      } else {
+        setStatus(msg);
+      }
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleSmtpEditToggle(nextValue: boolean) {
+  async function handleSmtpEditToggle(nextValue: boolean, destino: DestinoSmtp = smtpDestino) {
     if (!nextValue) {
       setSmtpEditUnlocked(false);
+      // Fechar volta o formulário ao que está em uso (base do aviso de "não salvo").
+      setSmtpSalvo(smtpEmUso);
+      resetSmtp({ ...smtpEmUso, password: "" });
       return;
     }
 
@@ -515,12 +583,18 @@ export default function Configuracoes() {
     if (!liberado) {
       setSmtpEditUnlocked(false);
       setStatus("Edição SMTP não liberada. PIN/Admin necessário.");
-      return;
+      return false;
     }
 
-    resetSmtp({ ...smtpSalvo, password: "" });
+    const { valores } = baseDoDestino(smtpCompleta, destino);
+    setSmtpDestino(destino);
+    setSmtpSalvo(valores);
+    resetSmtp({ ...valores, password: "" });
     setSmtpEditUnlocked(true);
-    setStatus("Edição SMTP liberada para esta sessão.");
+    setStatus(destino === "empresa"
+      ? "Edição liberada: as alterações valem para todos os computadores da empresa."
+      : "Edição liberada: as alterações valem só para este computador.");
+    return true;
   }
 
   async function onSubmitWhatsapp(values: WhatsappFormValues) {
@@ -844,6 +918,11 @@ export default function Configuracoes() {
           smtpEditUnlocked={smtpEditUnlocked}
           handleSmtpEditToggle={handleSmtpEditToggle}
           hasPassword={hasPassword}
+          smtpDetalhes={smtpCompleta?.detalhes_origem ?? null}
+          smtpDestino={smtpDestino}
+          senhaNoDestino={senhaNoDestino}
+          smtpOcupado={smtpOcupado}
+          onPromoverSmtp={onPromoverSmtp}
           registerWhatsapp={registerWhatsapp}
           handleSubmitWhatsapp={handleSubmitWhatsapp}
           onSubmitWhatsapp={onSubmitWhatsapp}
@@ -859,7 +938,7 @@ export default function Configuracoes() {
           photoTunnelHasToken={photoTunnelHasToken}
           photoTunnelEnvOverride={photoTunnelEnvOverride}
           photoTunnelPublicHost={photoTunnelPublicHost}
-          resumoSmtp={smtpSalvo}
+          resumoSmtp={smtpEmUso}
           whatsappUrl={watchWhatsapp("api_url")}
         />}
 

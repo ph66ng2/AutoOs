@@ -841,6 +841,33 @@ export interface SmtpConfig {
 
 export interface SmtpConfigInput extends SmtpConfig {
   password?: string;
+  empresa_atualizado_em?: string | null;
+}
+
+/** De onde vem a configuração em uso neste computador. */
+export type OrigemConfig = "empresa" | "computador";
+
+/** Origem e situação de uma integração (SMTP, Slack). Nunca traz o segredo. */
+export interface DetalhesOrigem {
+  origem: OrigemConfig | null;
+  /** A empresa tem o segredo gravado (cifrado) no banco. */
+  empresa_configurada: boolean;
+  /** Este computador consegue ler a configuração da empresa. */
+  empresa_disponivel: boolean;
+  empresa_indisponivel_motivo: string | null;
+  empresa_atualizado_em: string | null;
+  empresa_atualizado_por: string | null;
+  /** O cofre deste computador tem a configuração (com senha/token). */
+  neste_computador: boolean;
+  /** Este computador pode gravar a configuração da empresa (tem a chave). */
+  chave_disponivel: boolean;
+}
+
+/** Resposta de carregar_config_smtp: a configuração em uso no topo (compatível). */
+export interface SmtpConfigCompleta extends SmtpConfig {
+  detalhes_origem?: DetalhesOrigem;
+  empresa?: SmtpConfig | null;
+  computador?: SmtpConfig | null;
 }
 
 export const WHATSAPP_PROVIDERS = {
@@ -1445,11 +1472,11 @@ export interface ModeloMensagemInput {
 /** Suporte pelo Slack (0059). */
 export interface ConfigSuporte {
   empresa_elegivel: boolean;
-  /** Este computador tem o token do bot guardado. */
+  /** Há um token do bot em uso neste computador (da empresa ou do cofre local). */
   token_neste_computador: boolean;
-  /** O token em uso veio no instalador (nada guardado no cofre deste computador). */
-  token_da_instalacao?: boolean;
   canal: string | null;
+  /** Origem do token e configuração da empresa; só para quem configura integrações. */
+  detalhes_origem?: DetalhesOrigem | null;
 }
 
 export interface ChamadoSuporte {
