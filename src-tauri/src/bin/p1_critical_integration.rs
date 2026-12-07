@@ -190,6 +190,7 @@ async fn main() -> Result<()> {
     // desatualizada não deve apagar as fotos gravadas desde o snapshot.
     let seed_image = equipamento_imagens::adicionar_imagem_equipamento_raw(
         equipamento.id,
+        empresa_id,
         "ENTRADA".to_string(),
         "seed.jpg".to_string(),
         "image/jpeg".to_string(),
@@ -246,6 +247,7 @@ async fn main() -> Result<()> {
     let concurrent_snapshot: Vec<i32> = after_stale.iter().map(|image| image.id).collect();
     let upload = equipamento_imagens::adicionar_imagem_equipamento_raw(
         equipamento.id,
+        empresa_id,
         "ENTRADA".to_string(),
         "concurrent.jpg".to_string(),
         "image/jpeg".to_string(),
