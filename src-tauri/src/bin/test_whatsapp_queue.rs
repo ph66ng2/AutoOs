@@ -356,6 +356,110 @@ async fn main() -> Result<()> {
     let invalido: (i64, bool) = sqlx::query_as("SELECT tentativa_id, valido FROM reservar_envios_whatsapp('proc-editado', 1)").fetch_one(&pool).await?;
     assert!(!invalido.1, "a versão foi encerrada pela edição");
 
+    // 13. Webhook da Cloud API (0069): entrega sem regredir, resposta ligada à OS, dedupe e ambiguidade.
+    let numero = format!("9{}", &sufixo[sufixo.len() - 12..]);
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET provedor = 'CLOUD_API', cloud_phone_number_id = $2, evolution_api_url = NULL WHERE empresa_id = $1")
+        .bind(empresa).bind(&numero).execute(&pool).await?;
+    let enviar_cloud = |tag: &'static str, telefone: &'static str, wamid: String| {
+        let pool = pool.clone();
+        let novo = &novo;
+        async move {
+            let eq = novo("AGUARDANDO_APROVACAO", Some(telefone), tag).await?;
+            verificacoes::salvar_verificacao_tecnica(VerificacaoInput {
+                equipamento_id: eq, empresa_id: Some(empresa), tecnico_nome: "Teste".into(), problema_relatado: "Teste".into(),
+                servicos_necessarios: Some(serde_json::json!([{"id":"a","descricao":"Troca","valor":90,"pecas":[]}]).to_string()),
+                pecas_necessarias: Some("[]".into()), custo_total: Some(90.0), ..VerificacaoInput::default()
+            }).await.map_err(|e| anyhow!(e))?;
+            let r = pedir(eq, "orcamento_informativo", false, false).await?;
+            assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
+            let tentativa = r.tentativa_id.unwrap();
+            // Reserva até chegar a esta tentativa (outras pendentes do teste ficam reservadas).
+            loop {
+                let ids: Vec<i64> = sqlx::query_scalar("SELECT tentativa_id FROM reservar_envios_whatsapp('proc-webhook', 50)").fetch_all(&pool).await?;
+                if ids.contains(&tentativa) || ids.is_empty() { break; }
+            }
+            let ok: bool = sqlx::query_scalar("SELECT concluir_envio_whatsapp($1, 'proc-webhook', 'ENVIADA', 'CLOUD_API', $2, NULL)")
+                .bind(tentativa).bind(&wamid).fetch_one(&pool).await?;
+            assert!(ok);
+            anyhow::Ok((eq, tentativa))
+        }
+    };
+    let status = |wamid: String, status: &'static str, codigo: Option<&'static str>| {
+        let pool = pool.clone();
+        let numero = numero.clone();
+        async move {
+            let r: String = sqlx::query_scalar("SELECT whatsapp_webhook_registrar_status($1, $2, $3, now(), $4, $5)")
+                .bind(numero).bind(wamid).bind(status).bind(codigo).bind(codigo.map(|_| "Mensagem não entregue")).fetch_one(&pool).await?;
+            anyhow::Ok(r)
+        }
+    };
+    let mensagem = |wamid: String, de: &'static str, contexto: Option<String>, numero: String| {
+        let pool = pool.clone();
+        async move {
+            let r: (String, Option<i32>) = sqlx::query_as("SELECT resultado, equipamento_id FROM whatsapp_webhook_registrar_mensagem($1, $2, $3, 'Maria', $4, 'Pode fazer', now())")
+                .bind(numero).bind(wamid).bind(de).bind(contexto).fetch_one(&pool).await?;
+            anyhow::Ok(r)
+        }
+    };
+    let w1 = format!("wamid.W1-{sufixo}");
+    let (eq_w, tent_w) = enviar_cloud("W", "71912345678", w1.clone()).await?;
+    let estado_entrega = |tentativa: i64| {
+        let pool = pool.clone();
+        async move {
+            let r: (String, Option<String>) = sqlx::query_as("SELECT estado, erro_codigo FROM envios_whatsapp_entregas WHERE tentativa_id = $1").bind(tentativa).fetch_one(&pool).await?;
+            anyhow::Ok(r)
+        }
+    };
+    let r: String = sqlx::query_scalar("SELECT whatsapp_webhook_registrar_status('1', $1, 'read', now(), NULL, NULL)").bind(&w1).fetch_one(&pool).await?;
+    assert_eq!(r, "NUMERO_DESCONHECIDO");
+    assert_eq!(status(w1.clone(), "delivered", None).await?, "ATUALIZADO");
+    assert_eq!(status(w1.clone(), "delivered", None).await?, "DUPLICADO");
+    assert_eq!(status(w1.clone(), "read", None).await?, "ATUALIZADO");
+    assert_eq!(status(w1.clone(), "sent", None).await?, "ATUALIZADO", "fora de ordem registra o momento");
+    assert_eq!(status(w1.clone(), "failed", Some("131026")).await?, "SEM_MUDANCA", "falha depois da leitura não regride");
+    assert_eq!(estado_entrega(tent_w).await?, ("LIDA".to_string(), None));
+    assert!(sqlx::query("UPDATE envios_whatsapp_entregas SET estado = 'ENTREGUE' WHERE tentativa_id = $1").bind(tent_w).execute(&pool).await.is_err(), "o banco recusa regressão");
+    assert_eq!(status(format!("wamid.desconhecido-{sufixo}"), "read", None).await?, "SEM_ENVIO");
+
+    let w2 = format!("wamid.W2-{sufixo}");
+    let (_, tent_w2) = enviar_cloud("W2", "71912340000", w2.clone()).await?;
+    assert_eq!(status(w2.clone(), "failed", Some("131026")).await?, "ATUALIZADO");
+    assert_eq!(status(w2.clone(), "delivered", None).await?, "SEM_MUDANCA", "FALHOU é final");
+    assert_eq!(estado_entrega(tent_w2).await?, ("FALHOU".to_string(), Some("131026".to_string())));
+
+    // Resposta citando o orçamento: liga pela mensagem citada; reentrega não duplica nada.
+    let contar = |sql: &'static str, eq: i32| {
+        let pool = pool.clone();
+        async move { anyhow::Ok(sqlx::query_scalar::<_, i64>(sql).bind(eq).fetch_one(&pool).await?) }
+    };
+    const RESPOSTAS: &str = "SELECT COUNT(*) FROM comunicacoes WHERE equipamento_id = $1 AND tipo = 'RESPOSTA_CLIENTE' AND mensagem = 'Pode fazer'";
+    const ALERTAS: &str = "SELECT COUNT(*) FROM portal_alertas WHERE equipamento_id = $1 AND tipo = 'WHATSAPP_RECEBIDO'";
+    let m1 = format!("wamid.IN1-{sufixo}");
+    assert_eq!(mensagem(m1.clone(), "5571912345678", Some(w1.clone()), numero.clone()).await?, ("LIGADA_CONTEXTO".to_string(), Some(eq_w)));
+    assert_eq!(mensagem(m1.clone(), "5571912345678", Some(w1.clone()), numero.clone()).await?.0, "DUPLICADO");
+    assert_eq!((contar(RESPOSTAS, eq_w).await?, contar(ALERTAS, eq_w).await?), (1, 1));
+    // Sem citação, pelo telefone (o `from` da Meta pode vir sem o nono dígito).
+    assert_eq!(mensagem(format!("wamid.IN2-{sufixo}"), "557112345678", None, numero.clone()).await?, ("LIGADA_TELEFONE".to_string(), Some(eq_w)));
+    assert_eq!((contar(RESPOSTAS, eq_w).await?, contar(ALERTAS, eq_w).await?), (2, 2));
+    // Duas OS aguardando aprovação com o mesmo telefone: não liga a nenhuma, avisa sem OS.
+    let amb1 = novo("AGUARDANDO_APROVACAO", Some("71955550000"), "AM1").await?;
+    let amb2 = novo("AGUARDANDO_APROVACAO", Some("(71) 95555-0000"), "AM2").await?;
+    let m3 = format!("wamid.IN3-{sufixo}");
+    assert_eq!(mensagem(m3.clone(), "5571955550000", None, numero.clone()).await?, ("AMBIGUA".to_string(), None));
+    assert_eq!(contar(RESPOSTAS, amb1).await? + contar(RESPOSTAS, amb2).await?, 0);
+    let sem_os: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM portal_alertas WHERE empresa_id = $1 AND equipamento_id IS NULL AND tipo = 'WHATSAPP_RECEBIDO' AND detalhe LIKE '%mais de uma OS%'")
+        .bind(empresa).fetch_one(&pool).await?;
+    assert_eq!(sem_os, 1);
+    // Número desconhecido: nada gravado.
+    let m4 = format!("wamid.IN4-{sufixo}");
+    assert_eq!(mensagem(m4.clone(), "5571912345678", Some(w1.clone()), "1".into()).await?.0, "NUMERO_DESCONHECIDO");
+    let gravado: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM whatsapp_webhook_eventos WHERE chave = 'm:' || $1").bind(&m4).fetch_one(&pool).await?;
+    assert_eq!(gravado, 0);
+    // Só liga e avisa: a OS continua aguardando, sem resposta de orçamento registrada.
+    let (status_w, respostas_w): (String, i64) = sqlx::query_as("SELECT status, (SELECT COUNT(*) FROM orcamento_respostas r WHERE r.equipamento_id = e.id) FROM equipamentos e WHERE id = $1")
+        .bind(eq_w).fetch_one(&pool).await?;
+    assert_eq!((status_w.as_str(), respostas_w), ("AGUARDANDO_APROVACAO", 0));
+
     // Técnico sem permissões sensíveis pode solicitar o envio, sem acesso à configuração.
     sqlx::query("UPDATE security_profiles SET role = 'TECNICO', permissions = '[]' WHERE id = $1")
         .bind(perfil).execute(&pool).await?;

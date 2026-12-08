@@ -1,0 +1,325 @@
+// Webhook do WhatsApp Cloud API para o número do envio central (`envio-whatsapp`).
+//
+// GET: verificação da assinatura do webhook no app da Meta (hub.challenge).
+// POST: eventos do número. Cada evento vai para uma função SQL que deduplica e aplica o efeito
+// na mesma transação (`whatsapp_webhook_registrar_status` / `_mensagem`, migration 0069):
+//   * statuses[]: entrega da mensagem enviada (enviada → entregue → lida, ou falhou), sem regredir;
+//   * messages[]: liga a resposta do cliente à OS, grava no histórico da OS e avisa a equipe.
+// Esta função nunca responde ao cliente, nunca registra aprovação/recusa e nunca mexe em senha.
+//
+// Segurança: o corpo bruto é conferido com `X-Hub-Signature-256` (HMAC-SHA256 com o app secret)
+// antes de qualquer leitura. Sem o segredo configurado, nada é processado. Nenhum segredo,
+// telefone ou texto de mensagem vai para log ou resposta.
+
+const MAX_BODY_BYTES = 1_000_000;
+const MAX_EVENTS_PER_REQUEST = 200;
+const MIN_VERIFY_TOKEN_LENGTH = 16;
+const ERROR_MAX_CHARS = 300;
+const TEXT_MAX_CHARS = 4000;
+
+type RpcResult = { ok: true; data: unknown } | { ok: false; code: string };
+type Context = { url: string; key: string };
+
+type StatusEvent = {
+  id?: unknown;
+  status?: unknown;
+  timestamp?: unknown;
+  errors?: Array<{ code?: unknown; title?: unknown; message?: unknown; error_data?: { details?: unknown } }>;
+};
+
+type MessageEvent = {
+  id?: unknown;
+  from?: unknown;
+  timestamp?: unknown;
+  type?: unknown;
+  context?: { id?: unknown };
+  text?: { body?: unknown };
+  button?: { text?: unknown };
+  interactive?: { button_reply?: { title?: unknown }; list_reply?: { title?: unknown } };
+  reaction?: { message_id?: unknown; emoji?: unknown };
+  image?: { caption?: unknown };
+  video?: { caption?: unknown };
+  document?: { caption?: unknown };
+};
+
+type ChangeValue = {
+  metadata?: { phone_number_id?: unknown };
+  contacts?: Array<{ wa_id?: unknown; profile?: { name?: unknown } }>;
+  statuses?: StatusEvent[];
+  messages?: MessageEvent[];
+};
+
+function textResponse(body: string, status: number) {
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+function jsonResponse(body: Record<string, unknown>, status: number) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+function getServerKey(): string | null {
+  const keysJson = Deno.env.get("SUPABASE_SECRET_KEYS");
+  if (keysJson) {
+    try {
+      const keys = JSON.parse(keysJson) as Record<string, unknown>;
+      if (typeof keys.default === "string" && keys.default.length > 0) return keys.default;
+    } catch {
+      console.error("whatsapp_webhook_secret_keys_invalid");
+      return null;
+    }
+  }
+  return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || null;
+}
+
+function serviceHeaders(key: string): Headers {
+  const headers = new Headers({ apikey: key, "Content-Type": "application/json" });
+  if (key.startsWith("eyJ")) headers.set("Authorization", `Bearer ${key}`);
+  return headers;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let index = 0; index < a.length; index += 1) diff |= a[index] ^ b[index];
+  return diff === 0;
+}
+
+const encoder = new TextEncoder();
+
+/** Compara em tempo constante, inclusive no tamanho: compara os SHA-256 dos dois valores. */
+async function secretMatches(received: string | null, expected: string): Promise<boolean> {
+  if (received === null) return false;
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(received)),
+    crypto.subtle.digest("SHA-256", encoder.encode(expected)),
+  ]);
+  return bytesEqual(new Uint8Array(a), new Uint8Array(b));
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let index = 0; index < out.length; index += 1) out[index] = parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+  return out;
+}
+
+/** `X-Hub-Signature-256: sha256=<hex>` = HMAC-SHA256 do corpo bruto com o app secret. */
+async function signatureMatches(body: Uint8Array, header: string | null, appSecret: string): Promise<boolean> {
+  const match = /^sha256=([0-9a-fA-F]{64})$/.exec((header ?? "").trim());
+  if (!match) return false;
+  const key = await crypto.subtle.importKey("raw", encoder.encode(appSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const expected = new Uint8Array(await crypto.subtle.sign("HMAC", key, body));
+  return bytesEqual(hexToBytes(match[1].toLowerCase()), expected);
+}
+
+async function callRpc(context: Context, name: string, args: Record<string, unknown>): Promise<RpcResult> {
+  let response: Response;
+  try {
+    response = await fetch(`${context.url}/rest/v1/rpc/${name}`, {
+      method: "POST",
+      headers: serviceHeaders(context.key),
+      body: JSON.stringify(args),
+    });
+  } catch {
+    return { ok: false, code: "REDE" };
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    // Corpo vazio.
+  }
+  if (response.ok) return { ok: true, data: payload };
+  return { ok: false, code: `HTTP_${response.status}` };
+}
+
+function str(value: unknown, max = 200): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text.length > 0 ? text.slice(0, max) : null;
+}
+
+function isoFromUnix(value: unknown): string | null {
+  const seconds = typeof value === "string" ? Number(value) : typeof value === "number" ? value : NaN;
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return new Date(seconds * 1000).toISOString();
+}
+
+/** Limpa o texto de erro da Meta: sem URLs nem sequências longas, até 300 caracteres. */
+function scrubError(text: string): string {
+  return text
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/[0-9a-f]{32,}/gi, "[REDACTED]")
+    .replace(/\+?\d{8,}/g, "[numero]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, ERROR_MAX_CHARS);
+}
+
+const MEDIA_LABEL: Record<string, string> = {
+  image: "[Imagem]",
+  video: "[Vídeo]",
+  audio: "[Áudio]",
+  document: "[Documento]",
+  sticker: "[Figurinha]",
+  location: "[Localização]",
+  contacts: "[Contato compartilhado]",
+};
+
+/** Texto que a equipe vê e a mensagem citada. `null` = evento sem conteúdo para a equipe. */
+function describeMessage(message: MessageEvent): { texto: string; contexto: string | null } | null {
+  const type = typeof message.type === "string" ? message.type : "";
+  let contexto = str(message.context?.id);
+  let texto: string | null;
+  switch (type) {
+    case "text":
+      texto = str(message.text?.body, TEXT_MAX_CHARS);
+      break;
+    case "button":
+      texto = str(message.button?.text, TEXT_MAX_CHARS);
+      break;
+    case "interactive":
+      texto = str(message.interactive?.button_reply?.title ?? message.interactive?.list_reply?.title, TEXT_MAX_CHARS);
+      break;
+    case "reaction": {
+      const emoji = str(message.reaction?.emoji, 16);
+      if (!emoji) return null; // Reação removida.
+      contexto = str(message.reaction?.message_id) ?? contexto;
+      texto = `Reagiu com ${emoji}`;
+      break;
+    }
+    case "system":
+      return null;
+    default: {
+      const label = MEDIA_LABEL[type] ?? "[Mensagem não suportada]";
+      const media = (message as Record<string, { caption?: unknown } | undefined>)[type];
+      const caption = str(media?.caption, TEXT_MAX_CHARS);
+      texto = caption ? `${label} ${caption}` : label;
+    }
+  }
+  return { texto: texto ?? "(mensagem sem texto)", contexto };
+}
+
+async function processChange(value: ChangeValue, context: Context, budget: { left: number }): Promise<boolean> {
+  const phoneNumberId = str(value.metadata?.phone_number_id, 40);
+  if (!phoneNumberId || !/^\d+$/.test(phoneNumberId)) return true;
+
+  for (const status of value.statuses ?? []) {
+    if (budget.left-- <= 0) return true;
+    const wamid = str(status?.id);
+    const estado = str(status?.status, 20);
+    if (!wamid || !estado) continue;
+    const erro = status.errors?.[0];
+    const code = typeof erro?.code === "number" || typeof erro?.code === "string" ? String(erro.code) : null;
+    const detail = str(erro?.error_data?.details, 600) ?? str(erro?.message, 600) ?? str(erro?.title, 600);
+    const result = await callRpc(context, "whatsapp_webhook_registrar_status", {
+      p_phone_number_id: phoneNumberId,
+      p_wamid: wamid,
+      p_status: estado,
+      p_momento: isoFromUnix(status.timestamp),
+      p_erro_codigo: code && /^\d{1,10}$/.test(code) ? code : null,
+      p_erro_resumo: detail ? scrubError(detail) : null,
+    });
+    if (!result.ok) {
+      console.error("whatsapp_webhook_status_falhou", result.code);
+      return false;
+    }
+  }
+
+  for (const message of value.messages ?? []) {
+    if (budget.left-- <= 0) return true;
+    const wamid = str(message?.id);
+    const from = typeof message?.from === "string" ? message.from.replace(/\D/g, "") : "";
+    if (!wamid || from.length < 8) continue;
+    const described = describeMessage(message);
+    if (!described) continue;
+    const name = str(value.contacts?.find((contact) => contact?.wa_id === message.from)?.profile?.name, 80);
+    const result = await callRpc(context, "whatsapp_webhook_registrar_mensagem", {
+      p_phone_number_id: phoneNumberId,
+      p_wamid: wamid,
+      p_de: from,
+      p_nome_perfil: name,
+      p_contexto_wamid: described.contexto,
+      p_texto: described.texto,
+      p_momento: isoFromUnix(message.timestamp),
+    });
+    if (!result.ok) {
+      console.error("whatsapp_webhook_mensagem_falhou", result.code);
+      return false;
+    }
+  }
+  return true;
+}
+
+async function handleVerification(request: Request): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const expected = Deno.env.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN");
+  if (!expected || expected.length < MIN_VERIFY_TOKEN_LENGTH) {
+    console.error("whatsapp_webhook_verify_token_missing");
+    return textResponse("Forbidden", 403);
+  }
+  const challenge = params.get("hub.challenge") ?? "";
+  const tokenOk = await secretMatches(params.get("hub.verify_token"), expected);
+  if (params.get("hub.mode") !== "subscribe" || !tokenOk || !/^[A-Za-z0-9_-]{1,200}$/.test(challenge)) {
+    return textResponse("Forbidden", 403);
+  }
+  return textResponse(challenge, 200);
+}
+
+async function handleEvent(request: Request): Promise<Response> {
+  const appSecret = Deno.env.get("WHATSAPP_APP_SECRET");
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const serverKey = getServerKey();
+  if (!appSecret || !supabaseUrl || !serverKey) {
+    console.error("whatsapp_webhook_server_configuration_missing");
+    return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
+  }
+
+  const declaredLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    return jsonResponse({ erro: "Corpo grande demais." }, 413);
+  }
+  // Corpo bruto: a assinatura é sobre os bytes exatamente como chegaram.
+  const body = new Uint8Array(await request.arrayBuffer());
+  if (body.length > MAX_BODY_BYTES) return jsonResponse({ erro: "Corpo grande demais." }, 413);
+
+  if (!(await signatureMatches(body, request.headers.get("x-hub-signature-256"), appSecret))) {
+    return jsonResponse({ erro: "Não autorizado." }, 401);
+  }
+
+  let payload: { object?: unknown; entry?: Array<{ changes?: Array<{ field?: unknown; value?: ChangeValue }> }> };
+  try {
+    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+  } catch {
+    return jsonResponse({ erro: "Corpo inválido." }, 400);
+  }
+  if (payload?.object !== "whatsapp_business_account" || !Array.isArray(payload.entry)) {
+    return jsonResponse({ ok: true }, 200);
+  }
+
+  const context = { url: supabaseUrl, key: serverKey };
+  const budget = { left: MAX_EVENTS_PER_REQUEST };
+  for (const entry of payload.entry) {
+    for (const change of entry?.changes ?? []) {
+      if (change?.field !== "messages" || !change.value) continue;
+      // Falha ao gravar: 503 para a Meta reenviar; o que já foi gravado é deduplicado.
+      if (!(await processChange(change.value, context, budget))) {
+        return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
+      }
+    }
+  }
+  return jsonResponse({ ok: true }, 200);
+}
+
+Deno.serve(async (request: Request) => {
+  if (request.method === "GET") return handleVerification(request);
+  if (request.method === "POST") return handleEvent(request);
+  return jsonResponse({ erro: "Método não permitido." }, 405);
+});
+
+export {};

@@ -232,6 +232,7 @@ describe("PortalAlertasSino", () => {
     expect(visualDoAlerta({ tipo: "RESPOSTA_RECEBIDA", decisao: "APROVAR" }).chip).toContain("status-work");
     expect(visualDoAlerta({ tipo: "EFETIVACAO_FALHOU", decisao: "APROVAR" }).erro).toBe(true);
     expect(visualDoAlerta({ tipo: "NEGOCIACAO_SOLICITADA" }).chip).toContain("acc-soft");
+    expect(visualDoAlerta({ tipo: "WHATSAPP_RECEBIDO" }).chip).toContain("acc-soft");
   });
 
   it("'Ver' no aviso marca o alerta como lido, abre o atendimento e avisa a lista de equipamentos", async () => {

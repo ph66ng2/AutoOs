@@ -1,0 +1,271 @@
+// @vitest-environment node
+
+import { createHmac, webcrypto } from "node:crypto";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const SUPABASE_URL = "https://projeto-teste.supabase.co";
+const APP_SECRET = "app-secret-de-teste-1234567890";
+const VERIFY_TOKEN = "verify-token-de-teste-123";
+const PHONE_NUMBER_ID = "100200300400";
+const CLIENTE = "5571999998888";
+const TEXTO = "Pode fazer o serviço, obrigado";
+
+type Handler = (request: Request) => Promise<Response> | Response;
+let handler: Handler;
+let environment: Record<string, string | undefined>;
+let calls: Array<{ name: string; args: Record<string, any> }>;
+let rpcReply: (name: string, args: Record<string, any>) => Response;
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const sign = (raw: string, secret = APP_SECRET) => `sha256=${createHmac("sha256", secret).update(raw, "utf8").digest("hex")}`;
+
+const envelope = (value: Record<string, unknown>, phoneNumberId = PHONE_NUMBER_ID) => ({
+  object: "whatsapp_business_account",
+  entry: [{ id: "WABA", changes: [{ field: "messages", value: { messaging_product: "whatsapp", metadata: { phone_number_id: phoneNumberId }, ...value } }] }],
+});
+
+const textMessage = (overrides: Record<string, unknown> = {}) => ({
+  contacts: [{ wa_id: CLIENTE, profile: { name: "Maria" } }],
+  messages: [{ id: "wamid.IN1", from: CLIENTE, timestamp: "1767000000", type: "text", text: { body: TEXTO }, ...overrides }],
+});
+
+async function post(payload: unknown, signature: string | null | ((raw: string) => string) = (raw) => sign(raw)) {
+  const raw = typeof payload === "string" ? payload : JSON.stringify(payload);
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  const value = typeof signature === "function" ? signature(raw) : signature;
+  if (value) headers["x-hub-signature-256"] = value;
+  const response = await handler(new Request(`${SUPABASE_URL}/functions/v1/whatsapp-webhook`, { method: "POST", headers, body: raw }));
+  return { response, text: await response.text() };
+}
+
+async function verify(params: Record<string, string>) {
+  const url = new URL(`${SUPABASE_URL}/functions/v1/whatsapp-webhook`);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  const response = await handler(new Request(url, { method: "GET" }));
+  return { response, text: await response.text() };
+}
+
+beforeAll(async () => {
+  environment = {};
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("Deno", {
+    env: { get: (name: string) => environment[name] },
+    serve: (next: Handler) => { handler = next; },
+  });
+  await import("../../supabase/functions/whatsapp-webhook/index.ts");
+});
+
+beforeEach(() => {
+  environment = {
+    SUPABASE_URL,
+    SUPABASE_SECRET_KEYS: JSON.stringify({ default: "sb_secret_test_only" }),
+    WHATSAPP_APP_SECRET: APP_SECRET,
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: VERIFY_TOKEN,
+  };
+  calls = [];
+  rpcReply = (name) => json(name === "whatsapp_webhook_registrar_status" ? "ATUALIZADO" : [{ resultado: "LIGADA_CONTEXTO", equipamento_id: 28 }]);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    const name = url.pathname.split("/rpc/")[1];
+    if (!name) throw new Error(`chamada inesperada fora do banco: ${url.host}`);
+    const args = JSON.parse(String(init?.body));
+    calls.push({ name, args });
+    return rpcReply(name, args);
+  }));
+});
+
+describe("whatsapp-webhook: verificação (GET)", () => {
+  it("devolve o hub.challenge em texto puro quando o token confere", async () => {
+    const { response, text } = await verify({ "hub.mode": "subscribe", "hub.verify_token": VERIFY_TOKEN, "hub.challenge": "1158201444" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/plain");
+    expect(text).toBe("1158201444");
+  });
+
+  it("recusa token errado, modo errado ou token não configurado", async () => {
+    expect((await verify({ "hub.mode": "subscribe", "hub.verify_token": "outro-token-qualquer-123", "hub.challenge": "1" })).response.status).toBe(403);
+    expect((await verify({ "hub.mode": "unsubscribe", "hub.verify_token": VERIFY_TOKEN, "hub.challenge": "1" })).response.status).toBe(403);
+    expect((await verify({ "hub.mode": "subscribe", "hub.challenge": "1" })).response.status).toBe(403);
+    environment.WHATSAPP_WEBHOOK_VERIFY_TOKEN = undefined;
+    const semToken = await verify({ "hub.mode": "subscribe", "hub.verify_token": "", "hub.challenge": "1" });
+    expect(semToken.response.status).toBe(403);
+    expect(semToken.text).not.toContain("1");
+  });
+});
+
+describe("whatsapp-webhook: assinatura (POST)", () => {
+  it("aceita assinatura válida sobre o corpo bruto", async () => {
+    // Corpo com espaços e acento: re-serializar o JSON mudaria a assinatura.
+    const raw = `{ "object": "whatsapp_business_account",  "entry": [], "nota": "ação" }`;
+    const { response } = await post(raw);
+    expect(response.status).toBe(200);
+  });
+
+  it("recusa assinatura ausente, malformada ou de outro segredo, sem tocar no banco", async () => {
+    const payload = envelope(textMessage());
+    expect((await post(payload, null)).response.status).toBe(401);
+    expect((await post(payload, "sha256=abc")).response.status).toBe(401);
+    expect((await post(payload, (raw) => sign(raw, "outro-segredo"))).response.status).toBe(401);
+    expect((await post(payload, (raw) => sign(`${raw} `))).response.status).toBe(401);
+    expect(calls).toEqual([]);
+  });
+
+  it("falha fechado sem o app secret: 503 e nada processado", async () => {
+    environment.WHATSAPP_APP_SECRET = undefined;
+    const { response, text } = await post(envelope(textMessage()), (raw) => sign(raw));
+    expect(response.status).toBe(503);
+    expect(text).not.toMatch(/WHATSAPP_APP_SECRET/);
+    expect(calls).toEqual([]);
+  });
+
+  it("corpo assinado mas inválido é 400; outro objeto é ignorado com 200", async () => {
+    expect((await post("{não é json")).response.status).toBe(400);
+    expect((await post({ object: "page", entry: [] })).response.status).toBe(200);
+    expect(calls).toEqual([]);
+  });
+
+  it("recusa outros métodos", async () => {
+    const response = await handler(new Request(`${SUPABASE_URL}/functions/v1/whatsapp-webhook`, { method: "PUT" }));
+    expect(response.status).toBe(405);
+  });
+});
+
+describe("whatsapp-webhook: statuses", () => {
+  it("envia cada status ao banco com momento e erro sanitizado", async () => {
+    const { response, text } = await post(envelope({
+      statuses: [
+        { id: "wamid.OUT1", status: "delivered", timestamp: "1767000000", recipient_id: CLIENTE },
+        {
+          id: "wamid.OUT2", status: "failed", timestamp: "1767000060", recipient_id: CLIENTE,
+          errors: [{ code: 131026, title: "Message undeliverable", error_data: { details: `Número ${CLIENTE} sem WhatsApp, veja https://developers.facebook.com/x` } }],
+        },
+      ],
+    }));
+    expect(response.status).toBe(200);
+    expect(JSON.parse(text)).toEqual({ ok: true });
+    expect(calls.map((call) => call.name)).toEqual(["whatsapp_webhook_registrar_status", "whatsapp_webhook_registrar_status"]);
+    expect(calls[0].args).toEqual({
+      p_phone_number_id: PHONE_NUMBER_ID, p_wamid: "wamid.OUT1", p_status: "delivered",
+      p_momento: new Date(1767000000 * 1000).toISOString(), p_erro_codigo: null, p_erro_resumo: null,
+    });
+    expect(calls[1].args).toMatchObject({ p_wamid: "wamid.OUT2", p_status: "failed", p_erro_codigo: "131026" });
+    expect(calls[1].args.p_erro_resumo).not.toContain(CLIENTE);
+    expect(calls[1].args.p_erro_resumo).not.toContain("facebook.com");
+    expect(calls[1].args.p_erro_resumo.length).toBeLessThanOrEqual(300);
+  });
+
+  it("status fora de ordem ou repetido não regride: o banco decide e a Meta recebe 200", async () => {
+    const respostas = ["ATUALIZADO", "SEM_MUDANCA", "DUPLICADO"];
+    rpcReply = () => json(respostas.shift());
+    const read = envelope({ statuses: [{ id: "wamid.OUT1", status: "read", timestamp: "1767000100" }] });
+    const delivered = envelope({ statuses: [{ id: "wamid.OUT1", status: "delivered", timestamp: "1767000050" }] });
+    expect((await post(read)).response.status).toBe(200);
+    expect((await post(delivered)).response.status).toBe(200);
+    expect((await post(delivered)).response.status).toBe(200);
+    expect(calls.map((call) => call.args.p_status)).toEqual(["read", "delivered", "delivered"]);
+  });
+});
+
+describe("whatsapp-webhook: mensagens do cliente", () => {
+  it("leva a mensagem citada (context.id), o nome do perfil e o texto ao banco", async () => {
+    const { response } = await post(envelope(textMessage({ context: { from: PHONE_NUMBER_ID, id: "wamid.ORCAMENTO" } })));
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([{
+      name: "whatsapp_webhook_registrar_mensagem",
+      args: {
+        p_phone_number_id: PHONE_NUMBER_ID, p_wamid: "wamid.IN1", p_de: CLIENTE, p_nome_perfil: "Maria",
+        p_contexto_wamid: "wamid.ORCAMENTO", p_texto: TEXTO, p_momento: new Date(1767000000 * 1000).toISOString(),
+      },
+    }]);
+  });
+
+  it("sem mensagem citada o banco liga pelo telefone; ambíguo não liga a nenhuma OS", async () => {
+    rpcReply = () => json([{ resultado: "AMBIGUA", equipamento_id: null }]);
+    const { response, text } = await post(envelope(textMessage()));
+    expect(response.status).toBe(200);
+    expect(calls[0].args.p_contexto_wamid).toBeNull();
+    // A resposta à Meta não revela OS, resultado nem dados.
+    expect(JSON.parse(text)).toEqual({ ok: true });
+  });
+
+  it("reentrega da mesma mensagem é repassada com o mesmo wamid (o banco deduplica)", async () => {
+    const respostas = [[{ resultado: "LIGADA_TELEFONE", equipamento_id: 28 }], [{ resultado: "DUPLICADO", equipamento_id: null }]];
+    rpcReply = () => json(respostas.shift());
+    const payload = envelope(textMessage());
+    expect((await post(payload)).response.status).toBe(200);
+    expect((await post(payload)).response.status).toBe(200);
+    expect(calls.map((call) => call.args.p_wamid)).toEqual(["wamid.IN1", "wamid.IN1"]);
+  });
+
+  it("botão, reação e mídia viram texto legível; reação removida e mensagem de sistema são ignoradas", async () => {
+    await post(envelope({
+      messages: [
+        { id: "w1", from: CLIENTE, type: "button", button: { text: "Aprovar" }, context: { id: "wamid.ORC" } },
+        { id: "w2", from: CLIENTE, type: "reaction", reaction: { message_id: "wamid.ORC", emoji: "👍" } },
+        { id: "w3", from: CLIENTE, type: "image", image: { caption: "foto da peça", id: "media-1" } },
+        { id: "w4", from: CLIENTE, type: "reaction", reaction: { message_id: "wamid.ORC", emoji: "" } },
+        { id: "w5", from: CLIENTE, type: "system", system: { body: "mudou de número" } },
+      ],
+    }));
+    expect(calls.map((call) => [call.args.p_wamid, call.args.p_texto, call.args.p_contexto_wamid])).toEqual([
+      ["w1", "Aprovar", "wamid.ORC"],
+      ["w2", "Reagiu com 👍", "wamid.ORC"],
+      ["w3", "[Imagem] foto da peça", null],
+    ]);
+  });
+
+  it("número desconhecido: 200 para a Meta, nada acontece além da consulta", async () => {
+    rpcReply = () => json([{ resultado: "NUMERO_DESCONHECIDO", equipamento_id: null }]);
+    const { response } = await post(envelope(textMessage(), "999"));
+    expect(response.status).toBe(200);
+    expect(calls.map((call) => call.name)).toEqual(["whatsapp_webhook_registrar_mensagem"]);
+    expect(calls[0].args.p_phone_number_id).toBe("999");
+  });
+
+  it("phone_number_id ausente ou inválido é ignorado sem chamar o banco", async () => {
+    expect((await post(envelope(textMessage(), "abc"))).response.status).toBe(200);
+    expect(calls).toEqual([]);
+  });
+
+  it("falha ao gravar devolve 503 para a Meta reenviar, sem detalhes", async () => {
+    rpcReply = () => json({ message: "relation does not exist" }, 500);
+    const { response, text } = await post(envelope(textMessage()));
+    expect(response.status).toBe(503);
+    expect(text).not.toContain("relation");
+  });
+});
+
+describe("whatsapp-webhook: escopo e privacidade", () => {
+  it("só chama as duas entradas do webhook: nada de aprovação, senha ou resposta ao cliente", async () => {
+    await post(envelope({
+      ...textMessage({ type: "button", button: { text: "APROVADO" }, text: undefined }),
+      statuses: [{ id: "wamid.OUT1", status: "read", timestamp: "1767000000" }],
+    }));
+    const nomes = new Set(calls.map((call) => call.name));
+    expect([...nomes].sort()).toEqual(["whatsapp_webhook_registrar_mensagem", "whatsapp_webhook_registrar_status"]);
+    for (const nome of nomes) expect(nome).not.toMatch(/aprov|senha|resposta|decis|enviar/i);
+    // fetch só foi ao banco (o mock lança erro para qualquer outro host, como graph.facebook.com).
+  });
+
+  it("nunca registra segredo, telefone ou texto do cliente em log", async () => {
+    const logs: string[] = [];
+    for (const method of ["log", "warn", "error", "info", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+    }
+    rpcReply = () => json({ message: `erro ${CLIENTE} ${TEXTO}` }, 500);
+    await post(envelope(textMessage()));
+    await post(envelope(textMessage()), (raw) => sign(raw, "segredo-errado"));
+    environment.WHATSAPP_APP_SECRET = undefined;
+    await post(envelope(textMessage()));
+    await verify({ "hub.mode": "subscribe", "hub.verify_token": "token-errado-xxxxxxxx", "hub.challenge": "1" });
+
+    const everything = logs.join("\n");
+    for (const proibido of [CLIENTE, TEXTO, APP_SECRET, VERIFY_TOKEN, "sb_secret_test_only", "Maria"]) {
+      expect(everything).not.toContain(proibido);
+    }
+  });
+});
