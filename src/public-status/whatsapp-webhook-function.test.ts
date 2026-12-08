@@ -231,6 +231,25 @@ describe("whatsapp-webhook: mensagens do cliente", () => {
     expect(calls).toEqual([]);
   });
 
+  it("processa todos os eventos de um pedido com mais de 200 eventos, de vários changes", async () => {
+    const statuses = Array.from({ length: 150 }, (_, i) => ({ id: `wamid.OUT${i}`, status: "delivered", timestamp: "1767000000" }));
+    const messages = Array.from({ length: 151 }, (_, i) => ({ id: `wamid.IN${i}`, from: CLIENTE, timestamp: "1767000000", type: "text", text: { body: TEXTO } }));
+    const value = (extra: Record<string, unknown>) => ({ messaging_product: "whatsapp", metadata: { phone_number_id: PHONE_NUMBER_ID }, ...extra });
+    const { response } = await post({
+      object: "whatsapp_business_account",
+      entry: [
+        { id: "WABA", changes: [{ field: "messages", value: value({ statuses }) }] },
+        { id: "WABA", changes: [{ field: "messages", value: value({ messages }) }] },
+      ],
+    });
+    expect(response.status).toBe(200);
+    expect(calls.filter((call) => call.name === "whatsapp_webhook_registrar_status")).toHaveLength(150);
+    expect(calls.filter((call) => call.name === "whatsapp_webhook_registrar_mensagem")).toHaveLength(151);
+    const wamids = new Set(calls.map((call) => call.args.p_wamid));
+    expect(wamids.size).toBe(301);
+    expect(wamids.has("wamid.IN150")).toBe(true);
+  });
+
   it("falha ao gravar devolve 503 para a Meta reenviar, sem detalhes", async () => {
     rpcReply = () => json({ message: "relation does not exist" }, 500);
     const { response, text } = await post(envelope(textMessage()));

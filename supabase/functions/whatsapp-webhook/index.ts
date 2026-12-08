@@ -12,7 +12,6 @@
 // telefone ou texto de mensagem vai para log ou resposta.
 
 const MAX_BODY_BYTES = 1_000_000;
-const MAX_EVENTS_PER_REQUEST = 200;
 const MIN_VERIFY_TOKEN_LENGTH = 16;
 const ERROR_MAX_CHARS = 300;
 const TEXT_MAX_CHARS = 4000;
@@ -205,12 +204,14 @@ function describeMessage(message: MessageEvent): { texto: string; contexto: stri
   return { texto: texto ?? "(mensagem sem texto)", contexto };
 }
 
-async function processChange(value: ChangeValue, context: Context, budget: { left: number }): Promise<boolean> {
+// Todos os eventos do pedido são processados, sem teto por quantidade: um teto que cortasse o
+// pedido e respondesse 200 faria a Meta não reenviar, e o resto se perderia. A proteção contra
+// pedido grande é o limite de tamanho do corpo (MAX_BODY_BYTES), que recusa o pedido inteiro com 413.
+async function processChange(value: ChangeValue, context: Context): Promise<boolean> {
   const phoneNumberId = str(value.metadata?.phone_number_id, 40);
   if (!phoneNumberId || !/^\d+$/.test(phoneNumberId)) return true;
 
   for (const status of value.statuses ?? []) {
-    if (budget.left-- <= 0) return true;
     const wamid = str(status?.id);
     const estado = str(status?.status, 20);
     if (!wamid || !estado) continue;
@@ -232,7 +233,6 @@ async function processChange(value: ChangeValue, context: Context, budget: { lef
   }
 
   for (const message of value.messages ?? []) {
-    if (budget.left-- <= 0) return true;
     const wamid = str(message?.id);
     const from = typeof message?.from === "string" ? message.from.replace(/\D/g, "") : "";
     if (!wamid || from.length < 8) continue;
@@ -303,12 +303,11 @@ async function handleEvent(request: Request): Promise<Response> {
   }
 
   const context = { url: supabaseUrl, key: serverKey };
-  const budget = { left: MAX_EVENTS_PER_REQUEST };
   for (const entry of payload.entry) {
     for (const change of entry?.changes ?? []) {
       if (change?.field !== "messages" || !change.value) continue;
       // Falha ao gravar: 503 para a Meta reenviar; o que já foi gravado é deduplicado.
-      if (!(await processChange(change.value, context, budget))) {
+      if (!(await processChange(change.value, context))) {
         return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
       }
     }
