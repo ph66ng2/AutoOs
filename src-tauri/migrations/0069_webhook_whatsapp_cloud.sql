@@ -167,10 +167,14 @@ AS $$
 $$;
 
 -- ─── Status de entrega ──────────────────────────────────────────────────────
--- Resultado: NUMERO_DESCONHECIDO, IGNORADO (status ou dado inválido), SEM_ENVIO (a mensagem não é
--- de uma tentativa do envio central), DUPLICADO, ATUALIZADO, SEM_MUDANCA.
-CREATE OR REPLACE FUNCTION public.whatsapp_webhook_registrar_status(
-    p_phone_number_id TEXT,
+-- Aplica um status a uma tentativa já identificada. É o único caminho que grava entrega: tanto o
+-- webhook (status que chega com a tentativa já concluída) quanto a reaplicação de status que
+-- chegaram antes do `wamid` (tabela `whatsapp_status_pendentes`) passam por aqui, então valem as
+-- mesmas regras: deduplicação por 's:<wamid>:<status>' e nenhuma regressão.
+-- Resultado: DUPLICADO, ATUALIZADO ou SEM_MUDANCA.
+CREATE OR REPLACE FUNCTION public.autoos_whatsapp_aplicar_status(
+    p_tentativa BIGINT,
+    p_empresa INTEGER,
     p_wamid TEXT,
     p_status TEXT,
     p_momento TIMESTAMPTZ,
@@ -184,59 +188,34 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-    v_empresas INTEGER[];
-    v_novo TEXT;
+    v_novo TEXT := CASE lower(COALESCE(p_status, ''))
+                       WHEN 'sent' THEN 'ENVIADA' WHEN 'delivered' THEN 'ENTREGUE'
+                       WHEN 'read' THEN 'LIDA' WHEN 'failed' THEN 'FALHOU' END;
     v_momento TIMESTAMPTZ := LEAST(COALESCE(p_momento, statement_timestamp()), statement_timestamp());
-    v_alvos BIGINT[];
-    v_tentativa BIGINT;
-    v_empresa INTEGER;
     v_atual public.envios_whatsapp_entregas%ROWTYPE;
     v_estado TEXT;
     v_evento BIGINT;
     v_codigo TEXT := NULLIF(regexp_replace(COALESCE(p_erro_codigo, ''), '[^0-9]', '', 'g'), '');
     v_resumo TEXT := NULLIF(left(btrim(COALESCE(p_erro_resumo, '')), 300), '');
 BEGIN
-    v_empresas := public.autoos_whatsapp_empresas_do_numero(p_phone_number_id);
-    IF cardinality(v_empresas) = 0 THEN
-        RETURN 'NUMERO_DESCONHECIDO';
+    IF v_novo IS NULL THEN
+        RETURN 'SEM_MUDANCA';
     END IF;
-
-    v_novo := CASE lower(COALESCE(p_status, ''))
-                  WHEN 'sent' THEN 'ENVIADA' WHEN 'delivered' THEN 'ENTREGUE'
-                  WHEN 'read' THEN 'LIDA' WHEN 'failed' THEN 'FALHOU' END;
-    IF v_novo IS NULL OR p_wamid IS NULL OR char_length(btrim(p_wamid)) NOT BETWEEN 1 AND 200 THEN
-        RETURN 'IGNORADO';
-    END IF;
-
-    SELECT array_agg(t.id ORDER BY t.id) INTO v_alvos
-    FROM (
-        SELECT t.id FROM public.envios_whatsapp_tentativas t
-        WHERE t.mensagem_externa_id = btrim(p_wamid)
-          AND t.empresa_id = ANY (v_empresas)
-          AND t.estado = 'ENVIADA'
-          AND t.provedor_usado = 'CLOUD_API'
-        LIMIT 2
-    ) t;
-    IF v_alvos IS NULL OR cardinality(v_alvos) <> 1 THEN
-        RETURN 'SEM_ENVIO';
-    END IF;
-    v_tentativa := v_alvos[1];
-    SELECT empresa_id INTO v_empresa FROM public.envios_whatsapp_tentativas WHERE id = v_tentativa;
 
     INSERT INTO public.whatsapp_webhook_eventos (empresa_id, chave, tipo, resultado, tentativa_id)
-    VALUES (v_empresa, 's:' || btrim(p_wamid) || ':' || lower(p_status), 'STATUS', 'RECEBIDO', v_tentativa)
+    VALUES (p_empresa, 's:' || btrim(p_wamid) || ':' || lower(p_status), 'STATUS', 'RECEBIDO', p_tentativa)
     ON CONFLICT (chave) DO NOTHING
     RETURNING id INTO v_evento;
     IF v_evento IS NULL THEN
         RETURN 'DUPLICADO';
     END IF;
 
-    SELECT * INTO v_atual FROM public.envios_whatsapp_entregas WHERE tentativa_id = v_tentativa FOR UPDATE;
+    SELECT * INTO v_atual FROM public.envios_whatsapp_entregas WHERE tentativa_id = p_tentativa FOR UPDATE;
     IF NOT FOUND THEN
         INSERT INTO public.envios_whatsapp_entregas
             (tentativa_id, empresa_id, estado, enviada_em, entregue_em, lida_em, falhou_em, erro_codigo, erro_resumo)
         VALUES
-            (v_tentativa, v_empresa, v_novo,
+            (p_tentativa, p_empresa, v_novo,
              CASE WHEN v_novo = 'ENVIADA' THEN v_momento END,
              CASE WHEN v_novo = 'ENTREGUE' THEN v_momento END,
              CASE WHEN v_novo = 'LIDA' THEN v_momento END,
@@ -270,12 +249,156 @@ BEGIN
         erro_codigo = CASE WHEN v_novo = 'FALHOU' THEN v_codigo ELSE erro_codigo END,
         erro_resumo = CASE WHEN v_novo = 'FALHOU' THEN v_resumo ELSE erro_resumo END,
         atualizado_em = statement_timestamp()
-    WHERE tentativa_id = v_tentativa;
+    WHERE tentativa_id = p_tentativa;
 
     UPDATE public.whatsapp_webhook_eventos SET resultado = 'ATUALIZADO' WHERE id = v_evento;
     RETURN 'ATUALIZADO';
 END;
 $$;
+
+-- Status que chegou antes de o envio central gravar o `wamid` (o provedor responde antes de
+-- `concluir_envio_whatsapp` confirmar): fica guardado aqui e é aplicado quando o `wamid` for gravado.
+-- Uma linha por (wamid, status); repetição não muda nada (vale o primeiro momento). Sem texto de
+-- cliente nem telefone. Linhas que nunca casam com um envio (mensagem de outra origem) são
+-- apagadas depois de 7 dias.
+CREATE TABLE IF NOT EXISTS whatsapp_status_pendentes (
+    wamid TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    phone_number_id TEXT NOT NULL,
+    momento TIMESTAMPTZ NOT NULL,
+    erro_codigo TEXT,
+    erro_resumo TEXT,
+    recebido_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (wamid, estado),
+    CONSTRAINT chk_whatsapp_status_pendentes_estado CHECK (estado IN ('sent', 'delivered', 'read', 'failed')),
+    CONSTRAINT chk_whatsapp_status_pendentes_wamid CHECK (char_length(wamid) BETWEEN 1 AND 200),
+    CONSTRAINT chk_whatsapp_status_pendentes_numero CHECK (phone_number_id ~ '^[0-9]{1,40}$'),
+    CONSTRAINT chk_whatsapp_status_pendentes_codigo CHECK (erro_codigo IS NULL OR erro_codigo ~ '^[0-9]{1,10}$'),
+    CONSTRAINT chk_whatsapp_status_pendentes_erro CHECK (char_length(COALESCE(erro_resumo, '')) <= 300)
+);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_status_pendentes_recebido
+    ON whatsapp_status_pendentes (recebido_em);
+
+-- Resultado: NUMERO_DESCONHECIDO, IGNORADO (status ou dado inválido), SEM_ENVIO (o `wamid` é de uma
+-- tentativa que não é deste número/empresa, ou duas tentativas o reivindicam), PENDENTE (nenhum
+-- envio tem este `wamid` ainda: guardado para quando for gravado), DUPLICADO, ATUALIZADO, SEM_MUDANCA.
+CREATE OR REPLACE FUNCTION public.whatsapp_webhook_registrar_status(
+    p_phone_number_id TEXT,
+    p_wamid TEXT,
+    p_status TEXT,
+    p_momento TIMESTAMPTZ,
+    p_erro_codigo TEXT,
+    p_erro_resumo TEXT
+)
+RETURNS TEXT
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_empresas INTEGER[];
+    v_novo TEXT;
+    v_momento TIMESTAMPTZ := LEAST(COALESCE(p_momento, statement_timestamp()), statement_timestamp());
+    v_alvos BIGINT[];
+    v_empresa INTEGER;
+    v_codigo TEXT := NULLIF(regexp_replace(COALESCE(p_erro_codigo, ''), '[^0-9]', '', 'g'), '');
+    v_resumo TEXT := NULLIF(left(btrim(COALESCE(p_erro_resumo, '')), 300), '');
+BEGIN
+    v_empresas := public.autoos_whatsapp_empresas_do_numero(p_phone_number_id);
+    IF cardinality(v_empresas) = 0 THEN
+        RETURN 'NUMERO_DESCONHECIDO';
+    END IF;
+
+    v_novo := CASE lower(COALESCE(p_status, ''))
+                  WHEN 'sent' THEN 'ENVIADA' WHEN 'delivered' THEN 'ENTREGUE'
+                  WHEN 'read' THEN 'LIDA' WHEN 'failed' THEN 'FALHOU' END;
+    IF v_novo IS NULL OR p_wamid IS NULL OR char_length(btrim(p_wamid)) NOT BETWEEN 1 AND 200 THEN
+        RETURN 'IGNORADO';
+    END IF;
+
+    -- Trava por `wamid` até o fim da transação: o status e a gravação do `wamid` em
+    -- `concluir_envio_whatsapp` (gatilho abaixo) nunca se cruzam sem que um enxergue o outro.
+    PERFORM pg_advisory_xact_lock(hashtext('whatsapp-wamid:' || btrim(p_wamid)));
+
+    SELECT array_agg(t.id ORDER BY t.id) INTO v_alvos
+    FROM (
+        SELECT t.id FROM public.envios_whatsapp_tentativas t
+        WHERE t.mensagem_externa_id = btrim(p_wamid)
+          AND t.empresa_id = ANY (v_empresas)
+          AND t.estado = 'ENVIADA'
+          AND t.provedor_usado = 'CLOUD_API'
+        LIMIT 2
+    ) t;
+
+    IF v_alvos IS NULL THEN
+        -- Algum envio (de qualquer empresa ou estado) já tem este `wamid`? Então não é "ainda não
+        -- gravado": não é deste número e não se guarda.
+        IF EXISTS (SELECT 1 FROM public.envios_whatsapp_tentativas t WHERE t.mensagem_externa_id = btrim(p_wamid)) THEN
+            RETURN 'SEM_ENVIO';
+        END IF;
+        DELETE FROM public.whatsapp_status_pendentes WHERE recebido_em < statement_timestamp() - INTERVAL '7 days';
+        INSERT INTO public.whatsapp_status_pendentes (wamid, estado, phone_number_id, momento, erro_codigo, erro_resumo)
+        VALUES (btrim(p_wamid), lower(p_status), btrim(p_phone_number_id), v_momento,
+                CASE WHEN v_novo = 'FALHOU' THEN v_codigo END,
+                CASE WHEN v_novo = 'FALHOU' THEN v_resumo END)
+        ON CONFLICT (wamid, estado) DO NOTHING;
+        RETURN 'PENDENTE';
+    END IF;
+    IF cardinality(v_alvos) <> 1 THEN
+        RETURN 'SEM_ENVIO';
+    END IF;
+
+    SELECT empresa_id INTO v_empresa FROM public.envios_whatsapp_tentativas WHERE id = v_alvos[1];
+    RETURN public.autoos_whatsapp_aplicar_status(v_alvos[1], v_empresa, btrim(p_wamid), p_status, v_momento, v_codigo, v_resumo);
+END;
+$$;
+
+-- Aplica, na ordem (sent, delivered, read, failed), os status guardados para o `wamid` desta
+-- tentativa, pelo mesmo caminho do webhook, e os apaga. Só vale se o número do status pertence à
+-- empresa da tentativa. Roda no gatilho abaixo; uma falha aqui nunca desfaz a conclusão do envio.
+CREATE OR REPLACE FUNCTION public.autoos_whatsapp_aplicar_pendentes()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    v_pendente RECORD;
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.estado = 'ENVIADA' THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('whatsapp-wamid:' || NEW.mensagem_externa_id));
+        FOR v_pendente IN
+            SELECT p.wamid, p.estado, p.momento, p.erro_codigo, p.erro_resumo
+            FROM public.whatsapp_status_pendentes p
+            WHERE p.wamid = NEW.mensagem_externa_id
+              AND NEW.empresa_id = ANY (public.autoos_whatsapp_empresas_do_numero(p.phone_number_id))
+            ORDER BY CASE p.estado WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 ELSE 4 END
+        LOOP
+            PERFORM public.autoos_whatsapp_aplicar_status(
+                NEW.id, NEW.empresa_id, v_pendente.wamid, v_pendente.estado,
+                v_pendente.momento, v_pendente.erro_codigo, v_pendente.erro_resumo);
+            DELETE FROM public.whatsapp_status_pendentes WHERE wamid = v_pendente.wamid AND estado = v_pendente.estado;
+        END LOOP;
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'whatsapp_status_pendentes_nao_aplicados';
+    END;
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_envios_whatsapp_aplicar_pendentes ON envios_whatsapp_tentativas;
+CREATE TRIGGER trg_envios_whatsapp_aplicar_pendentes
+    AFTER INSERT OR UPDATE OF estado, mensagem_externa_id ON envios_whatsapp_tentativas
+    FOR EACH ROW
+    WHEN (NEW.estado = 'ENVIADA' AND NEW.provedor_usado = 'CLOUD_API' AND NEW.mensagem_externa_id IS NOT NULL)
+    EXECUTE FUNCTION public.autoos_whatsapp_aplicar_pendentes();
 
 -- ─── Mensagem recebida ──────────────────────────────────────────────────────
 -- Liga à OS, nesta ordem:
@@ -440,8 +563,12 @@ $$;
 -- ─── Permissões ─────────────────────────────────────────────────────────────
 ALTER TABLE whatsapp_webhook_eventos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE envios_whatsapp_entregas ENABLE ROW LEVEL SECURITY;
+-- Sem política: a tabela de pendentes não tem empresa (o status chega antes de saber a qual envio
+-- pertence), então ninguém a lê; só as funções acima, que rodam como dono.
+ALTER TABLE whatsapp_status_pendentes ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE whatsapp_webhook_eventos FROM PUBLIC;
 REVOKE ALL ON TABLE envios_whatsapp_entregas FROM PUBLIC;
+REVOKE ALL ON TABLE whatsapp_status_pendentes FROM PUBLIC;
 
 DROP POLICY IF EXISTS whatsapp_webhook_eventos_empresa ON whatsapp_webhook_eventos;
 CREATE POLICY whatsapp_webhook_eventos_empresa ON whatsapp_webhook_eventos
@@ -458,6 +585,8 @@ CREATE POLICY envios_whatsapp_entregas_empresa ON envios_whatsapp_entregas
 REVOKE ALL ON FUNCTION public.whatsapp_webhook_registrar_status(TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.whatsapp_webhook_registrar_mensagem(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.autoos_whatsapp_empresas_do_numero(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.autoos_whatsapp_aplicar_status(BIGINT, INTEGER, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.autoos_whatsapp_aplicar_pendentes() FROM PUBLIC;
 
 -- Só o webhook (service_role) executa as entradas; nenhuma tabela é concedida.
 DO $$
@@ -468,6 +597,9 @@ BEGIN
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
             EXECUTE format('REVOKE ALL ON TABLE public.whatsapp_webhook_eventos FROM %I', v_role);
             EXECUTE format('REVOKE ALL ON TABLE public.envios_whatsapp_entregas FROM %I', v_role);
+            EXECUTE format('REVOKE ALL ON TABLE public.whatsapp_status_pendentes FROM %I', v_role);
+            EXECUTE format('REVOKE ALL ON FUNCTION public.autoos_whatsapp_aplicar_status(BIGINT, INTEGER, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT) FROM %I', v_role);
+            EXECUTE format('REVOKE ALL ON FUNCTION public.autoos_whatsapp_aplicar_pendentes() FROM %I', v_role);
             EXECUTE format('REVOKE ALL ON SEQUENCE public.whatsapp_webhook_eventos_id_seq FROM %I', v_role);
             EXECUTE format('REVOKE ALL ON FUNCTION public.whatsapp_webhook_registrar_status(TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT) FROM %I', v_role);
             EXECUTE format('REVOKE ALL ON FUNCTION public.whatsapp_webhook_registrar_mensagem(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ) FROM %I', v_role);

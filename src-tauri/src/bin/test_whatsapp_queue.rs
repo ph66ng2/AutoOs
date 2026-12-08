@@ -419,7 +419,53 @@ async fn main() -> Result<()> {
     assert_eq!(status(w1.clone(), "failed", Some("131026")).await?, "SEM_MUDANCA", "falha depois da leitura não regride");
     assert_eq!(estado_entrega(tent_w).await?, ("LIDA".to_string(), None));
     assert!(sqlx::query("UPDATE envios_whatsapp_entregas SET estado = 'ENTREGUE' WHERE tentativa_id = $1").bind(tent_w).execute(&pool).await.is_err(), "o banco recusa regressão");
-    assert_eq!(status(format!("wamid.desconhecido-{sufixo}"), "read", None).await?, "SEM_ENVIO");
+    // Status de um `wamid` que nenhum envio tem ainda: não se perde, fica guardado (PENDENTE).
+    let desconhecido = format!("wamid.desconhecido-{sufixo}");
+    assert_eq!(status(desconhecido.clone(), "read", None).await?, "PENDENTE");
+    let pendentes = |wamid: String| {
+        let pool = pool.clone();
+        async move {
+            anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM whatsapp_status_pendentes WHERE wamid = $1").bind(wamid).fetch_one(&pool).await?)
+        }
+    };
+
+    // Status ANTES de o envio gravar o wamid: guardado, repetição não duplica, e tudo é aplicado
+    // quando `concluir_envio_whatsapp` grava o wamid (fora de ordem: read antes de delivered).
+    let w3 = format!("wamid.W3-{sufixo}");
+    assert_eq!(status(w3.clone(), "read", None).await?, "PENDENTE");
+    assert_eq!(status(w3.clone(), "delivered", None).await?, "PENDENTE");
+    assert_eq!(status(w3.clone(), "delivered", None).await?, "PENDENTE", "repetição é idempotente");
+    assert_eq!(status(w3.clone(), "read", None).await?, "PENDENTE");
+    assert_eq!(pendentes(w3.clone()).await?, 2);
+    let (_, tent_w3) = enviar_cloud("W3", "71912341111", w3.clone()).await?;
+    assert_eq!(estado_entrega(tent_w3).await?, ("LIDA".to_string(), None), "aplicado sem regressão");
+    let (entregue, lida): (bool, bool) = sqlx::query_as("SELECT entregue_em IS NOT NULL, lida_em IS NOT NULL FROM envios_whatsapp_entregas WHERE tentativa_id = $1")
+        .bind(tent_w3).fetch_one(&pool).await?;
+    assert!(entregue && lida, "os dois momentos foram registrados");
+    assert_eq!(pendentes(w3.clone()).await?, 0, "pendentes consumidos");
+    assert_eq!(status(w3.clone(), "delivered", None).await?, "DUPLICADO", "reentrega depois da aplicação");
+
+    // Falha antes do wamid: guarda código e resumo, aplica depois como FALHOU.
+    let w4 = format!("wamid.W4-{sufixo}");
+    assert_eq!(status(w4.clone(), "sent", None).await?, "PENDENTE");
+    assert_eq!(status(w4.clone(), "failed", Some("131026")).await?, "PENDENTE");
+    assert_eq!(pendentes(w4.clone()).await?, 2);
+    let (_, tent_w4) = enviar_cloud("W4", "71912342222", w4.clone()).await?;
+    assert_eq!(estado_entrega(tent_w4).await?, ("FALHOU".to_string(), Some("131026".to_string())));
+    assert_eq!(pendentes(w4.clone()).await?, 0);
+
+    // O pendente só vale para o número da empresa do envio: outro número não é aplicado.
+    let w5 = format!("wamid.W5-{sufixo}");
+    sqlx::query("INSERT INTO whatsapp_status_pendentes (wamid, estado, phone_number_id, momento) VALUES ($1, 'read', '999000111', now())")
+        .bind(&w5).execute(&pool).await?;
+    let (_, tent_w5) = enviar_cloud("W5", "71912343333", w5.clone()).await?;
+    let aplicado: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_entregas WHERE tentativa_id = $1").bind(tent_w5).fetch_one(&pool).await?;
+    assert_eq!((aplicado, pendentes(w5.clone()).await?), (0, 1));
+
+    // Pendente que nunca casa é apagado depois de 7 dias, na próxima gravação de pendente.
+    sqlx::query("UPDATE whatsapp_status_pendentes SET recebido_em = now() - interval '8 days' WHERE wamid = $1").bind(&desconhecido).execute(&pool).await?;
+    assert_eq!(status(format!("wamid.outro-{sufixo}"), "sent", None).await?, "PENDENTE");
+    assert_eq!(pendentes(desconhecido.clone()).await?, 0);
 
     let w2 = format!("wamid.W2-{sufixo}");
     let (_, tent_w2) = enviar_cloud("W2", "71912340000", w2.clone()).await?;

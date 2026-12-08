@@ -167,7 +167,7 @@ A tentativa continua imutável depois de concluída; a entrega fica numa tabela 
 | `read` | `LIDA` | |
 | `failed` | `FALHOU` | Só antes da entrega; grava `erro_codigo` (só dígitos) e `erro_resumo` limpo (sem URL nem número, até 300 caracteres). É final. |
 
-O estado nunca regride (um gatilho recusa `LIDA` → `ENTREGUE`, sair de `FALHOU` ou apagar). Evento fora de ordem (`read` antes de `delivered`) ainda grava o momento que faltava. Status de mensagem que não veio do envio central (`SEM_ENVIO`) não grava nada.
+O estado nunca regride (um gatilho recusa `LIDA` → `ENTREGUE`, sair de `FALHOU` ou apagar). Evento fora de ordem (`read` antes de `delivered`) ainda grava o momento que faltava. **Status antes do `wamid` (`PENDENTE`):** o provedor responde ao envio antes de `concluir_envio_whatsapp` gravar o `wamid`, então `sent`/`delivered`/`read`/`failed` podem chegar antes de existir tentativa com aquele id. Nesse caso o webhook não descarta: guarda o status em `whatsapp_status_pendentes` (uma linha por `wamid` e status; repetição não muda nada; só código de erro e resumo limpo, sem telefone nem texto) e responde 200. Quando `concluir_envio_whatsapp` grava o `wamid`, um gatilho aplica os pendentes na ordem `sent`, `delivered`, `read`, `failed`, pelo mesmo caminho do webhook (mesma deduplicação e mesma regra de não regredir), e os apaga; só vale se o número do status pertence à empresa da tentativa. Uma trava por `wamid` impede que o status e a gravação se cruzem sem se enxergar. Falha ao aplicar nunca desfaz a conclusão do envio. Pendentes que nunca casam (mensagem de outra origem) são apagados depois de 7 dias. `SEM_ENVIO` agora só ocorre quando o `wamid` já pertence a um envio que não é deste número ou empresa, ou quando duas tentativas o reivindicam: nesse caso nada é gravado.
 
 ### Respostas do cliente (`messages[]`)
 
@@ -185,7 +185,7 @@ Com OS: uma linha em `comunicacoes` (`tipo = RESPOSTA_CLIENTE`, `canal = WHATSAP
 
 ### Tabelas e permissões (0069)
 
-`whatsapp_webhook_eventos` e `envios_whatsapp_entregas` têm `empresa_id`, FK composta, RLS por empresa e nenhum acesso de `anon`, `authenticated` ou `service_role` às tabelas. `service_role` só executa `whatsapp_webhook_registrar_status` e `whatsapp_webhook_registrar_mensagem`. A 0069 também acrescenta `WHATSAPP_RECEBIDO` aos tipos de `portal_alertas`.
+`whatsapp_webhook_eventos` e `envios_whatsapp_entregas` têm `empresa_id`, FK composta, RLS por empresa e nenhum acesso de `anon`, `authenticated` ou `service_role` às tabelas. `whatsapp_status_pendentes` não tem `empresa_id` (o status chega antes de se saber a qual envio pertence): RLS ligado sem política e nenhum acesso direto, só as funções (dono) a tocam. `service_role` só executa `whatsapp_webhook_registrar_status` e `whatsapp_webhook_registrar_mensagem`. A 0069 também acrescenta `WHATSAPP_RECEBIDO` aos tipos de `portal_alertas`.
 
 ### Privacidade
 
