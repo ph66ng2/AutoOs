@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { buscarStatusPublico, PublicStatusRequestError, type PublicStatusResponse } from "./api";
 import { EnderecoRetirada } from "./EnderecoRetirada";
-import { formatDate, StatusBrand, StatusView } from "./StatusView";
+import { CtaPortalOrcamento } from "./CtaPortalOrcamento";
+import { formatDate, StatusBrand, StatusView, TITULO_AGUARDANDO_RESPOSTA } from "./StatusView";
 
 function tokenFromFragment() {
   const match = window.location.hash.match(/^#\/c\/([a-f\d]{64})$/i);
@@ -109,6 +110,9 @@ export default function PublicStatusPage() {
               statusAlteradoEm={data.statusAlteradoEm}
             />
 
+            {/* A resposta pública só traz o título; este é o de AGUARDANDO_APROVACAO. */}
+            {data.titulo === TITULO_AGUARDANDO_RESPOSTA && <CtaPortalOrcamento />}
+
             {data.retirada && (
               <section className="portal-destaque is-pronto" aria-label="Endereço para retirada">
                 <EnderecoRetirada
@@ -136,7 +140,7 @@ export default function PublicStatusPage() {
 
       <footer className="status-footer">
         <p>Para dúvidas sobre seu atendimento, fale com a equipe BMI TAG pelo canal em que recebeu este link.</p>
-        <p>Este link mostra somente a etapa atual do atendimento e não permite aprovar orçamento nem alterar informações.</p>
+        <p>Este link mostra somente a etapa atual do atendimento e não permite aprovar orçamento nem alterar informações. Para responder ao orçamento, entre no Portal do Cliente.</p>
       </footer>
     </main>
     </>
