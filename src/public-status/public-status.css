@@ -536,7 +536,6 @@ h1 {
 .portal-destaque .portal-link-button { width: 100%; justify-content: center; }
 /* Link individual em AGUARDANDO_APROVACAO: leva ao login do portal. */
 .portal-destaque.is-aguardando { border: 1px solid hsl(var(--st-wait) / 0.3); background: hsl(var(--st-wait-bg)); }
-.portal-cta-texto { margin: 0 0 0.75rem; color: hsl(var(--ink)); }
 .portal-cta-orcamento { min-height: 3rem; text-align: center; }
 .portal-cta-sem-senha { margin: 0.75rem 0 0; text-align: center; font-size: 0.92rem; }
 .portal-cta-sem-senha a { display: inline-block; padding: 0.35rem 0.25rem; color: hsl(var(--ink)); font-weight: 650; text-decoration: underline; text-underline-offset: 0.2em; }

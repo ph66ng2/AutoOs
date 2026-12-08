@@ -11,7 +11,6 @@ export const WHATSAPP_SEM_SENHA_URL = "https://wa.me/5571981650801";
 export function CtaPortalOrcamento() {
   return (
     <section className="portal-destaque is-aguardando" aria-label="Responder ao orçamento">
-      <p className="portal-cta-texto">O orçamento está disponível no Portal do Cliente.</p>
       <a className="primary-button portal-link-button portal-cta-orcamento" href={PORTAL_LOGIN_HREF}>
         Entre no portal para ver e responder
       </a>

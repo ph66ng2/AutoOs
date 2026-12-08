@@ -128,6 +128,18 @@ describe("PublicStatusPage", () => {
     expect(whatsapp).toHaveAttribute("href", "https://wa.me/5571981650801");
     expect(whatsapp).toHaveAttribute("target", "_blank");
     expect(whatsapp).toHaveAttribute("rel", "noopener noreferrer");
+    expect(within(bloco).queryByText(/disponível no Portal do Cliente/)).not.toBeInTheDocument();
+  });
+
+  it("o rodapé diz que o link não aprova orçamento e aponta o Portal do Cliente para responder", async () => {
+    vi.mocked(buscarStatusPublico).mockResolvedValue(response("Recebemos seu equipamento"));
+
+    render(<PublicStatusPage />);
+
+    await screen.findByRole("heading", { level: 1, name: "Recebemos seu equipamento" });
+    expect(screen.getByText(
+      "Este link mostra somente a etapa atual do atendimento e não permite aprovar orçamento nem alterar informações. Para responder ao orçamento, entre no Portal do Cliente.",
+    )).toBeInTheDocument();
   });
 
   it.each([

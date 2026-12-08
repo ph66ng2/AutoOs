@@ -140,7 +140,7 @@ export default function PublicStatusPage() {
 
       <footer className="status-footer">
         <p>Para dúvidas sobre seu atendimento, fale com a equipe BMI TAG pelo canal em que recebeu este link.</p>
-        <p>Este link mostra somente a etapa atual do atendimento e não permite aprovar orçamento nem alterar informações.</p>
+        <p>Este link mostra somente a etapa atual do atendimento e não permite aprovar orçamento nem alterar informações. Para responder ao orçamento, entre no Portal do Cliente.</p>
       </footer>
     </main>
     </>
