@@ -6,6 +6,8 @@ O portal permite que o cliente consulte a etapa atual de um ciclo de atendimento
 
 > A resposta ao orçamento é feita no Portal do Cliente, com login. O antigo link de decisão `#/o/<token>` foi removido (0037); quem abrir um endereço assim cai no login do portal.
 
+> Em `AGUARDANDO_APROVACAO`, a página do link mostra um bloco "Responder ao orçamento" (`src/public-status/CtaPortalOrcamento.tsx`). O botão "Entre no portal para ver e responder" leva a `#/entrar`, o login do Portal do Cliente na mesma página. O link "Não tem senha? Fale com a equipe" abre `https://wa.me/5571981650801` (BMI Suporte) em nova aba. A resposta pública não traz o status bruto, então a página reconhece essa etapa pelo título "O orçamento aguarda sua resposta" (`TITULO_AGUARDANDO_RESPOSTA`, conferido contra `supabase/functions/_shared/status-copy.ts` em teste). O bloco não aparece em nenhuma outra etapa, inclusive `O prazo do orçamento terminou` e `PRONTO`. O link continua somente leitura.
+
 ## Dados e segurança
 
 - O AutoOS gera um token aleatório de 32 bytes e salva somente seu hash SHA-256 em `links_status_publico`.

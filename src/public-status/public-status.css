@@ -534,6 +534,12 @@ h1 {
 .portal-endereco { display: grid; gap: 0.15rem; margin-top: 0.9rem; font-style: normal; color: hsl(var(--ink)); overflow-wrap: anywhere; }
 .portal-mapa { display: block; width: 100%; height: 14rem; margin: 0.9rem 0; border: 1px solid hsl(var(--line)); border-radius: 0.65rem; background: hsl(var(--soft)); }
 .portal-destaque .portal-link-button { width: 100%; justify-content: center; }
+/* Link individual em AGUARDANDO_APROVACAO: leva ao login do portal. */
+.portal-destaque.is-aguardando { border: 1px solid hsl(var(--st-wait) / 0.3); background: hsl(var(--st-wait-bg)); }
+.portal-cta-texto { margin: 0 0 0.75rem; color: hsl(var(--ink)); }
+.portal-cta-orcamento { min-height: 3rem; text-align: center; }
+.portal-cta-sem-senha { margin: 0.75rem 0 0; text-align: center; font-size: 0.92rem; }
+.portal-cta-sem-senha a { display: inline-block; padding: 0.35rem 0.25rem; color: hsl(var(--ink)); font-weight: 650; text-decoration: underline; text-underline-offset: 0.2em; }
 .portal-documentos { margin-top: 1.5rem; }
 .portal-documentos h3 { margin: 0 0 0.5rem; color: hsl(var(--ink)); font-size: 1.05rem; }
 .portal-documentos ul { list-style: none; display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; }

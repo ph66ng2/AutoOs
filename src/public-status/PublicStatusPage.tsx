@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { buscarStatusPublico, PublicStatusRequestError, type PublicStatusResponse } from "./api";
 import { EnderecoRetirada } from "./EnderecoRetirada";
-import { formatDate, StatusBrand, StatusView } from "./StatusView";
+import { CtaPortalOrcamento } from "./CtaPortalOrcamento";
+import { formatDate, StatusBrand, StatusView, TITULO_AGUARDANDO_RESPOSTA } from "./StatusView";
 
 function tokenFromFragment() {
   const match = window.location.hash.match(/^#\/c\/([a-f\d]{64})$/i);
@@ -108,6 +109,9 @@ export default function PublicStatusPage() {
               orientacao={data.orientacao}
               statusAlteradoEm={data.statusAlteradoEm}
             />
+
+            {/* A resposta pública só traz o título; este é o de AGUARDANDO_APROVACAO. */}
+            {data.titulo === TITULO_AGUARDANDO_RESPOSTA && <CtaPortalOrcamento />}
 
             {data.retirada && (
               <section className="portal-destaque is-pronto" aria-label="Endereço para retirada">
