@@ -283,7 +283,8 @@ function publicDetail(data: Json, supabaseUrl: string): Json {
   const status = typeof data.status === "string" ? data.status : "";
   const copy = STATUS_COPY[status] ?? STATUS_COPY_FALLBACK;
   const orcamento = data.orcamento as Json | null;
-  // O texto do link individual manda falar com a equipe; aqui a resposta é pelo portal.
+  // O texto genérico da etapa (o mesmo do link individual) só convida ao portal; aqui, já com
+  // login, a orientação segue o estado do orçamento.
   const orientation = status === "AGUARDANDO_APROVACAO" && orcamento
     ? ORIENTACAO_ORCAMENTO[String(orcamento.estado)] ?? copy.orientation
     : copy.orientation;

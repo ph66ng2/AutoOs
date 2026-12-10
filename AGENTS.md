@@ -69,6 +69,7 @@ Desktop app for printer management, technical reception, operational communicati
 | PDF generation | `src/lib/pdf-service.ts` | jsPDF + autotable, 1211 lines with BMITAG branding |
 | Email/WhatsApp | `src/lib/email-service.ts`, `whatsapp-service.ts` | SMTP + Evolution API. Management CC `medeiros@bmitag.com.br` only for the BMITAG company (`copia_gerencia_da_empresa`) |
 | Customer portal (status.bmitag.com.br) | `src/public-status/` + `supabase/functions/portal-cliente/` + `0035_portal_cliente.sql` + `portal_cliente.rs` | Login by CPF/CNPJ + per-contact password (no OTP since 0038), per-company toggles (`portal_config_empresa`), server-side budget effectuation. See `docs/PORTAL_CLIENTE.md` |
+| WhatsApp Cloud API webhook | `supabase/functions/whatsapp-webhook/` + `0069_webhook_whatsapp_cloud.sql` | Signed POST only (`WHATSAPP_APP_SECRET`); delivery in `envios_whatsapp_entregas` (never regresses), client replies linked to the OS by quoted message or by a single matching phone, written to `comunicacoes` (`RESPOSTA_CLIENTE`) + bell alert `WHATSAPP_RECEBIDO`; dedupe in `whatsapp_webhook_eventos`. Never answers, approves or touches passwords. See `docs/FILA_ENVIOS_WHATSAPP.md` |
 | Mobile photo upload | `photo_server.rs` + `qr_code.rs` | Axum server, auto-shutdown after 15min idle |
 | Backup/restore | `util.rs` | Orchestrates `pg_dump`/`pg_restore`/`psql`. Restore path restricted to `~/AutoOS/backups` |
 

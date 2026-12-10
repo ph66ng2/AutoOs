@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       funcoes:
-        description: 'Nomes separados por vírgula; vazio ou todas = portal-cliente e public-status; envio-whatsapp só pelo nome'
+        description: 'Nomes separados por vírgula; vazio ou todas = portal-cliente e public-status; envio-whatsapp e whatsapp-webhook só pelo nome'
         required: false
         type: string
 
@@ -38,6 +38,7 @@ jobs:
           set -euo pipefail
           # envio-whatsapp (fila central de WhatsApp) ainda não foi ativada em produção:
           # fica fora da seleção automática e de "todas"; só sobe pelo nome, no disparo manual.
+          # whatsapp-webhook (webhook do mesmo número) segue a mesma regra.
           all=(portal-cliente public-status)
           selected=()
           if [[ "$EVENT_NAME" == workflow_dispatch && -n "${REQUESTED_FUNCTIONS//[[:space:]]/}" ]]; then
@@ -48,7 +49,7 @@ jobs:
               for item in "${requested[@]}"; do
                 name="$(echo "$item" | xargs)"
                 case "$name" in
-                  portal-cliente|public-status|envio-whatsapp) selected+=("$name") ;;
+                  portal-cliente|public-status|envio-whatsapp|whatsapp-webhook) selected+=("$name") ;;
                   *) echo "Função desconhecida: $name" >&2; exit 1 ;;
                 esac
               done
@@ -79,7 +80,8 @@ jobs:
         run: |
           test -f src/public-status/portal-cliente-function.test.ts || { echo 'Teste portal-cliente ausente'; exit 1; }
           test -f src/public-status/edge-function.test.ts || { echo 'Teste public-status ausente'; exit 1; }
-      - run: npx vitest run src/public-status/portal-cliente-function.test.ts src/public-status/edge-function.test.ts
+          test -f src/public-status/whatsapp-webhook-function.test.ts || { echo 'Teste whatsapp-webhook ausente'; exit 1; }
+      - run: npx vitest run src/public-status/portal-cliente-function.test.ts src/public-status/edge-function.test.ts src/public-status/whatsapp-webhook-function.test.ts
 
   deploy:
     needs: [plan, test]

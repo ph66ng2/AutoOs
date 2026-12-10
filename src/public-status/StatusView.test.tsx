@@ -1,6 +1,15 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { datasDasEtapas, StatusView } from "./StatusView";
+import { STATUS_COPY } from "../../supabase/functions/_shared/status-copy";
+import { datasDasEtapas, StatusView, TITLE_STAGE, TITULO_AGUARDANDO_RESPOSTA } from "./StatusView";
+
+describe("título de AGUARDANDO_APROVACAO", () => {
+  it("é o mesmo texto que a Edge Function devolve (o convite para o portal depende dele)", () => {
+    expect(TITULO_AGUARDANDO_RESPOSTA).toBe(STATUS_COPY.AGUARDANDO_APROVACAO.title);
+    expect(Object.values(STATUS_COPY).filter((copy) => copy.title === TITULO_AGUARDANDO_RESPOSTA)).toHaveLength(1);
+    expect(TITLE_STAGE[TITULO_AGUARDANDO_RESPOSTA]).toEqual({ index: 2, tone: "amber" });
+  });
+});
 
 const base = {
   equipamento: "Zebra ZT230",

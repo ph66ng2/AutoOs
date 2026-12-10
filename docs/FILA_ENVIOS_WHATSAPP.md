@@ -2,7 +2,7 @@
 
 Todo WhatsApp enviado ao cliente por evento do atendimento passa por **um comando**, `solicitar_envio_whatsapp(equipamento_id, tipo, reenvio_manual, confirmar_incerto)`. A tela não monta nem transmite o texto: o backend busca os dados atualizados, congela o orçamento quando necessário, escolhe a mensagem, impede duplicidade e registra cada tentativa.
 
-> **Estado atual (passos 1 e 2):** fila, idempotência, gatilhos migrados e **processador central** (modo `CENTRAL`, por empresa) implementados. Transportes: Evolution API e Cloud API (esta ainda **não testada contra a Meta**). Webhook de entrega e `codigo_verificacao` não existem. Nenhuma migration foi aplicada nem função publicada em nenhum ambiente, e toda empresa continua no modo `LOCAL` até a configuração ser inserida.
+> **Estado atual (passos 1 e 2):** fila, idempotência, gatilhos migrados e **processador central** (modo `CENTRAL`, por empresa) implementados. Transportes: Evolution API e Cloud API (esta ainda **não testada contra a Meta**). O webhook da Cloud API (`whatsapp-webhook`, migration `0069`) registra entrega e respostas do cliente; ver "Webhook da Cloud API". `codigo_verificacao` não existe. Nenhuma migration foi aplicada nem função publicada em nenhum ambiente, e toda empresa continua no modo `LOCAL` até a configuração ser inserida.
 
 ## Tipos de evento
 
@@ -140,17 +140,85 @@ Os `_v2` só são usados com senha nova; sem ela valem os modelos já aprovados.
 
 - Unitários Rust (`cargo test --bin autoos envio_whatsapp`): formatação, mensagens, token fora do histórico, mascaramento.
 - Integração (`npm run qa:integrations:whatsapp-queue`, em banco `autoos_stock_test*`, com servidor HTTP local no lugar da Evolution): idempotência, reenvio, concorrência (um só envio), HTTP 5xx → incerto → confirmação, HTTP 400, cliente sem telefone, tentativa abandonada, imutabilidade, versão do orçamento (reenvio reaproveita a versão; edição gera novo evento), tipo `orcamento_decisao` recusado.
-- Frontend: serviço de WhatsApp e processador (`envio-whatsapp-function.test.ts`).
+- Frontend: serviço de WhatsApp, processador (`envio-whatsapp-function.test.ts`) e webhook (`whatsapp-webhook-function.test.ts`).
 
 - Banco: concorrência de reservas (20 tentativas, 4 processadores), posse na conclusão, varredura, imutabilidade e permissões como `service_role` (sem acesso direto às tabelas).
 - Integração Rust (modo central): enfileirar sem chamar o provedor, fila que impede duplicidade, 8+ reservas simultâneas sem repetição, link gerado só no envio com hash gravado, histórico e fila sem token, orçamento editado antes da reserva.
 - Edge Function (`envio-whatsapp-function.test.ts`): autenticação do Cron, reserva uma a uma, Evolution e Cloud API, classificação de erros, evento obsoleto, token ausente, conclusão repetida, e ausência de segredos em log.
 
+## Webhook da Cloud API (`whatsapp-webhook`)
+
+Edge Function separada do processador. Recebe os eventos do número configurado em `envio_whatsapp_config_empresa` (`provedor = CLOUD_API`, `cloud_phone_number_id`). Ela **não responde ao cliente, não registra aprovação ou recusa e não mexe em senha**: só registra entrega, liga a resposta à OS e avisa a equipe.
+
+- **GET (verificação da Meta):** com `hub.mode=subscribe` e `hub.verify_token` igual a `WHATSAPP_WEBHOOK_VERIFY_TOKEN` (comparação em tempo constante), devolve `hub.challenge` em texto puro (200). Qualquer outra coisa, ou token não configurado (mínimo 16 caracteres), devolve 403.
+- **POST (eventos):** o corpo **bruto** é conferido com `X-Hub-Signature-256` (`sha256=<hex>`, HMAC-SHA256 com `WHATSAPP_APP_SECRET`) antes de ser lido como JSON. Assinatura ausente ou diferente = 401; segredo não configurado = 503 sem processar nada. Evento válido, mesmo irrelevante, recebe 200 com `{"ok":true}`, sem detalhes. Se a gravação no banco falhar, a função devolve 503 para a Meta reenviar; o que já foi gravado é deduplicado.
+- **Roteamento:** pelo `value.metadata.phone_number_id`. Número que não está em nenhuma empresa é ignorado sem gravar nada. O modo (`LOCAL`/`CENTRAL`) não importa: depois de voltar para `LOCAL`, status e respostas de mensagens já enviadas continuam chegando.
+
+Cada evento é uma chamada a uma função SQL (`SECURITY DEFINER`, só `service_role` executa) que deduplica e aplica o efeito na mesma transação.
+
+### Entrega (`statuses[]`) → `envios_whatsapp_entregas`
+
+A tentativa continua imutável depois de concluída; a entrega fica numa tabela à parte, uma linha por tentativa, achada pelo `mensagem_externa_id` (o `wamid` que a Cloud API devolve no envio e que o processador já grava).
+
+| Status da Meta | Estado | Regra |
+|---|---|---|
+| `sent` | `ENVIADA` | |
+| `delivered` | `ENTREGUE` | |
+| `read` | `LIDA` | |
+| `failed` | `FALHOU` | Só antes da entrega; grava `erro_codigo` (só dígitos) e `erro_resumo` limpo (sem URL nem número, até 300 caracteres). É final. |
+
+O estado nunca regride (um gatilho recusa `LIDA` → `ENTREGUE`, sair de `FALHOU` ou apagar). Evento fora de ordem (`read` antes de `delivered`) ainda grava o momento que faltava. **Status antes do `wamid` (`PENDENTE`):** o provedor responde ao envio antes de `concluir_envio_whatsapp` gravar o `wamid`, então `sent`/`delivered`/`read`/`failed` podem chegar antes de existir tentativa com aquele id. Nesse caso o webhook não descarta: guarda o status em `whatsapp_status_pendentes` (uma linha por `wamid` e status; repetição não muda nada; só código de erro e resumo limpo, sem telefone nem texto) e responde 200. Quando `concluir_envio_whatsapp` grava o `wamid`, um gatilho aplica os pendentes na ordem `sent`, `delivered`, `read`, `failed`, pelo mesmo caminho do webhook (mesma deduplicação e mesma regra de não regredir), e os apaga; só vale se o número do status pertence à empresa da tentativa. Uma trava por `wamid` impede que o status e a gravação se cruzem sem se enxergar. Falha ao aplicar nunca desfaz a conclusão do envio. Pendentes que nunca casam (mensagem de outra origem) são apagados depois de 7 dias. `SEM_ENVIO` agora só ocorre quando o `wamid` já pertence a um envio que não é deste número ou empresa, ou quando duas tentativas o reivindicam: nesse caso nada é gravado.
+
+### Respostas do cliente (`messages[]`)
+
+A resposta é ligada à OS, nesta ordem:
+
+1. **Mensagem citada:** `context.id` (ou a mensagem da reação) é o `wamid` de um envio central → a OS desse envio.
+2. **Telefone:** sem citação, liga só se houver **exatamente uma** OS em `AGUARDANDO_APROVACAO`, entre as empresas do número, com esse telefone (destino do envio central, telefone da OS ou contato ativo do cliente). A comparação usa DDI 55 e ignora o nono dígito, porque o `from` da Meta pode vir sem ele.
+3. **Duas ou mais candidatas:** não liga a nenhuma (`AMBIGUA`).
+
+Com OS: uma linha em `comunicacoes` (`tipo = RESPOSTA_CLIENTE`, `canal = WHATSAPP`, texto completo até 4000 caracteres; a OS mostra "De:" e "Recebida") e um alerta `WHATSAPP_RECEBIDO` no sino, com o trecho da mensagem. O gatilho de `comunicacoes` (0065) atualiza a OS aberta nos outros computadores. Sem OS e com uma só empresa no número, o sino recebe o alerta "Mensagem no WhatsApp sem OS identificada", com o telefone, para a equipe localizar o cliente. Com o número compartilhado por várias empresas e sem OS, nada é gravado. Botões, respostas de lista, reações e legendas viram texto (`Reagiu com 👍`, `[Imagem] legenda`); mídia não é baixada.
+
+### Deduplicação
+
+`whatsapp_webhook_eventos` guarda a chave de cada evento com efeito: `m:<wamid>` para mensagem e `s:<wamid>:<status>` para status, com `UNIQUE (chave)`. A reentrega da Meta cai no `ON CONFLICT DO NOTHING` e não repete comunicação nem alerta.
+
+### Tabelas e permissões (0069)
+
+`whatsapp_webhook_eventos` e `envios_whatsapp_entregas` têm `empresa_id`, FK composta, RLS por empresa e nenhum acesso de `anon`, `authenticated` ou `service_role` às tabelas. `whatsapp_status_pendentes` não tem `empresa_id` (o status chega antes de se saber a qual envio pertence): RLS ligado sem política e nenhum acesso direto, só as funções (dono) a tocam. `service_role` só executa `whatsapp_webhook_registrar_status` e `whatsapp_webhook_registrar_mensagem`. A 0069 também acrescenta `WHATSAPP_RECEBIDO` aos tipos de `portal_alertas`.
+
+### Privacidade
+
+Nenhum segredo, telefone, nome do perfil ou texto do cliente vai para log ou resposta. O log só tem o código da falha (`HTTP_500`, `REDE`). O evento guarda o telefone mascarado.
+
+### Segredos da função
+
+| Segredo | Conteúdo |
+|---|---|
+| `WHATSAPP_APP_SECRET` | App secret do app da Meta (Configurações do app › Básico). Sem ele, o POST devolve 503. |
+| `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Texto aleatório de 16+ caracteres, o mesmo digitado na configuração do webhook na Meta. |
+
+A função usa também `SUPABASE_URL` e a chave de servidor (`SUPABASE_SECRET_KEYS` ou `SUPABASE_SERVICE_ROLE_KEY`), que o Supabase fornece. `verify_jwt = false` em `supabase/config.toml`: a Meta não envia JWT, e a autenticação é a assinatura.
+
+### Ativar
+
+1. Aplicar a migration `0069`.
+2. Publicar a função pelo `deploy-edge-functions.yml`, digitando `whatsapp-webhook` (fica fora de `todas`, como a `envio-whatsapp`).
+3. Definir os dois segredos.
+4. No app da Meta (WhatsApp › Configuração): URL de retorno `https://<projeto>.supabase.co/functions/v1/whatsapp-webhook`, o mesmo token de verificação, e assinar o campo **messages** da WABA.
+5. Conferir que `envio_whatsapp_config_empresa.cloud_phone_number_id` é o Phone number ID do número.
+
+### Testes
+
+- `whatsapp-webhook-function.test.ts`: verificação GET, assinatura (válida, inválida, ausente, segredo ausente), parâmetros enviados ao banco, 503 em falha, nada além das duas entradas, logs sem dados.
+- `npm run qa:integrations:whatsapp-queue` (passo 13): entrega sem regredir, `FALHOU` final, dedupe, ligação por citação e por telefone (sem o nono dígito), ambíguo sem OS, número desconhecido sem gravação, OS continua aguardando sem resposta de orçamento.
+
 ## Próximos passos
 
 1. Testar com a Meta e/ou a Evolution reais e ajustar os modelos aprovados aos parâmetros.
-2. Webhook de entrega (`ENVIADA` → entregue/falhou) e reconciliação das tentativas `INCERTA` pelo identificador da Meta.
-3. `codigo_verificacao` (modelo de autenticação) pelo mesmo processador.
+2. Mostrar a entrega (`envios_whatsapp_entregas`) na OS e avisar a equipe quando um orçamento falhar na entrega. Reconciliar as tentativas `INCERTA` exige o `wamid`, que a tentativa incerta normalmente não tem.
+3. Menu de resposta ao cliente (PR3).
+4. `codigo_verificacao` (modelo de autenticação) pelo mesmo processador.
 
 ## Pendências do WhatsApp automático (retomar)
 
