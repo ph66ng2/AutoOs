@@ -3,6 +3,7 @@ import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { SensitiveAccessBadge, SensitiveAccessProvider, useSensitiveAccess } from "@/hooks/useSensitiveAccess";
+import { CounterSessionGate } from "@/components/CounterSessionGate";
 import type { SensitiveAccessStatus, SensitivePermission } from "@/types";
 
 const mockInvoke = vi.hoisted(() => vi.fn());
@@ -70,6 +71,72 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
   function captureHook(h: ReturnType<typeof useSensitiveAccess>) {
     hookRef = h;
   }
+
+  it("pré-seleciona o último perfil ativo ao abrir a janela de entrada", async () => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: true },
+    ];
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status"
+      ? Promise.resolve({ ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles })
+      : Promise.resolve(null));
+
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it.each([
+    ["inexistente", "99", true],
+    ["inativo", "2", false],
+  ])("mantém o perfil ativo se o último salvo está %s", async (_caso, savedId, operatorActive) => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: operatorActive },
+    ];
+    localStorage.setItem("autoos_last_profile_id", savedId);
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status"
+      ? Promise.resolve({ ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles })
+      : Promise.resolve(null));
+
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+
+    expect(await screen.findByRole("button", { name: /Admin/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("reabre o seletor bloqueado com o último perfil lembrado", async () => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: true },
+    ];
+    const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles };
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status" ? Promise.resolve(locked) : Promise.resolve(null));
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await screen.findByRole("button", { name: /Operador/ });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Cancelar" }));
+
+    let pedido!: Promise<boolean>;
+    act(() => { pedido = hookRef!.openProfileSelector({ title: "Quem está usando?" }); });
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Fechar" }));
+    await expect(pedido).resolves.toBe(false);
+  });
+
+  it("abre o gate do Balcão bloqueado com o último perfil selecionado", async () => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: true },
+    ];
+    const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles };
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status" ? Promise.resolve(locked) : Promise.resolve(null));
+    render(<TestHarness><CounterSessionGate><div>Atendimento</div></CounterSessionGate></TestHarness>);
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("Atendimento")).not.toBeInTheDocument();
+  });
 
   it("fechar a janela durante o cadeadinho do acerto não fecha a próxima janela aberta", async () => {
     const user = userEvent.setup();
@@ -183,6 +250,24 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     expect(ateOUnlock).toContain("preparar_desbloqueio");
     expect(ateOUnlock).not.toContain("get_sensitive_access_status");
     await waitFor(() => expect(hookRef?.status?.unlocked).toBe(true));
+    expect(localStorage.getItem("autoos_last_profile_id")).toBe("1");
+  });
+
+  it("não grava o perfil quando o PIN está errado", async () => {
+    const user = userEvent.setup();
+    const profile = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true };
+    const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles: [profile] };
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(locked);
+      if (cmd === "unlock_sensitive_access") return Promise.reject("PIN incorreto");
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.type(await screen.findByLabelText("PIN do perfil"), "0000");
+    await user.click(screen.getByRole("button", { name: "Entrar" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/PIN incorreto/i);
+    expect(localStorage.getItem("autoos_last_profile_id")).toBeNull();
   });
 
   it("cofre limpo depois de abrir a tela: perfil sem exigência entra sem PIN e a tela é atualizada", async () => {

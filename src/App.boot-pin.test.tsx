@@ -108,6 +108,25 @@ describe("cancelar o primeiro PIN", () => {
     expect(screen.queryByText("Painel operacional")).not.toBeInTheDocument();
   });
 
+  it("mantém o último perfil ao cancelar no boot e reabrir por Entrar com PIN", async () => {
+    const user = userEvent.setup();
+    const operador = { ...perfil, id: 2, nome: "Operador", role: "ATENDENTE", is_default: false };
+    const status = { ...bloqueado, profiles: [perfil, operador] };
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "verificar_status_banco") return true;
+      if (command === "get_sensitive_access_status") return status;
+      return null;
+    });
+    render(<SensitiveAccessProvider><App /></SensitiveAccessProvider>);
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+    await user.click(await screen.findByRole("button", { name: "Entrar com PIN" }));
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+  }, 12000);
+
   it("Fechar o PIN necessário do boot abre a entrada sem liberar a sessão", async () => {
     const { user, consulta } = await abrirPromptSobrescritoPeloBoot();
     await user.click(screen.getByRole("button", { name: "Fechar" }));

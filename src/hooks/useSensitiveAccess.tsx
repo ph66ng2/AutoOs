@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { nextPollDelay } from "@/lib/poll-backoff";
+import { lerUltimoPerfilLogin, salvarUltimoPerfilLogin, selecionarUltimoPerfilLogin } from "@/lib/ultimo-perfil-login";
 import { ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
@@ -240,17 +241,11 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       statusErrorRef.current = null;
 
       // Pré-selecionar o último perfil usado, se ainda existir e estiver ativo
-      let lastProfileId: string | null = null;
-      try {
-        lastProfileId = localStorage.getItem("autoos_last_profile_id");
-      } catch { /* ignorar — localStorage pode estar indisponível */ }
-
-      const savedProfile = nextStatus.profiles.find(
-        (profile) => String(profile.id) === lastProfileId && profile.ativo !== false
+      const preferredProfileId = selecionarUltimoPerfilLogin(
+        nextStatus.profiles,
+        lerUltimoPerfilLogin(),
+        nextStatus.active_profile_id ?? null,
       );
-      const preferredProfileId = savedProfile
-        ? String(savedProfile.id)
-        : nextStatus.active_profile_id ? String(nextStatus.active_profile_id) : "";
       setSelectedProfileId((current) => {
         const selectedStillAvailable = nextStatus.profiles.some(
           (profile) => String(profile.id) === current && profile.ativo !== false
@@ -495,7 +490,10 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     }
 
     setStatus(currentStatus);
-    setSelectedProfileId(currentStatus.active_profile_id ? String(currentStatus.active_profile_id) : String(currentStatus.profiles[0].id));
+    const activeProfileId = currentStatus.active_profile_id ?? currentStatus.profiles[0].id;
+    setSelectedProfileId(currentStatus.unlocked
+      ? String(activeProfileId)
+      : selecionarUltimoPerfilLogin(currentStatus.profiles, lerUltimoPerfilLogin(), activeProfileId));
 
     return new Promise<boolean>((resolve) => {
       resolverRef.current = resolve;
@@ -600,7 +598,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
             setError(`O perfil ativo não possui permissão para ${permissionDescription(promptOptions.permission, promptOptions.anyPermission)}.`);
             return;
           }
-          try { localStorage.setItem("autoos_last_profile_id", String(targetProfileId)); } catch { /* storage indisponível */ }
+          salvarUltimoPerfilLogin(targetProfileId);
           acceptPinAndClose();
           return;
         }
@@ -647,9 +645,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        try {
-          localStorage.setItem("autoos_last_profile_id", String(activeProfileId));
-        } catch { /* localStorage pode estar indisponível */ }
+        salvarUltimoPerfilLogin(activeProfileId);
 
         closeDialog(true);
         return;
@@ -671,9 +667,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       setStatus(nextStatus);
 
       // Lembrar último perfil usado para pré-selecionar na próxima inicialização
-      try {
-        localStorage.setItem("autoos_last_profile_id", String(activeProfileId));
-      } catch { /* localStorage pode estar indisponível (modo anônimo, storage cheio) */ }
+      salvarUltimoPerfilLogin(activeProfileId);
 
       acceptPinAndClose();
     } catch (submitError: any) {
@@ -732,7 +726,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       }
     }
     if (profileId) {
-      try { localStorage.setItem("autoos_last_profile_id", String(profileId)); } catch { /* storage indisponível */ }
+      salvarUltimoPerfilLogin(profileId);
     }
     firstAccessActiveRef.current = false;
     setFirstAccess(null);
