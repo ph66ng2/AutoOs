@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { SensitiveAccessProvider } from "@/hooks/useSensitiveAccess";
+import { SensitiveAccessProvider, useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { withSensitiveAccessRetry } from "@/lib/sensitive-action-retry";
 import App from "@/App";
 
@@ -46,6 +46,14 @@ const bloqueado = {
   profiles: [perfil],
 };
 
+function ControlesDeTeste() {
+  const { setActiveProfile, lockSensitiveAccess } = useSensitiveAccess();
+  return <>
+    <button onClick={() => void setActiveProfile(1, "1234")}>Simular desbloqueio</button>
+    <button onClick={() => void lockSensitiveAccess()}>Simular bloqueio</button>
+  </>;
+}
+
 describe("cancelar o primeiro PIN", () => {
   beforeEach(() => {
     mockInvoke.mockReset();
@@ -61,7 +69,7 @@ describe("cancelar o primeiro PIN", () => {
     cleanup();
   });
 
-  async function abrirPromptSobrescritoPeloBoot() {
+  async function abrirPromptSensivelDoBoot() {
     const user = userEvent.setup();
     render(
       <SensitiveAccessProvider>
@@ -72,7 +80,8 @@ describe("cancelar o primeiro PIN", () => {
     const consulta = withSensitiveAccessRetry(async () => {
       throw "Acesso sensível bloqueado. Informe o PIN para continuar.";
     }).catch(() => false);
-    await screen.findByRole("heading", { name: "PIN necessário para continuar" });
+    await screen.findByRole("heading", { name: "Quem está usando?" });
+    expect(screen.getByText("Escolha seu perfil e informe o PIN para entrar.")).toBeInTheDocument();
     return { user, consulta };
   }
 
@@ -108,22 +117,115 @@ describe("cancelar o primeiro PIN", () => {
     expect(screen.queryByText("Painel operacional")).not.toBeInTheDocument();
   });
 
-  it("Fechar o PIN necessário do boot abre a entrada sem liberar a sessão", async () => {
-    const { user, consulta } = await abrirPromptSobrescritoPeloBoot();
+  it("mantém aberto o seletor recém-aberto por Entrar com PIN após a animação do Radix", async () => {
+    const user = userEvent.setup();
+    render(<SensitiveAccessProvider><App /></SensitiveAccessProvider>);
+
+    await user.click(await screen.findByRole("button", { name: "Cancelar" }));
+    const entrar = await screen.findByRole("button", { name: "Entrar com PIN" });
+    await user.click(entrar);
+    expect(await screen.findByRole("heading", { name: "Quem está usando?" })).toBeInTheDocument();
+    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 3000)));
+    expect(screen.getByRole("heading", { name: "Quem está usando?" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  }, 12000);
+
+  it("mantém o último perfil ao cancelar no boot e reabrir por Entrar com PIN", async () => {
+    const user = userEvent.setup();
+    const operador = { ...perfil, id: 2, nome: "Operador", role: "ATENDENTE", is_default: false };
+    const status = { ...bloqueado, profiles: [perfil, operador] };
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "verificar_status_banco") return true;
+      if (command === "get_sensitive_access_status") return status;
+      return null;
+    });
+    render(<SensitiveAccessProvider><App /></SensitiveAccessProvider>);
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+    await user.click(await screen.findByRole("button", { name: "Entrar com PIN" }));
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+  }, 12000);
+
+  it("o retry sensível do boot mantém o último perfil em vez do perfil ativo padrão", async () => {
+    const operador = { ...perfil, id: 2, nome: "Operador", role: "ATENDENTE", is_default: false };
+    const status = { ...bloqueado, profiles: [perfil, operador] };
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "verificar_status_banco") return true;
+      if (command === "get_sensitive_access_status") return status;
+      return null;
+    });
+    const user = userEvent.setup();
+    render(<SensitiveAccessProvider><App /></SensitiveAccessProvider>);
+    await screen.findByRole("heading", { name: "Quem está usando?" }, { timeout: 8000 });
+
+    const consulta = withSensitiveAccessRetry(async () => {
+      throw "Acesso sensível bloqueado. Informe o PIN para continuar.";
+    }).catch(() => false);
+    await screen.findByRole("heading", { name: "Quem está usando?" });
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Fechar" }));
+    await expect(consulta).resolves.toBe(false);
+  }, 12000);
+
+  it("mantém o título de entrada no boot e usa título de sessão após desbloquear e bloquear", async () => {
+    let statusAtual: typeof bloqueado = { ...bloqueado };
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "verificar_status_banco") return true;
+      if (command === "get_sensitive_access_status") return statusAtual;
+      if (command === "set_active_security_profile") {
+        statusAtual = { ...bloqueado, unlocked: true };
+        return statusAtual;
+      }
+      if (command === "lock_sensitive_access") {
+        statusAtual = { ...bloqueado };
+        return true;
+      }
+      return null;
+    });
+    const user = userEvent.setup();
+    render(<SensitiveAccessProvider><App /><ControlesDeTeste /></SensitiveAccessProvider>);
+    await screen.findByRole("heading", { name: "Quem está usando?" }, { timeout: 8000 });
+    const consultaBoot = withSensitiveAccessRetry(async () => {
+      throw "Acesso sensível bloqueado. Informe o PIN para continuar.";
+    }).catch(() => false);
+    await screen.findByRole("heading", { name: "Quem está usando?" });
+    await user.click(screen.getByRole("button", { name: "Fechar" }));
+    await expect(consultaBoot).resolves.toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Simular desbloqueio" }));
+    await waitFor(() => expect(statusAtual.unlocked).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Simular bloqueio" }));
+    await waitFor(() => expect(statusAtual.unlocked).toBe(false));
+
+    const consultaExpirada = withSensitiveAccessRetry(async () => {
+      throw "Acesso sensível bloqueado. Informe o PIN para continuar.";
+    }).catch(() => false);
+    expect(await screen.findByRole("heading", { name: "PIN necessário para continuar" })).toBeInTheDocument();
+    expect(screen.getByText(/Sua sessão de segurança expirou/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Fechar" }));
+    await expect(consultaExpirada).resolves.toBe(false);
+  }, 15000);
+
+  it("Fechar o prompt sensível do boot abre a entrada sem liberar a sessão", async () => {
+    const { user, consulta } = await abrirPromptSensivelDoBoot();
     await user.click(screen.getByRole("button", { name: "Fechar" }));
     await expectGateSemAtendimento();
     await expect(consulta).resolves.toBe(false);
   }, 12000);
 
-  it("Esc no PIN necessário do boot abre a entrada sem liberar a sessão", async () => {
-    const { user, consulta } = await abrirPromptSobrescritoPeloBoot();
+  it("Esc no prompt sensível do boot abre a entrada sem liberar a sessão", async () => {
+    const { user, consulta } = await abrirPromptSensivelDoBoot();
     await user.keyboard("{Escape}");
     await expectGateSemAtendimento();
     await expect(consulta).resolves.toBe(false);
   }, 12000);
 
-  it("o X no PIN necessário do boot abre a entrada sem liberar a sessão", async () => {
-    const { user, consulta } = await abrirPromptSobrescritoPeloBoot();
+  it("o X no prompt sensível do boot abre a entrada sem liberar a sessão", async () => {
+    const { user, consulta } = await abrirPromptSensivelDoBoot();
     await user.click(screen.getByRole("button", { name: "Close" }));
     await expectGateSemAtendimento();
     await expect(consulta).resolves.toBe(false);
