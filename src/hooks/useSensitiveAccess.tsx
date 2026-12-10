@@ -437,7 +437,16 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       .catch(() => status);
     if (currentStatus) {
       setStatus(currentStatus);
-      setSelectedProfileId(currentStatus.active_profile_id ? String(currentStatus.active_profile_id) : "");
+      const activeProfileId = currentStatus.active_profile_id ?? null;
+      setSelectedProfileId((current) => {
+        const selectedStillAvailable = currentStatus.profiles.some(
+          (profile) => String(profile.id) === current && profile.ativo !== false
+        );
+        if (dialogOpenRef.current && selectedStillAvailable) return current;
+        return currentStatus.unlocked
+          ? (activeProfileId ? String(activeProfileId) : "")
+          : selecionarUltimoPerfilLogin(currentStatus.profiles, lerUltimoPerfilLogin(), activeProfileId);
+      });
       if (currentStatus.unlocked && profileHasPermission(currentStatus, options?.permission, options?.anyPermission)) {
         return true;
       }
@@ -447,9 +456,14 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       resolverRef.current = resolve;
       setDialogMode("sensitive");
       setDialogMandatory(false);
+      const entradaInicial = Boolean(currentStatus && !currentStatus.unlocked && !unlockedSinceBootRef.current);
       setPromptOptions({
         ...defaultPrompt,
         ...options,
+        ...(entradaInicial ? {
+          title: "Quem está usando?",
+          description: "Escolha seu perfil e informe o PIN para entrar.",
+        } : {}),
       });
       setError(null);
       setPin("");
