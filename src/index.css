@@ -443,3 +443,11 @@ tr.destaque-novo > td,
 @media (max-height: 899px) {
   :root { --espaco-borda: 20px; --espaco-secao: 24px; }
 }
+
+/* Troca de tema com revelação circular (src/lib/troca-de-tema.ts): o círculo é animado
+   por script; aqui só se desliga o esmaecido padrão da View Transition. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}

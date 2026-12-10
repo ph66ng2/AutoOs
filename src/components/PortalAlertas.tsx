@@ -24,6 +24,7 @@ import {
   Headphones,
   Hourglass,
   MailX,
+  MessageCircle,
   MessageCircleQuestion,
   MessagesSquare,
   RotateCcw,
@@ -90,6 +91,8 @@ export function visualDoAlerta(alerta: Pick<AlertaPortal, "tipo" | "decisao">): 
       return { Icone: MessagesSquare, ...CONVERSA };
     case "DUVIDA_RECEBIDA":
       return { Icone: MessageCircleQuestion, ...CONVERSA };
+    case "WHATSAPP_RECEBIDO":
+      return { Icone: MessageCircle, ...CONVERSA };
     case "CORRECAO_SOLICITADA":
       return { Icone: RotateCcw, ...AMBAR };
     case "CODIGO_NAO_ENTREGUE":

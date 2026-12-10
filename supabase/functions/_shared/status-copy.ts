@@ -15,7 +15,7 @@ export const STATUS_COPY: Record<string, { title: string; orientation: string }>
   },
   AGUARDANDO_APROVACAO: {
     title: "O orçamento aguarda sua resposta",
-    orientation: "Para responder ou esclarecer dúvidas, fale com a equipe BMI TAG pelo canal em que recebeu o orçamento.",
+    orientation: "Você pode ver e responder ao orçamento pelo Portal do Cliente. Em caso de dúvida, fale com a equipe.",
   },
   APROVADO: {
     title: "Orçamento aprovado",

@@ -119,7 +119,7 @@ src-tauri/                Backend (Rust)
   src/db.rs               Pool global do PostgreSQL e resolução da DATABASE_URL
   migrations/             Migrations do PostgreSQL (fonte de verdade do schema)
   src/bin/                Testes de integração como binários (runtime_smoke, p1_*, test_*)
-supabase/functions/       Edge Functions (portal-cliente, public-status, envio-whatsapp)
+supabase/functions/       Edge Functions (portal-cliente, public-status, envio-whatsapp, whatsapp-webhook)
 e2e/                      Testes Playwright (modo simulado e prints de UI)
 design/icones/            Fonte dos ícones do menu (generate-icons)
 docs/                     Documentação por assunto (índice abaixo)

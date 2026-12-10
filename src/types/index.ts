@@ -451,7 +451,9 @@ export interface AlertaPortal {
     | "RESPOSTA_RECEBIDA" | "RESPOSTA_ALTERADA" | "RESPOSTA_CANCELADA"
     | "DECISAO_EFETIVADA" | "EFETIVACAO_FALHOU"
     | "NEGOCIACAO_SOLICITADA" | "CORRECAO_SOLICITADA" | "DUVIDA_RECEBIDA"
-    | "CODIGO_NAO_ENTREGUE";
+    | "CODIGO_NAO_ENTREGUE"
+    /** Mensagem do cliente no WhatsApp do envio central (webhook, 0069). */
+    | "WHATSAPP_RECEBIDO";
   titulo: string;
   detalhe?: string | null;
   criadoEm: string;

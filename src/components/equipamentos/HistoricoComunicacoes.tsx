@@ -28,6 +28,9 @@ import { db } from "@/lib/db";
 import type { Comunicacao } from "@/types";
 import { CarregandoSkeleton, SkeletonLista } from "@/components/ui/skeleton";
 
+/** Resposta do cliente gravada pelo webhook do WhatsApp (0069): veio do cliente, não foi enviada. */
+const recebida = (com: Comunicacao) => com.tipo === "RESPOSTA_CLIENTE";
+
 /**
  * Props do componente. Aceita comunicações já carregadas externamente
  * (evita refetch quando o parent já tem os dados do dialog de detalhes).
@@ -85,6 +88,14 @@ export function HistoricoComunicacoes({
 
   /** Retorna badge de status: "Enviado" (verde) ou "Falhou" (vermelho) */
   const getStatusBadge = (com: Comunicacao) => {
+    if (recebida(com)) {
+      return (
+        <Badge variant="secondary" className="text-xs gap-1">
+          <MessageCircle className="h-3 w-3" />
+          Recebida
+        </Badge>
+      );
+    }
     if (!com.enviado) {
       return (
         <Badge variant="destructive" className="text-xs gap-1">
@@ -142,7 +153,7 @@ export function HistoricoComunicacoes({
             </div>
 
             <p className="text-sm">
-              <span className="text-muted-foreground">Para:</span>{" "}
+              <span className="text-muted-foreground">{recebida(com) ? "De:" : "Para:"}</span>{" "}
               {com.destinatario} ({com.contato})
             </p>
 
@@ -150,13 +161,13 @@ export function HistoricoComunicacoes({
               <p className="text-sm font-medium">{com.assunto}</p>
             )}
 
-            <p className="text-xs text-muted-foreground line-clamp-2">
+            <p className={recebida(com) ? "text-sm whitespace-pre-wrap break-words" : "text-xs text-muted-foreground line-clamp-2"}>
               {com.mensagem}
             </p>
 
             {com.data_envio && (
               <p className="text-xs text-muted-foreground">
-                Enviado em:{" "}
+                {recebida(com) ? "Recebida em:" : "Enviado em:"}{" "}
                 {new Date(com.data_envio).toLocaleString("pt-BR")}
               </p>
             )}
