@@ -185,14 +185,15 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
   margin: 0 auto; max-width: 16ch; color: var(--marca-ceu-ink);
   font-size: clamp(2.4rem, 5.2vw, 3.75rem); font-weight: 700; line-height: 1.02; letter-spacing: -0.035em;
 }
+/* inline-block (não flex): a linha de base do destaque é a do texto, alinhada com "Acompanhe". */
 .portal-marcado {
-  display: inline-flex; align-items: center; gap: 0.18em;
-  margin-top: 0.08em; padding: 0.02em 0.28em 0.1em 0.22em;
+  display: inline-block; padding: 0.06em 0.26em 0.1em 0.22em; white-space: nowrap;
   border-radius: 16px; color: var(--marca-azul); background: rgb(255 255 255 / 0.9);
   box-shadow: 0 8px 22px rgb(6 34 63 / 0.16), inset 0 0 0 1px rgb(255 255 255 / 0.6);
 }
 .portal-marcado-dot {
-  position: relative; flex: 0 0 auto; width: 0.24em; height: 0.24em; border-radius: 50%;
+  position: relative; display: inline-block; width: 0.24em; height: 0.24em; margin-right: 0.18em;
+  vertical-align: 0.2em; border-radius: 50%;
   background: var(--marca-whats); box-shadow: 0 0 0 0.08em rgb(37 211 102 / 0.25);
 }
 .portal-marcado-dot::after {
@@ -205,7 +206,8 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
 .portal-login-card > .portal-form:first-child { margin-top: 0; }
 /* Palavras empilhadas na mesma célula; a largura do destaque vem da palavra da vez e desliza. */
 .portal-girando {
-  display: inline-grid; justify-items: start; overflow: hidden;
+  /* clip-path corta só nas laterais; overflow: hidden jogaria a linha de base para o pé da caixa. */
+  display: inline-grid; justify-items: start; vertical-align: baseline; clip-path: inset(-0.3em 0);
   transition: width 420ms var(--ease-marca);
 }
 .portal-girando-palavra {
