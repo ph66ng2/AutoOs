@@ -111,7 +111,7 @@ async fn main() -> Result<()> {
 
         let jpeg = tiny_jpeg()?;
         let token = tauri_result(
-            photo_server::generate_upload_token(0, "ENTRADA".to_string()).await,
+            Ok(photo_server::emitir_token_upload(0, "ENTRADA".to_string(), 1).await),
             "generate_upload_token",
         )?;
 
@@ -154,7 +154,7 @@ async fn main() -> Result<()> {
         println!("P1_PHOTO_STATUS_USED_OK");
 
         let token_heic = tauri_result(
-            photo_server::generate_upload_token(0, "SAIDA".to_string()).await,
+            Ok(photo_server::emitir_token_upload(0, "SAIDA".to_string(), 1).await),
             "token heic",
         )?;
         let heic_part = Part::bytes(heic_stub())
@@ -176,7 +176,7 @@ async fn main() -> Result<()> {
         println!("P1_PHOTO_REJECT_HEIC_OK");
 
         let token_many = tauri_result(
-            photo_server::generate_upload_token(0, "ENTRADA".to_string()).await,
+            Ok(photo_server::emitir_token_upload(0, "ENTRADA".to_string(), 1).await),
             "token many",
         )?;
         let mut many = Form::new();
@@ -201,7 +201,7 @@ async fn main() -> Result<()> {
         println!("P1_PHOTO_MAX3_OK");
 
         let token_three = tauri_result(
-            photo_server::generate_upload_token(0, "SAIDA".to_string()).await,
+            Ok(photo_server::emitir_token_upload(0, "SAIDA".to_string(), 1).await),
             "token three",
         )?;
         let mut three = Form::new();

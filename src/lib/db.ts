@@ -434,10 +434,11 @@ export const db = {
   },
 
   /** Busca última verificação de um equipamento → Rust: buscar_verificacao_tecnica */
-  async buscarVerificacao(equipamentoId: number, empresaId?: number): Promise<Verificacao | null> {
+  async buscarVerificacao(equipamentoId: number, empresaId?: number, segundoPlano = false): Promise<Verificacao | null> {
     return invoke<Verificacao | null>("buscar_verificacao_tecnica", {
       equipamentoId,
       ...(empresaId === undefined ? {} : { empresaId }),
+      ...seSegundoPlano(segundoPlano),
     });
   },
 
@@ -583,8 +584,8 @@ export const db = {
   },
 
   /** Lista imagens vinculadas a um equipamento → Rust: listar_imagens_equipamento */
-  async listarImagensEquipamento(equipamentoId: number): Promise<EquipamentoImagem[]> {
-    return invoke<EquipamentoImagem[]>("listar_imagens_equipamento", { equipamentoId });
+  async listarImagensEquipamento(equipamentoId: number, segundoPlano = false): Promise<EquipamentoImagem[]> {
+    return invoke<EquipamentoImagem[]>("listar_imagens_equipamento", { equipamentoId, ...seSegundoPlano(segundoPlano) });
   },
 
   /** Substitui integralmente o conjunto de imagens de um equipamento */
@@ -624,8 +625,8 @@ export const db = {
   },
 
   /** Lista comunicações de um equipamento (ordenadas por data DESC) → Rust: listar_comunicacoes */
-  async listarComunicacoes(equipamentoId: number): Promise<Comunicacao[]> {
-    return invoke<Comunicacao[]>("listar_comunicacoes", { equipamentoId });
+  async listarComunicacoes(equipamentoId: number, segundoPlano = false): Promise<Comunicacao[]> {
+    return invoke<Comunicacao[]>("listar_comunicacoes", { equipamentoId, ...seSegundoPlano(segundoPlano) });
   },
 
   // ─── Produtos ─────────────────────────────────────────

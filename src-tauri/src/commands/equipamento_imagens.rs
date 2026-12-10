@@ -395,6 +395,7 @@ pub async fn adicionar_imagem_equipamento_raw(
     storage_path: String,
     tamanho_bytes: i32,
     observacao: Option<String>,
+    empresa_id: i32,
 ) -> Result<EquipamentoImagemRow, String> {
     if storage_path.is_empty() {
         return Err("Imagem sem storage_path informado".to_string());
@@ -405,7 +406,7 @@ pub async fn adicionar_imagem_equipamento_raw(
         error!("Erro ao iniciar transação para adicionar imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
     })?;
-    lock_equipment_for_update(&mut *tx, equipamento_id, None).await?;
+    lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
 
     let count: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM equipamento_imagens WHERE equipamento_id = $1"
@@ -435,9 +436,9 @@ pub async fn adicionar_imagem_equipamento_raw(
         r#"
         INSERT INTO equipamento_imagens (
             equipamento_id, categoria, filename, mime_type,
-            tamanho_bytes, largura, altura, ordem, observacao, storage_path
+            tamanho_bytes, largura, altura, ordem, observacao, storage_path, empresa_id
         ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
         )
         RETURNING
             id, equipamento_id, categoria, filename, mime_type,
@@ -455,6 +456,7 @@ pub async fn adicionar_imagem_equipamento_raw(
     .bind(ordem)
     .bind(observacao)
     .bind(storage_path)
+    .bind(empresa_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| {

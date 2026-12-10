@@ -681,9 +681,9 @@ export default function Equipamentos() {
     try {
       const [eq, verif, historico, comms] = await Promise.allSettled([
         db.buscarEquipamento(id, true),
-        db.buscarVerificacao(id),
+        db.buscarVerificacao(id, undefined, true),
         db.listarHistoricoEquipamento(id, true),
-        Promise.resolve().then(() => db.listarComunicacoes(id)),
+        Promise.resolve().then(() => db.listarComunicacoes(id, true)),
       ]);
       if (abertura !== aberturaOsRef.current) return;
       if (eq.status !== "fulfilled" || selecionadoIdRef.current !== id || !detalhesAbertoRef.current) return;
@@ -767,8 +767,8 @@ export default function Equipamentos() {
     return () => window.removeEventListener(EVENTO_ALERTAS_PORTAL, aoChegar);
   }, [atualizarEmSegundoPlano]);
 
-  const carregarImagensComPreview = useCallback(async (equipamentoId: number) => {
-    const imagens = await db.listarImagensEquipamento(equipamentoId);
+  const carregarImagensComPreview = useCallback(async (equipamentoId: number, segundoPlano = false) => {
+    const imagens = await db.listarImagensEquipamento(equipamentoId, segundoPlano);
     return Promise.all(imagens.map(imagemPersistidaParaDraft));
   }, []);
 
@@ -780,7 +780,8 @@ export default function Equipamentos() {
     listen<{ equipamento_id: number; imagem_id: number }>("photo-received", (event) => {
       const { equipamento_id } = event.payload;
       if (selecionadoIdRef.current === equipamento_id) {
-        carregarImagensComPreview(equipamento_id)
+        // Evento ao vivo: com a sessão bloqueada só falha, sem abrir o PIN.
+        carregarImagensComPreview(equipamento_id, true)
           .then((imagens) => {
             setImagensDetalhes(imagens);
           })

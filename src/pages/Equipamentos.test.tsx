@@ -525,6 +525,6 @@ describe("OS aberta ao vivo", () => {
 
     await act(async () => { ouvinte!([{ tabela: "comunicacoes", id: 51, referencia: 1, operacao: "I" }]); });
     await waitFor(() => expect(dbMocks.listarComunicacoes).toHaveBeenCalledTimes(2));
-    expect(dbMocks.listarComunicacoes).toHaveBeenLastCalledWith(1);
+    expect(dbMocks.listarComunicacoes).toHaveBeenLastCalledWith(1, true);
   });
 });
