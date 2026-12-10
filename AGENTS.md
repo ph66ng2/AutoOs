@@ -40,6 +40,7 @@ Desktop app for printer management, technical reception, operational communicati
 │   ├── tauri.conf.json           # Windows signing timestampUrl (DigiCert); certThumbprint = null
 │   └── .env.example              # Template local; .env real nunca é versionado/bundled
 ├── .claude/agents/               # Subagentes do Claude Code (modelo fixado por agente)
+├── .claude/settings.json + hooks/ # Hook Stop do Claude Code (checagem rápida; ver CLAUDE.md)
 ├── .cursor/rules/                # Regras do Cursor (autoos.mdc aponta para este arquivo)
 ├── CLAUDE.md                     # Só Claude Code: modelo/effort e subagentes
 ├── .github/
@@ -308,6 +309,25 @@ O que o script não pega, quem coordena confere à mão, sem pedir a um modelo: 
 
 - Nenhum agente faz push, abre PR, aplica migration ou executa restore sem confirmação explícita do usuário.
 - Mudança de uma linha não precisa de plano, fatia nem subagente: faça direto.
+
+### Diretrizes de UI/design para agentes
+
+- **Deixe o layout explicar.** Evite rótulos, subtítulos e descrições secundárias que só repetem o que a posição, o ícone ou o título já dizem.
+- **Use o design system existente:** componentes de `src/components/ui/` (shadcn/ui + `cn()`) e os tokens do Tailwind (`tailwind.config.js`, variáveis em `src/index.css`) antes de qualquer estilo ad-hoc. Cor fixa (hex ou cor do Tailwind) fora dos tokens já é rejeitada por `scripts/pre-qa-check.sh`.
+- **Sem gradientes decorativos.**
+- **Reduza a carga cognitiva:** agrupe ações secundárias em menus e deixe **um CTA primário** claro por card ou tela.
+- **Skeletons espelham a tela real:** mesmas posições, tamanhos e quantidade aproximada dos elementos carregados (variantes `Skeleton*` de `src/components/ui/skeleton.tsx`: tabela, lista, cartões, formulário, página), para nada pular quando os dados chegam.
+- **Tela nova parte de referência real:** consulte apps em produção (ex.: Mobbin) para o padrão do fluxo antes de inventar layout.
+
+### Antes de terminar
+
+Rode só o que se aplica ao que mudou (mesmos comandos do CI, `.github/workflows/ci.yml`):
+
+- [ ] Mudou `src/` (TS/TSX): `npm run lint` e `npm run test:run`.
+- [ ] Mudou `src-tauri/`: `cd src-tauri && cargo check` e `cd src-tauri && cargo clippy -- -W warnings`.
+- [ ] Mudou `src-tauri/migrations/`: `npm run check:migrations` (o mesmo do workflow `production-sqlx-migrations.yml`).
+- [ ] Sempre: `scripts/pre-qa-check.sh` (ver "Filtro de lixo antes do QA") e compare a lista de arquivos com o plano.
+- [ ] Comportamento mudou: documentação afetada atualizada (ver "Regras de domínio").
 
 ## UNIQUE STYLES
 
