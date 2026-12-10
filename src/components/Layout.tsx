@@ -54,7 +54,7 @@ import { abrirPainelAtualizacao, useAtualizacaoDisponivel } from "@/lib/atualiza
 import { EVENTO_CONFIG_SUPORTE, registrarAbrirSuporte } from "@/lib/suporte-ponte";
 import { useBuscaRespostasSuporte } from "@/hooks/useBuscaRespostasSuporte";
 import { useFecharErrosAoTrocarDeTela } from "@/hooks/useNotification";
-import { CarregandoSkeleton, SkeletonPagina } from "@/components/ui/skeleton";
+import { CarregandoSkeleton, Skeleton, SkeletonPagina } from "@/components/ui/skeleton";
 
 
 interface NavItem {
@@ -110,12 +110,49 @@ const configuracoesItem: NavItem = {
 const TELA_BAIXA_ESCONDE = "[@media(max-height:899px)]:hidden";
 const TELA_BAIXA_MOSTRA = "hidden [@media(max-height:899px)]:inline-flex";
 
+/**
+ * Caixa do título de grupo, comum ao menu e ao esqueleto: a mesma fonte (logo a mesma altura de
+ * linha) e o mesmo espaço em volta, para os itens do esqueleto ficarem onde os de verdade aparecem.
+ * O espaço é o de antes (20 px acima e 6 abaixo; 12 e 4 em tela baixa), dividido entre margem e
+ * preenchimento para usar só degraus da régua: mt-4 + pt-1 = 20, mb-1 + pb-0.5 = 6;
+ * em tela baixa mt-2 + pt-1 = 12 e mb-1 + pb-0 = 4. Sem fundo nem borda, o texto fica no mesmo lugar.
+ */
+export const TITULO_GRUPO_MENU = "mx-3 mb-1 mt-4 pb-0.5 pt-1 text-[13px] font-medium [@media(max-height:899px)]:mt-2 [@media(max-height:899px)]:pb-0";
+/** Altura de um item do menu (42 px; 36 px em tela baixa), comum ao menu e ao esqueleto. */
+export const ALTURA_ITEM_MENU = "h-[42px] [@media(max-height:899px)]:h-9";
+/** Blocos do esqueleto no menu: `bg-muted` é a cor da própria barra lateral, então os blocos usam o texto dela, bem fraco. */
+const BLOCO_ESQUELETO_MENU = "bg-sidebar-foreground/15";
+
+/** Esqueleto do menu: mesmos grupos e a mesma altura de título e de item do menu de verdade. */
+export function MenuSkeleton({ collapsed }: { collapsed: boolean }) {
+  return (
+    <CarregandoSkeleton rotulo="Carregando menu">
+      {navGroups.map((grupo, g) => (
+        <div key={grupo.titulo ?? `inicio-${g}`} className="space-y-0.5">
+          {grupo.titulo && !collapsed && (
+            <div data-titulo-esqueleto="" aria-hidden="true" className={TITULO_GRUPO_MENU}>
+              <Skeleton className={cn("inline-block h-3 w-20 align-middle", BLOCO_ESQUELETO_MENU)} />
+            </div>
+          )}
+          {grupo.titulo && collapsed && <div className="mx-2 my-3 border-t border-sidebar-border [@media(max-height:899px)]:my-2" aria-hidden="true" />}
+          {grupo.itens.filter((item) => item.path !== "/suporte").map((item, i) => (
+            <div key={item.path} aria-hidden="true" className={cn("flex items-center gap-3 px-3", ALTURA_ITEM_MENU, collapsed && "justify-center px-0")}>
+              <Skeleton className={cn("h-[18px] w-[18px] shrink-0 rounded", BLOCO_ESQUELETO_MENU)} />
+              {!collapsed && <Skeleton className={cn("h-3.5", BLOCO_ESQUELETO_MENU, ["w-24", "w-28", "w-20", "w-32"][i % 4])} />}
+            </div>
+          ))}
+        </div>
+      ))}
+    </CarregandoSkeleton>
+  );
+}
+
 function navLinkClass(collapsed: boolean) {
   return ({ isActive }: { isActive: boolean }) =>
     cn(
-      "relative flex h-[42px] items-center gap-3 rounded-lg border px-3 text-sm font-medium transition-colors duration-rapida",
+      "relative flex items-center gap-3 rounded-lg border px-3 text-sm font-medium transition-colors duration-rapida",
       // Tela baixa (720p, 768p): itens um pouco mais baixos para o menu caber sem rolar.
-      "[@media(max-height:899px)]:h-9",
+      ALTURA_ITEM_MENU,
       collapsed && "justify-center px-0",
       isActive
         ? "border-sidebar-border bg-card font-semibold text-foreground shadow-sm before:absolute before:-left-3 before:top-1/2 before:h-6 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
@@ -127,7 +164,7 @@ export function Layout() {
   const [desktopCollapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const collapsed = desktopCollapsed && !mobileOpen;
-  const { status, lockSensitiveAccess, connectionUnavailable, ensureSensitiveAccess } = useSensitiveAccess();
+  const { status, loading, lockSensitiveAccess, connectionUnavailable, ensureSensitiveAccess } = useSensitiveAccess();
   // A lista de perfis pode não trazer o perfil da sessão; o nome da sessão basta para o cartão.
   const activeProfile = status?.profiles.find((profile) => profile.id === status.active_profile_id)
     ?? (status?.active_profile_id != null
@@ -320,10 +357,12 @@ export function Layout() {
         {/* Navigation */}
         {/* No celular o menu inteiro rola (nada some atrás da rolagem da lista); no computador só a lista rola. */}
         <nav data-tour="nav" className="shrink-0 px-3 pb-3 md:flex-1 md:shrink md:overflow-y-auto">
-          {visibleGroups.map((grupo) => (
+          {/* Sem o status da sessão ainda não se sabe quais itens a pessoa vê: o esqueleto
+              ocupa o menu inteiro, para os itens não aparecerem depois empurrando a lista. */}
+          {loading && !status ? <MenuSkeleton collapsed={collapsed} /> : visibleGroups.map((grupo) => (
             <div key={grupo.titulo ?? "inicio"} className="space-y-0.5">
               {grupo.titulo && !collapsed && (
-                <h4 className="mx-3 mb-1.5 mt-5 text-[13px] font-medium text-muted-foreground [@media(max-height:899px)]:mb-1 [@media(max-height:899px)]:mt-3">{grupo.titulo}</h4>
+                <h4 className={cn(TITULO_GRUPO_MENU, "text-muted-foreground")}>{grupo.titulo}</h4>
               )}
               {grupo.titulo && collapsed && <div className="mx-2 my-3 border-t border-sidebar-border [@media(max-height:899px)]:my-2" aria-hidden="true" />}
               {grupo.itens.map((item) => renderItem(item))}

@@ -12,7 +12,7 @@ import {
 import { nextPollDelay } from "@/lib/poll-backoff";
 import { lerUltimoPerfilLogin, salvarUltimoPerfilLogin, selecionarUltimoPerfilLogin } from "@/lib/ultimo-perfil-login";
 import { ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
-import { useTheme } from "next-themes";
+import { useTemaDoPerfil } from "@/hooks/useTemaDoPerfil";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useBootUi } from "@/components/BootUi";
@@ -202,7 +202,6 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   const [firstAccess, setFirstAccess] = useState<{ profileId: number; needsCode: boolean; recovery: boolean } | null>(null);
   /** Transição da tela de perfis para o primeiro acesso: a janela de perfis fica aberta até o cadeado pousar. */
   const [firstAccessOrigin, setFirstAccessOrigin] = useState<FirstAccessOrigin | null>(null);
-  const { setTheme } = useTheme();
   const resolverRef = useRef<((value: boolean) => void) | null>(null);
   const startupPromptedRef = useRef(false);
   const unlockedSinceBootRef = useRef(false);
@@ -352,9 +351,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   const profileTheme: "light" | "dark" | "system" | null = activeProfileForTheme
     ? (activeProfileForTheme.tema === "dark" || activeProfileForTheme.tema === "system" ? activeProfileForTheme.tema : "light")
     : null;
-  useEffect(() => {
-    if (profileTheme) setTheme(profileTheme);
-  }, [profileTheme, setTheme, activeProfileForTheme?.id]);
+  useTemaDoPerfil(profileTheme, activeProfileForTheme?.id);
 
   // Perfil já autenticado que ainda não escolheu nome e visual (ex.: administrador
   // de uma instalação nova) passa pelo primeiro acesso sem a etapa do código.

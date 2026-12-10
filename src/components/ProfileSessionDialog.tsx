@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -69,6 +69,30 @@ interface ProfileSessionDialogProps {
  * o PIN do perfil escolhido. Sempre escura, como o splash, porque aparece
  * antes de existir um perfil (e um tema) na sessão.
  */
+/**
+ * Nome do perfil com quebra permitida depois de cada "_": "Orçamentista (PREPARE_QUOTES)" quebra em
+ * "(PREPARE_" / "QUOTES)" e não no meio de uma palavra.
+ */
+export function nomeComQuebras(nome: string): ReactNode {
+  const partes = nome.split("_");
+  if (partes.length === 1) return nome;
+  return partes.map((parte, i) => (
+    <Fragment key={i}>{parte}{i < partes.length - 1 && <>_<wbr /></>}</Fragment>
+  ));
+}
+
+/**
+ * Rola só a lista (nunca a página nem a janela) até o cartão aparecer inteiro, como
+ * `scrollIntoView({ block: "nearest" })`: se já está inteiro, nada muda. A lista precisa ser
+ * `relative` para `offsetTop` contar a partir dela. Rolagem instantânea: não há movimento a reduzir.
+ */
+export function trazerCartaoParaAVista(lista: HTMLElement, cartao: HTMLElement, folga = 4) {
+  const topo = cartao.offsetTop - folga;
+  const base = cartao.offsetTop + cartao.offsetHeight + folga;
+  if (topo < lista.scrollTop) lista.scrollTop = Math.max(0, topo);
+  else if (base > lista.scrollTop + lista.clientHeight) lista.scrollTop = Math.min(topo, base - lista.clientHeight);
+}
+
 export function ProfileSessionDialog({
   open,
   mandatory,
@@ -148,6 +172,32 @@ export function ProfileSessionDialog({
       .catch(() => undefined);
     return () => { ativo = false; };
   }, [mode]);
+  // Ao abrir, o perfil selecionado (o atual, na troca de perfil) aparece inteiro na lista, com a
+  // etiqueta "Perfil atual". Espera um quadro para a lista já ter altura; o foco não muda.
+  const listaPerfisRef = useRef<HTMLDivElement>(null);
+  const rolouAoAbrir = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      rolouAoAbrir.current = false;
+      return;
+    }
+    if (rolouAoAbrir.current || !selectedProfileId) return;
+    // O portal do diálogo pode montar a lista um quadro depois: tenta por alguns quadros.
+    let quadro = 0;
+    let tentativas = 0;
+    const tentar = () => {
+      const lista = listaPerfisRef.current;
+      const cartao = lista?.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (!lista || !cartao) {
+        if (++tentativas < 10) quadro = requestAnimationFrame(tentar);
+        return;
+      }
+      rolouAoAbrir.current = true;
+      trazerCartaoParaAVista(lista, cartao);
+    };
+    quadro = requestAnimationFrame(tentar);
+    return () => cancelAnimationFrame(quadro);
+  }, [open, selectedProfileId, profiles.length]);
   const previousError = useRef(error);
   useEffect(() => {
     if (error && error !== previousError.current && shouldAskForPin) setErrorShakes((n) => n + 1);
@@ -217,7 +267,7 @@ export function ProfileSessionDialog({
         // fundo claro do app, cartão no centro, sem o escurecido de janela.
         overlayClassName={mode === "startup" ? "bg-background" : undefined}
         className={cn(
-          "max-w-[640px] gap-0 overflow-hidden rounded-2xl bg-card p-0 text-foreground",
+          "max-w-[640px] gap-0 overflow-hidden rounded-2xl bg-card p-0 text-foreground md:max-w-[920px]",
           mode === "startup" && "shadow-[0_12px_40px_hsl(var(--foreground)/0.08)]",
           mandatory && "[&>button]:hidden",
         )}
@@ -269,13 +319,20 @@ export function ProfileSessionDialog({
               </form>
             </div>
           ) : (
-            <>
-              <DialogHeader className="items-center text-center">
+            // Duas colunas a partir de md: à esquerda escolhe o perfil, à direita entra.
+            // A janela fica baixa (cabe em 1366 × 768); abaixo de md volta a uma coluna.
+            <div className="md:grid md:grid-cols-[minmax(0,1fr)_340px] md:items-stretch md:gap-6">
+              <div className="md:flex md:min-w-0 md:flex-col">
+              <DialogHeader className="items-center text-center md:items-start md:text-left">
                 <DialogTitle className="text-[26px] font-extrabold tracking-tight">{title}</DialogTitle>
-                <DialogDescription className="max-w-xl">{description}</DialogDescription>
+                {/* Regra 28 do redesign: sem subtítulo que explica a tela. Na entrada e na troca de perfil
+                    o texto fica só para leitor de tela; na ação sensível ele diz a consequência e aparece. */}
+                <DialogDescription className={cn("max-w-xl", mode !== "sensitive" && "sr-only")}>{description}</DialogDescription>
               </DialogHeader>
 
-              <div className="mt-4 flex max-h-[min(26dvh,15rem)] flex-wrap justify-center gap-3 overflow-y-auto overscroll-contain p-1">
+              {/* Duas colunas de cartões até lg: com três, em janelas de 768 a 1023 px o cartão ficava com
+                  106 px e os nomes quebravam no meio da palavra. */}
+              <div ref={listaPerfisRef} className="relative mt-4 flex max-h-[min(26dvh,15rem)] flex-wrap justify-center gap-3 overflow-y-auto overscroll-contain p-1 md:grid md:max-h-[min(52dvh,22rem)] md:grid-cols-2 md:content-start md:gap-2 lg:grid-cols-3">
                 {profiles.map((profile) => {
                   const isSelected = String(profile.id) === selectedProfileId;
                   const isCurrent = profile.id === activeProfileId && unlocked;
@@ -284,6 +341,7 @@ export function ProfileSessionDialog({
                   // computador mantém o próprio avatar e só precisa ativá-lo neste.
                   const neverSetUp = pendingHere && Boolean(profile.onboarding_pendente);
                   const look = profileAppearance(profile);
+                  const rotulo = neverSetUp ? "Primeiro acesso" : pendingHere ? "Ativar neste computador" : securityRoleLabel(profile.role);
                   return (
                     <button
                       key={profile.id}
@@ -291,7 +349,7 @@ export function ProfileSessionDialog({
                       aria-pressed={isSelected}
                       onClick={() => onSelectProfile(String(profile.id))}
                       className={cn(
-                        "flex w-[176px] flex-col items-center gap-2.5 rounded-2xl border-2 px-2 pb-3 pt-3 transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "flex w-[176px] flex-col items-center gap-2 rounded-2xl border-2 px-2 pb-3 pt-3 md:w-auto transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         isSelected ? "border-primary bg-acc-soft/40" : "border-transparent hover:bg-muted",
                       )}
                     >
@@ -303,9 +361,12 @@ export function ProfileSessionDialog({
                         <ProfileAvatar icon={look.icon} color={look.color} size="lg" pending={neverSetUp} />
                       </span>
                       <span className="flex w-full min-w-0 flex-col items-center gap-0.5">
-                        <span className="block w-full break-words text-center text-[15px] font-semibold" title={profile.nome}>{profile.nome}</span>
-                        <span className="block w-full truncate text-center text-xs text-muted-foreground">
-                          {neverSetUp ? "Primeiro acesso" : pendingHere ? "Ativar neste computador" : securityRoleLabel(profile.role)}
+                        {/* Quebra só entre palavras (e depois de "_"); no máximo duas linhas, com reticências e o nome
+                            inteiro no title. Quebrar no meio da palavra fica como último recurso, para uma
+                            palavra maior que o cartão inteiro. */}
+                        <span className="line-clamp-2 w-full break-words text-center text-[15px] font-semibold" title={profile.nome}>{nomeComQuebras(profile.nome)}</span>
+                        <span className="block w-full truncate text-center text-xs text-muted-foreground" title={rotulo}>
+                          {rotulo}
                         </span>
                         {isCurrent && <span className="mt-1 rounded-full bg-status-ok/15 px-2 py-0.5 text-[11px] font-medium text-status-ok">Perfil atual</span>}
                         {!keyringBlocked && !pendingHere && !profile.pin_configured && (
@@ -318,8 +379,9 @@ export function ProfileSessionDialog({
                   );
                 })}
               </div>
+              </div>
 
-              <div className="mt-6 flex w-full flex-col items-center gap-4 text-center">
+              <div className="mt-6 flex w-full flex-col items-center gap-4 text-center md:mt-0 md:justify-center md:rounded-2xl md:bg-muted/50 md:p-5">
                 {keyringBlocked && (
                   <div role="alert" className="flex flex-col items-center gap-2 rounded-lg border border-status-wait/40 bg-warning/10 px-4 py-3 text-sm text-status-wait">
                     <p>O cofre de senhas do sistema está bloqueado ou indisponível. Desbloqueie-o e tente de novo.</p>
@@ -438,9 +500,9 @@ export function ProfileSessionDialog({
                 </div>
 
                 {(canRecoverWithCode || (onForgotPassword && mode !== "selector")) && (
-                  <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                  <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 md:flex-col md:items-start">
                     {canRecoverWithCode && selectedProfile && (
-                      <Button variant="link" type="button" onClick={() => onFirstAccess!(selectedProfile.id, true)} className="h-auto px-0 text-sm text-primary">
+                      <Button variant="link" type="button" onClick={() => onFirstAccess!(selectedProfile.id, true)} className="h-auto whitespace-normal px-0 text-left text-sm text-primary">
                         Esqueci meu PIN: tenho um código do administrador
                       </Button>
                     )}
@@ -452,7 +514,7 @@ export function ProfileSessionDialog({
                   </div>
                 )}
               </div>
-            </>
+            </div>
           )}
           {mode === "startup" && versao && (
             <p className="mt-6 text-center text-xs text-muted-foreground">Versão {versao} · banco conectado</p>
