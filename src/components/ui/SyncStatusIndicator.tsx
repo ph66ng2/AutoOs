@@ -59,7 +59,7 @@ export function SyncStatusIndicator({ alwaysShow = false }: SyncStatusIndicatorP
       <Tooltip>
         <TooltipTrigger asChild>
           <div
-            className="inline-flex items-center gap-1.5 text-xs cursor-default"
+            className="inline-flex items-center gap-2 text-xs cursor-default"
             role="status"
             aria-live="polite"
             aria-label={config.srLabel}

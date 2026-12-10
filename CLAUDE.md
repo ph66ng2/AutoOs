@@ -53,3 +53,14 @@ Regras:
 7. Mudança de uma linha: faça direto, sem subagente.
 8. Antes de executar qualquer plano com mais de uma fatia, mostre as fatias ao usuário e espere a confirmação dele. Não delegue para `executor-sonnet` sem o OK.
 9. Não use o alias `opusplan`: ele põe as edições no Sonnet.
+
+## Hooks
+
+`.claude/settings.json` registra um hook **Stop** que roda `.claude/hooks/checagem-rapida.sh` ao fim de cada resposta (timeout de 600 s):
+
+- `.rs`, `Cargo.toml` ou `Cargo.lock` alterados em `src-tauri/` → `cargo check` em `src-tauri` (igual ao job `test-rust` do CI).
+- `.ts`/`.tsx` de `src/` (sem `*.test.*`/`*.spec.*`, que o `tsconfig` exclui), `package*.json` ou `tsconfig*.json` alterados → `npm run lint`.
+
+"Alterado" é o que `git diff HEAD` e os arquivos não rastreados mostram. Se a checagem falha, o hook sai com código 2 e devolve os primeiros erros para o Claude corrigir. Com `stop_hook_active` ele não bloqueia de novo, então não entra em laço. Fica em silêncio quando nada relevante mudou, quando o mesmo conteúdo já passou (impressão digital em `.git/…/autoos-checagem-rapida`), quando faltam `cargo` ou `node_modules` e quando a falha é de ambiente (toolchain antigo, lib do sistema, rede, tempo esgotado): só bloqueia erro com posição no código, `error TS` ou manifesto inválido. O hook não substitui o "Antes de terminar" do AGENTS.md (testes, clippy, `scripts/pre-qa-check.sh`).
+
+Não há hook PostToolUse: `cargo check`/`tsc` a cada edição custariam mais que o que ganham.

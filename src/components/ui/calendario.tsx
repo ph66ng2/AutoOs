@@ -220,7 +220,7 @@ export function Calendario({
       </div>
 
       {atalhos.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5 border-t pt-2.5">
+        <div className="mt-2 flex flex-wrap gap-2 border-t pt-3">
           {atalhos.map((atalho) => {
             const bloqueado = foraDoLimite(parseISO(atalho.iso));
             return (
@@ -229,7 +229,7 @@ export function Calendario({
                 type="button"
                 disabled={bloqueado}
                 onClick={() => onEscolher(atalho.iso)}
-                className="h-7 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-rapida hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                className="h-7 rounded-lg border px-3 text-xs font-medium transition-colors duration-rapida hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
               >
                 {atalho.rotulo}
               </button>
