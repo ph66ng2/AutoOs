@@ -32,6 +32,7 @@ async fn main() -> Result<()> {
     let pool = db::init_database()
         .await
         .context("failed to init database for concurrency integration")?;
+    criar_empresa_de_teste(&pool).await?;
     let suffix = Utc::now().format("%Y%m%d%H%M%S").to_string();
     let mut cleanup = CleanupState {
         previous_default_id: current_default_profile_id(&pool).await?,
@@ -46,6 +47,11 @@ async fn main() -> Result<()> {
         let profile_id = create_temporary_profile(&pool, &suffix).await?;
         cleanup.profile_id = Some(profile_id);
         set_default_profile(&pool, profile_id).await?;
+        // `configure_sensitive_pin` só age sobre o perfil selecionado nesta instância
+        // (não há mais fallback para o `is_default`): seleciona o temporário, que não tem PIN.
+        auth::set_active_security_profile(profile_id, String::new(), None)
+            .await
+            .map_err(|error| anyhow!("failed to select temporary concurrency profile: {}", error))?;
 
         auth::configure_sensitive_pin("2468".to_string(), None)
             .await
@@ -153,16 +159,18 @@ async fn create_temporary_profile(pool: &PgPool, suffix: &str) -> Result<i32> {
     let permissions = serde_json::to_string(&vec![
         auth::PERMISSION_FINANCIAL_ACTIONS.to_string(),
         auth::PERMISSION_STOCK_CONTROL.to_string(),
+        auth::PERMISSION_MANAGE_PROFILES.to_string(),
     ])
     .context("failed to serialize concurrency profile permissions")?;
 
     sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ($1, 'OPERADOR', $2, true, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, atualizado_em)
+         VALUES ($1, 'OPERADOR', $2, true, false, false, (SELECT id FROM empresas WHERE email = $3), NOW())
          RETURNING id",
     )
     .bind(format!("P1 Concurrency {}", suffix))
     .bind(permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(pool)
     .await
     .context("failed to create concurrency profile")
@@ -563,5 +571,30 @@ async fn cleanup_state(pool: &PgPool, cleanup: CleanupState) -> Result<()> {
             .context("failed to restore previous default profile")?;
     }
 
+    remover_empresa_de_teste(pool).await?;
+    Ok(())
+}
+
+const EMPRESA_EMAIL: &str = "p1-concurrency-integration@example.test";
+
+/// Perfis só entram no login e na recuperação se a empresa estiver ativa: o perfil temporário
+/// nasce nesta empresa, removida na limpeza (e antes de cada execução, caso a anterior tenha caído).
+async fn remover_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
+async fn criar_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    remover_empresa_de_teste(pool).await?;
+    sqlx::query("INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')")
+        .bind("Empresa de teste (p1_concurrency_integration)")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao criar a empresa de teste")?;
     Ok(())
 }

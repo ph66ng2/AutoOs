@@ -16,6 +16,7 @@ import { FiltroDeStatus, PilulaFiltro, type OpcaoFiltroStatus } from "@/componen
 import { menuVenda } from "@/components/vendas/menu-venda";
 import { useNavigate } from "react-router-dom";
 import { Input } from "@/components/ui/input";
+import { DateIsoInput } from "@/components/ui/date-iso-input";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useOrcamentosInsumos } from "@/hooks/useOrcamentosInsumos";
@@ -86,6 +87,9 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
   const [busca, setBusca] = useEstadoLembrado("vendas:busca", "");
   const [status, setStatus] = useEstadoLembrado<StatusOrcamentoInsumos | "TODOS">("vendas:status", "TODOS");
   const [pagina, setPagina] = useEstadoLembrado("vendas:pagina", 1);
+  // Período pela data de registro (dia YYYY-MM-DD, vazio = sem limite); lembrado como a busca.
+  const [de, setDe] = useEstadoLembrado("vendas:periodo:de", "");
+  const [ate, setAte] = useEstadoLembrado("vendas:periodo:ate", "");
   const [orcamentoId, setOrcamentoId] = useState<number | null>(null);
   const [acaoInicial, setAcaoInicial] = useState<AcaoInicialOrcamentoInsumos | null>(null);
   const { ensureSensitiveAccess, hasPermission, status: sessao } = useSensitiveAccess();
@@ -101,6 +105,8 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
   const minhasLigado = soMinhas && perfilId != null;
   const { orcamentos, total, contagens, minhasTotal, loading, error, recarregar, destaques: destaquesAoVivo } = useOrcamentosInsumos({
     busca: busca.trim() || undefined,
+    criadoDe: de || null,
+    criadoAte: ate || null,
     status,
     page: pagina,
     criadoPor: minhasLigado ? perfilId : null,
@@ -112,9 +118,9 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
   useDeslizeDaLista(tabelaAoVivoRef, destaquesAoVivo);
   useDeslizeDaLista(cartoesAoVivoRef, destaquesAoVivo);
   const totalGeral = contagemPorStatus?.reduce((soma, c) => soma + c.total, 0);
-  const filtrando = Boolean(busca.trim()) || status !== "TODOS" || minhasLigado;
+  const filtrando = Boolean(busca.trim()) || status !== "TODOS" || minhasLigado || Boolean(de || ate);
 
-  usePrimeiraPaginaAoFiltrar([busca, status, minhasLigado], () => setPagina(1));
+  usePrimeiraPaginaAoFiltrar([busca, status, minhasLigado, de, ate], () => setPagina(1));
   useEffect(() => {
     if (loading) return;
     setPagina((atual) => Math.min(atual, paginas));
@@ -123,7 +129,7 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
   async function abrirNovo() {
     const liberado = await ensureSensitiveAccess({
       title: "Novo orçamento de insumos",
-      description: "Informe o PIN para criar um orçamento de venda de insumos.",
+      description: "Informe o PIN para criar o orçamento.",
       permission: SENSITIVE_PERMISSIONS.FINANCIAL_ACTIONS,
     });
     if (!liberado) return;
@@ -165,7 +171,7 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
   const listaVazia = !error && (totalGeral !== undefined ? totalGeral === 0 : !loading && orcamentos.length === 0 && !filtrando);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-secao">
       {/* Na lista vazia o botão fica só no centro, junto da explicação. */}
       {renderCabecalho ? renderCabecalho(listaVazia ? null : botaoNovo) : !listaVazia && botaoNovo && <div className="flex justify-end">{botaoNovo}</div>}
 
@@ -175,11 +181,8 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
             <span aria-hidden="true" className="mb-4 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-acc-soft text-acc-soft-foreground">
               <Package className="h-5 w-5" />
             </span>
-            <p className="text-lg font-bold">Nenhuma venda de insumos ainda</p>
-            <p className="mt-2 max-w-md text-sm text-muted-foreground">
-              Orçamento de etiquetas, ribbons e peças para um cliente, sem equipamento em manutenção. O estoque só
-              baixa quando o orçamento é aprovado; cancelar um aprovado devolve os itens.
-            </p>
+            <p className="text-lg font-bold">Nenhuma venda ainda</p>
+            <p className="mt-2 max-w-md text-sm text-muted-foreground">Faça orçamento para consumíveis em estoque.</p>
             {botaoNovo && <div className="mt-5">{botaoNovo}</div>}
           </CardContent>
         </Card>
@@ -228,6 +231,30 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
             )}
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-muted-foreground">Registrados</span>
+            <DateIsoInput
+              aria-label="Registrados a partir de"
+              value={de}
+              max={ate || undefined}
+              onValueChange={setDe}
+              className="h-10"
+            />
+            <span className="text-sm text-muted-foreground" aria-hidden="true">até</span>
+            <DateIsoInput
+              aria-label="Registrados até"
+              value={ate}
+              min={de || undefined}
+              onValueChange={setAte}
+              className="h-10"
+            />
+            {(de || ate) && (
+              <Button variant="ghost" size="sm" className="text-primary" onClick={() => { setDe(""); setAte(""); }}>
+                Limpar período
+              </Button>
+            )}
+          </div>
+
           {error ? (
             <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-status-bad/30 bg-status-bad-bg px-4 py-3">
               <div className="text-sm">
@@ -247,7 +274,7 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
                     Limpar busca
                   </Button>
                 )}
-                <Button variant="ghost" size="sm" className="text-primary" onClick={() => { setBusca(""); setStatus("TODOS"); }}>
+                <Button variant="ghost" size="sm" className="text-primary" onClick={() => { setBusca(""); setStatus("TODOS"); setDe(""); setAte(""); }}>
                   Ver todos
                 </Button>
               </div>

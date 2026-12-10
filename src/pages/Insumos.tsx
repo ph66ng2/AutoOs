@@ -374,7 +374,7 @@ export default function Insumos() {
   const mostrarValor = resumo?.valorEstoque != null && hasPermission(SENSITIVE_PERMISSIONS.VIEW_EXPENSES);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-secao">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <h1 className="text-[26px] font-bold leading-tight tracking-tight">Insumos e peças</h1>
         <div className="flex items-center gap-2">
@@ -465,12 +465,7 @@ export default function Insumos() {
           ) : produtos.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <Package className="h-16 w-16 mx-auto mb-4 opacity-20" />
-              <p className="text-lg font-medium mb-1">Nenhum insumo/peça encontrado</p>
-              <p className="text-sm">
-                {busca || categoriaFiltro !== "TODOS" || apenasEstoqueBaixo
-                  ? "Tente ajustar os filtros"
-                  : "Clique em 'Novo item' para cadastrar"}
-              </p>
+              <p className="text-lg font-medium mb-1">{busca || categoriaFiltro !== "TODOS" || apenasEstoqueBaixo ? "Nenhum item encontrado" : "Nenhum item cadastrado"}</p>
             </div>
           ) : (
             <>
@@ -581,14 +576,13 @@ export default function Insumos() {
         salvando={salvando}
         onSubmit={onSubmit}
       />
-      <EscolherItemDialog
-        open={escolherItemAberto}
+      {escolherItemAberto && <EscolherItemDialog
         onOpenChange={setEscolherItemAberto}
         onEscolher={(produto) => {
           setEscolherItemAberto(false);
           void abrirMovimentacao(produto, "ENTRADA");
         }}
-      />
+      />}
       <InsumosMovimentacaoDialog
         open={movDialogOpen}
         onOpenChange={(aberto) => {

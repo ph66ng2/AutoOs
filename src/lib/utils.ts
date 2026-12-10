@@ -10,7 +10,20 @@
  * ╚══════════════════════════════════════════════════════════════╝
  */
 import { type ClassValue, clsx } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
+
+/**
+ * Tokens da régua de espaço (tailwind.config.js › theme.extend.spacing).
+ * Sem declará-los aqui, o tailwind-merge não sabe que `p-borda` e `p-0`
+ * disputam a mesma propriedade e mantém as duas classes; aí vence a ordem
+ * do CSS gerado e o ajuste pedido pela tela (`p-0`, `gap-0`, `space-y-0`…)
+ * é ignorado. Mantenha esta lista igual às chaves do tailwind.config.js.
+ */
+export const TOKENS_DE_ESPACO = ["junto", "grupo", "borda", "secao"] as const
+
+const twMerge = extendTailwindMerge({
+  extend: { theme: { spacing: [...TOKENS_DE_ESPACO] } },
+})
 
 /**
  * Combina classes CSS condicionalmente com merge do Tailwind.

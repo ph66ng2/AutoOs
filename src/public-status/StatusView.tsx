@@ -10,12 +10,15 @@ export const STEPS = ["Recebido", "Em verificação", "Aguardando aprovação", 
 export const TITULO_EM_PREPARACAO = "Orçamento em preparação";
 export const ORIENTACAO_EM_PREPARACAO = "A equipe está preparando o orçamento. Assim que ele for publicado, aparece aqui.";
 
+/** Título público de AGUARDANDO_APROVACAO (`supabase/functions/_shared/status-copy.ts`). */
+export const TITULO_AGUARDANDO_RESPOSTA = "O orçamento aguarda sua resposta";
+
 export const TITLE_STAGE: Record<string, { index: number; tone: string; deviation?: string }> = {
   "Recebemos seu equipamento": { index: 0, tone: "blue" },
   "Estamos analisando seu equipamento": { index: 1, tone: "indigo" },
   "Análise concluída": { index: 1, tone: "indigo" },
   [TITULO_EM_PREPARACAO]: { index: 2, tone: "indigo" },
-  "O orçamento aguarda sua resposta": { index: 2, tone: "amber" },
+  [TITULO_AGUARDANDO_RESPOSTA]: { index: 2, tone: "amber" },
   "O prazo do orçamento terminou": { index: 2, tone: "amber" },
   "Orçamento aprovado": { index: 3, tone: "teal" },
   "Serviço em andamento": { index: 3, tone: "teal" },

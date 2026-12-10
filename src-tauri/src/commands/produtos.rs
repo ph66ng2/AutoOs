@@ -182,67 +182,57 @@ pub async fn resumo_estoque(segundo_plano: Option<bool>) -> Result<ResumoEstoque
     resumo_estoque_on_pool(&pool, empresa_id, ver_valor).await
 }
 
+// Um snapshot para todos os cartões, em uma só ida ao banco após resolver a empresa.
+const SQL_RESUMO_ESTOQUE: &str = "
+    WITH categorias AS (
+        SELECT categoria, COUNT(*) AS total,
+               COUNT(*) FILTER (WHERE quantidade_estoque < quantidade_minima) AS abaixo_minimo,
+               SUM(GREATEST(COALESCE(quantidade_estoque, 0), 0) * COALESCE(preco_custo, 0)) AS valor
+          FROM produtos WHERE empresa_id = $1 AND ativo = true
+         GROUP BY categoria
+    ), estoque AS (
+        SELECT COALESCE(SUM(total), 0)::BIGINT AS total_itens,
+               COALESCE(SUM(abaixo_minimo), 0)::BIGINT AS abaixo_minimo,
+               CASE WHEN $2 THEN COALESCE(SUM(valor), 0)::FLOAT8 END AS valor_estoque,
+               COALESCE(jsonb_agg(jsonb_build_object('categoria', categoria, 'total', total)
+                                  ORDER BY categoria), '[]'::jsonb) AS por_categoria
+          FROM categorias
+    ), saidas AS (
+        SELECT COUNT(*) AS saidas_mes, COUNT(*) FILTER (WHERE origem = 'MANUTENCAO') AS saidas_mes_os
+          FROM movimentacoes_estoque
+         WHERE empresa_id = $1 AND tipo = 'SAIDA' AND data_hora >= date_trunc('month', CURRENT_TIMESTAMP)
+    ), vendas_por_status AS (
+        SELECT status, COUNT(*) AS total FROM orcamentos_insumos WHERE empresa_id = $1 GROUP BY status
+    ), vendas AS (
+        SELECT COALESCE(SUM(total) FILTER (WHERE status IN ('RASCUNHO', 'ENVIADO', 'APROVADO')), 0)::BIGINT AS orcamentos_abertos,
+               COALESCE(jsonb_agg(to_jsonb(vendas_por_status) ORDER BY status), '[]'::jsonb) AS orcamentos_por_status
+          FROM vendas_por_status
+    )
+    SELECT estoque.*, saidas.*, vendas.*,
+           (SELECT COUNT(*) FROM equipamentos WHERE empresa_id = $1 AND status = 'AGUARDANDO_PECA') AS aguardando_peca
+      FROM estoque CROSS JOIN saidas CROSS JOIN vendas";
+
 pub async fn resumo_estoque_on_pool(pool: &PgPool, empresa_id: i32, ver_valor: bool) -> Result<ResumoEstoque, String> {
-    let map = super::operator_errors::mapear_erro_sql;
-    let por_categoria = sqlx::query_as::<_, ContagemCategoriaEstoque>(
-        "SELECT categoria, COUNT(*) AS total FROM produtos
-         WHERE empresa_id = $1 AND ativo = true
-         GROUP BY categoria ORDER BY categoria",
-    )
-    .bind(empresa_id)
-    .fetch_all(pool)
-    .await
-    .map_err(map)?;
-    let estoque = sqlx::query(
-        "SELECT COUNT(*) FILTER (WHERE quantidade_estoque < quantidade_minima) AS abaixo_minimo,
-                COALESCE(SUM(GREATEST(COALESCE(quantidade_estoque, 0), 0) * COALESCE(preco_custo, 0)), 0)::FLOAT8 AS valor_estoque
-         FROM produtos WHERE empresa_id = $1 AND ativo = true",
-    )
-    .bind(empresa_id)
-    .fetch_one(pool)
-    .await
-    .map_err(map)?;
-    let saidas = sqlx::query(
-        "SELECT COUNT(*) AS saidas_mes, COUNT(*) FILTER (WHERE origem = 'MANUTENCAO') AS saidas_mes_os
-         FROM movimentacoes_estoque
-         WHERE empresa_id = $1 AND tipo = 'SAIDA' AND data_hora >= date_trunc('month', CURRENT_TIMESTAMP)",
-    )
-    .bind(empresa_id)
-    .fetch_one(pool)
-    .await
-    .map_err(map)?;
-    let aguardando_peca = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM equipamentos WHERE empresa_id = $1 AND status = 'AGUARDANDO_PECA'",
-    )
-    .bind(empresa_id)
-    .fetch_one(pool)
-    .await
-    .map_err(map)?;
-    let orcamentos_por_status = sqlx::query_as::<_, ContagemStatusOrcamento>(
-        "SELECT status, COUNT(*) AS total FROM orcamentos_insumos WHERE empresa_id = $1 GROUP BY status",
-    )
-    .bind(empresa_id)
-    .fetch_all(pool)
-    .await
-    .map_err(map)?;
-    let orcamentos_abertos = orcamentos_por_status
-        .iter()
-        .filter(|c| matches!(c.status.as_str(), "RASCUNHO" | "ENVIADO" | "APROVADO"))
-        .map(|c| c.total)
-        .sum();
-    let campo = |nome: &str| -> Result<i64, String> { estoque.try_get::<i64, _>(nome).map_err(|e| e.to_string()) };
-    let abaixo_minimo = campo("abaixo_minimo")?;
-    let valor_estoque: f64 = estoque.try_get("valor_estoque").map_err(|e| e.to_string())?;
+    let linha = sqlx::query(SQL_RESUMO_ESTOQUE)
+        .bind(empresa_id)
+        .bind(ver_valor)
+        .fetch_one(pool)
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)?;
+    let por_categoria: sqlx::types::Json<Vec<ContagemCategoriaEstoque>> =
+        linha.try_get("por_categoria").map_err(|e| e.to_string())?;
+    let orcamentos_por_status: sqlx::types::Json<Vec<ContagemStatusOrcamento>> =
+        linha.try_get("orcamentos_por_status").map_err(|e| e.to_string())?;
     Ok(ResumoEstoque {
-        total_itens: por_categoria.iter().map(|c| c.total).sum(),
-        por_categoria,
-        abaixo_minimo,
-        aguardando_peca,
-        valor_estoque: ver_valor.then_some(valor_estoque),
-        saidas_mes: saidas.try_get("saidas_mes").map_err(|e| e.to_string())?,
-        saidas_mes_os: saidas.try_get("saidas_mes_os").map_err(|e| e.to_string())?,
-        orcamentos_abertos,
-        orcamentos_por_status,
+        total_itens: linha.try_get("total_itens").map_err(|e| e.to_string())?,
+        por_categoria: por_categoria.0,
+        abaixo_minimo: linha.try_get("abaixo_minimo").map_err(|e| e.to_string())?,
+        aguardando_peca: linha.try_get("aguardando_peca").map_err(|e| e.to_string())?,
+        valor_estoque: linha.try_get("valor_estoque").map_err(|e| e.to_string())?,
+        saidas_mes: linha.try_get("saidas_mes").map_err(|e| e.to_string())?,
+        saidas_mes_os: linha.try_get("saidas_mes_os").map_err(|e| e.to_string())?,
+        orcamentos_abertos: linha.try_get("orcamentos_abertos").map_err(|e| e.to_string())?,
+        orcamentos_por_status: orcamentos_por_status.0,
     })
 }
 
@@ -996,6 +986,46 @@ mod tests {
             .connect(separado.as_str())
             .await
             .unwrap_or_else(|error| panic!("não foi possível abrir o schema de teste: {error}"))
+    }
+
+    #[tokio::test]
+    async fn resumo_estoque_preserva_isolamento_e_permissao_no_qa_local() {
+        if std::env::var_os("AUTOOS_TEST_RESUMO_ESTOQUE_LOCAL").is_none() {
+            return;
+        }
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(5470)
+            .username("postgres")
+            .database("qa_fixo")
+            .options([("default_transaction_read_only", "on")]);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let (empresa, total, baixos, valor) = sqlx::query_as::<_, (i32, i64, i64, f64)>(
+            "SELECT empresa_id, COUNT(*), COUNT(*) FILTER (WHERE quantidade_estoque < quantidade_minima),
+                    SUM(GREATEST(COALESCE(quantidade_estoque, 0), 0) * COALESCE(preco_custo, 0))::FLOAT8
+               FROM produtos WHERE ativo AND empresa_id IS NOT NULL
+              GROUP BY empresa_id ORDER BY COUNT(*) DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let resumo = resumo_estoque_on_pool(&pool, empresa, true).await.unwrap();
+        assert_eq!(resumo.total_itens, total);
+        assert_eq!(resumo.abaixo_minimo, baixos);
+        assert_eq!(resumo.valor_estoque, Some(valor));
+        assert_eq!(resumo.por_categoria.iter().map(|c| c.total).sum::<i64>(), total);
+        let oculto = resumo_estoque_on_pool(&pool, empresa, false).await.unwrap();
+        assert_eq!(oculto.total_itens, total);
+        assert_eq!(oculto.valor_estoque, None);
+        let vazio = resumo_estoque_on_pool(&pool, -1, false).await.unwrap();
+        assert_eq!(vazio.total_itens, 0);
+        assert_eq!(vazio.aguardando_peca, 0);
+        assert_eq!(vazio.saidas_mes, 0);
+        assert!(vazio.por_categoria.is_empty() && vazio.orcamentos_por_status.is_empty());
     }
 
     /// Pagina Insumos pelos dois comandos que compartilham o mesmo SQL.

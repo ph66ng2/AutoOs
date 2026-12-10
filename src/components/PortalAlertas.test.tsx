@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { EVENTO_ALERTAS_PORTAL, PortalAlertasSino, encaixePainelNotificacoes, visualDoAlerta } from "@/components/PortalAlertas";
 import { __resetErrosRegistrados } from "@/lib/error-log";
 import { notificarErro } from "@/hooks/useNotification";
@@ -64,6 +64,32 @@ describe("PortalAlertasSino", () => {
     mocks.marcar.mockResolvedValue(1);
   });
   afterEach(() => vi.useRealTimers());
+
+  it("trocar de tela não relê avisos nem contagens do portal", async () => {
+    let irPara: ((caminho: string) => void) | undefined;
+    function Navegador() {
+      const navigate = useNavigate();
+      irPara = (caminho) => navigate(caminho);
+      return null;
+    }
+    // Como no Layout: o sino fica fora das rotas filhas e continua montado ao navegar.
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Routes>
+          <Route path="*" element={<><PortalAlertasSino /><Navegador /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByRole("button", { name: "Notificações: 1 aviso(s) não lido(s)" });
+    await waitFor(() => expect(mocks.listar).toHaveBeenCalled());
+    const antes = { contar: mocks.contar.mock.calls.length, avisos: mocks.avisos.mock.calls.length, listar: mocks.listar.mock.calls.length };
+    await act(async () => { irPara?.("/gastos"); });
+    await act(async () => { irPara?.("/equipamentos"); });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mocks.contar.mock.calls.length).toBe(antes.contar);
+    expect(mocks.avisos.mock.calls.length).toBe(antes.avisos);
+    expect(mocks.listar.mock.calls.length).toBe(antes.listar);
+  });
 
   it("mostra o contador e abre o painel com não lidos e histórico", async () => {
     renderSino();
@@ -206,6 +232,7 @@ describe("PortalAlertasSino", () => {
     expect(visualDoAlerta({ tipo: "RESPOSTA_RECEBIDA", decisao: "APROVAR" }).chip).toContain("status-work");
     expect(visualDoAlerta({ tipo: "EFETIVACAO_FALHOU", decisao: "APROVAR" }).erro).toBe(true);
     expect(visualDoAlerta({ tipo: "NEGOCIACAO_SOLICITADA" }).chip).toContain("acc-soft");
+    expect(visualDoAlerta({ tipo: "WHATSAPP_RECEBIDO" }).chip).toContain("acc-soft");
   });
 
   it("'Ver' no aviso marca o alerta como lido, abre o atendimento e avisa a lista de equipamentos", async () => {

@@ -4,7 +4,7 @@
  */
 export function TeclaNoBotao({ tecla }: { tecla: string }) {
   return (
-    <span aria-hidden="true" className="ml-1.5 hidden text-xs font-normal opacity-70 md:inline">
+    <span aria-hidden="true" className="ml-2 hidden text-xs font-normal opacity-70 md:inline">
       ({tecla})
     </span>
   );

@@ -24,6 +24,7 @@ import {
   Headphones,
   Hourglass,
   MailX,
+  MessageCircle,
   MessageCircleQuestion,
   MessagesSquare,
   RotateCcw,
@@ -90,6 +91,8 @@ export function visualDoAlerta(alerta: Pick<AlertaPortal, "tipo" | "decisao">): 
       return { Icone: MessagesSquare, ...CONVERSA };
     case "DUVIDA_RECEBIDA":
       return { Icone: MessageCircleQuestion, ...CONVERSA };
+    case "WHATSAPP_RECEBIDO":
+      return { Icone: MessageCircle, ...CONVERSA };
     case "CORRECAO_SOLICITADA":
       return { Icone: RotateCcw, ...AMBAR };
     case "CODIGO_NAO_ENTREGUE":
@@ -223,10 +226,15 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
   const errosAbertos = useRef<string[]>([]);
   errosAbertos.current = erros.filter((item) => !item.lido).map((item) => item.id);
 
+  // `navigate` muda de identidade a cada troca de tela (o sino está no <Routes> do Layout, fora
+  // do roteador com dados). Pela ref, `verificar` fica estável e trocar de tela não relê avisos e
+  // contagens do portal (antes eram 3 a 4 comandos disputando o pool a cada navegação).
+  const navegar = useRef(navigate);
+  navegar.current = navigate;
   const abrirAtendimento = useCallback((equipamentoId: number) => {
     setAberto(false);
-    navigate("/equipamentos", { state: { equipamentoId } });
-  }, [navigate]);
+    navegar.current("/equipamentos", { state: { equipamentoId } });
+  }, []);
 
   /** Avisos internos: contam no sino; os que aparecem depois da primeira consulta viram aviso rápido. */
   const verificarAvisos = useCallback(async () => {
@@ -269,8 +277,8 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
     void db.marcarAvisosLidos([aviso.chave]).then(() => verificarAvisos()).catch(() => undefined);
     const destino = destinoDoAviso(aviso);
     setAberto(false);
-    if (destino) navigate(destino.path, destino.state ? { state: destino.state } : undefined);
-  }, [navigate, verificarAvisos]);
+    if (destino) navegar.current(destino.path, destino.state ? { state: destino.state } : undefined);
+  }, [verificarAvisos]);
   const abrirAvisoRef = useRef(abrirAviso);
   abrirAvisoRef.current = abrirAviso;
 

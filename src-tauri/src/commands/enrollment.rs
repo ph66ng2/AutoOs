@@ -20,7 +20,7 @@ const CODE_CHARSET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 12;
 
 /// Default empresa_id for single-tenant (BMITAG).
-const DEFAULT_EMPRESA_ID: &str = "00000000-0000-0000-0000-000000000001";
+pub(crate) const DEFAULT_EMPRESA_ID: &str = "00000000-0000-0000-0000-000000000001";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SupabaseConfig {
@@ -174,6 +174,15 @@ pub async fn generate_enrollment_code() -> Result<String, String> {
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn validate_enrollment_code(code: String) -> Result<serde_json::Value, String> {
+    validar_codigo_de_matricula(code, |_| Ok(())).await
+}
+
+/// Igual a `validate_enrollment_code`, mas `aceitar` recebe a empresa do código ANTES de ele ser
+/// marcado como usado: se recusar, o código continua válido.
+pub(crate) async fn validar_codigo_de_matricula(
+    code: String,
+    aceitar: impl Fn(&serde_json::Value) -> Result<(), String>,
+) -> Result<serde_json::Value, String> {
     let config = get_supabase_config()?;
     let code = code.trim().to_uppercase();
 
@@ -259,6 +268,7 @@ pub async fn validate_enrollment_code(code: String) -> Result<serde_json::Value,
             };
 
             let empresa_id = entry["empresa_id"].clone();
+            aceitar(&empresa_id)?;
 
             let patch_url = format!(
                 "{}/rest/v1/enrollment_codes?id=eq.{}",

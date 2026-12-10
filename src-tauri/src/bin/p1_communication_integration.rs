@@ -40,6 +40,7 @@ struct KeyringBackup {
 struct CleanupState {
     previous_default_id: Option<i32>,
     profile_id: Option<i32>,
+    empresa_id: Option<i32>,
     keyring_backup: KeyringBackup,
 }
 
@@ -67,7 +68,10 @@ async fn main() -> Result<()> {
     cleanup.previous_default_id = current_default_profile_id(&pool).await?;
 
     let run_result: Result<()> = async {
-        let profile_id = create_temporary_profile(&pool).await?;
+        // Perfil sem empresa ativa não é utilizável: o perfil temporário nasce numa empresa ativa própria.
+        let empresa_id = create_temporary_company(&pool).await?;
+        cleanup.empresa_id = Some(empresa_id);
+        let profile_id = create_temporary_profile(&pool, empresa_id).await?;
         cleanup.profile_id = Some(profile_id);
         set_default_profile(&pool, profile_id).await?;
 
@@ -242,19 +246,32 @@ async fn current_default_profile_id(pool: &PgPool) -> Result<Option<i32>> {
     .context("failed to read current default profile")
 }
 
-async fn create_temporary_profile(pool: &PgPool) -> Result<i32> {
+async fn create_temporary_company(pool: &PgPool) -> Result<i32> {
+    let sufixo = Utc::now().format("%Y%m%d%H%M%S%3f");
+    sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo') RETURNING id",
+    )
+    .bind(format!("P1 Communication Empresa {}", sufixo))
+    .bind(format!("p1-communication-{}@example.test", sufixo))
+    .fetch_one(pool)
+    .await
+    .context("failed to create temporary communication company")
+}
+
+async fn create_temporary_profile(pool: &PgPool, empresa_id: i32) -> Result<i32> {
     let permissions = serde_json::to_string(&vec![
         auth::PERMISSION_COMMUNICATION_SETTINGS.to_string(),
     ])
     .context("failed to serialize temp profile permissions")?;
 
     sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ($1, 'OPERADOR', $2, true, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
+         VALUES ($1, 'OPERADOR', $2, true, false, $3, NOW())
          RETURNING id",
     )
     .bind(format!("P1 Communication {}", Utc::now().format("%Y%m%d%H%M%S")))
     .bind(permissions)
+    .bind(empresa_id)
     .fetch_one(pool)
     .await
     .context("failed to create temporary communication profile")
@@ -283,6 +300,14 @@ async fn cleanup_state(pool: &PgPool, cleanup: CleanupState) -> Result<()> {
         if let Ok(entry) = Entry::new(KEYRING_SERVICE, &format!("{}{}", PROFILE_KEYRING_PREFIX, profile_id)) {
             let _ = entry.delete_password();
         }
+    }
+
+    if let Some(empresa_id) = cleanup.empresa_id {
+        sqlx::query("DELETE FROM empresas WHERE id = $1")
+            .bind(empresa_id)
+            .execute(pool)
+            .await
+            .context("failed to delete temporary communication company")?;
     }
 
     if let Some(previous_default_id) = cleanup.previous_default_id {

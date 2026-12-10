@@ -6,6 +6,7 @@ const TITULO_POR_TIPO: Record<string, string> = {
   ORCAMENTO: "Orçamento enviado",
   PRONTO: "Aviso de equipamento pronto",
   LEMBRETE: "Lembrete enviado",
+  RESPOSTA_CLIENTE: "Resposta do cliente",
 };
 
 function diaMes(valor?: string) {

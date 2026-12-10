@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Controller, type Control, type SubmitHandler, type UseFormHandleSubmit, type UseFormRegister } from "react-hook-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TabsContent } from "@/components/ui/tabs";
@@ -188,10 +188,10 @@ export function ConfiguracoesTabIntegracoes({
                   name="use_tls"
                   control={control}
                   render={({ field }) => (
-                    <Checkbox checked={field.value} onCheckedChange={(value) => field.onChange(!!value)} disabled={!smtpEditUnlocked || saving} />
+                    <Switch id="smtp-tls" label="Usar TLS/STARTTLS" checked={field.value} onCheckedChange={field.onChange} disabled={!smtpEditUnlocked || saving} />
                   )}
                 />
-                <Label>Usar TLS/STARTTLS</Label>
+                <Label htmlFor="smtp-tls">Usar TLS/STARTTLS</Label>
               </div>
 
               {status && (

@@ -4,5 +4,9 @@ verify_jwt = false
 [functions.envio-whatsapp]
 verify_jwt = false
 
+# A Meta não envia JWT: a função confere X-Hub-Signature-256 com WHATSAPP_APP_SECRET.
+[functions.whatsapp-webhook]
+verify_jwt = false
+
 [functions.portal-cliente]
 verify_jwt = false

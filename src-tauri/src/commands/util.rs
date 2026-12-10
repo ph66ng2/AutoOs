@@ -6,7 +6,8 @@
 //! ╚══════════════════════════════════════════════════════════════╝
 
 use crate::commands::auth::{
-    record_security_event, require_permission, require_sensitive_access, PERMISSION_MANAGE_PROFILES,
+    confirm_authenticated_profile_pin, record_security_event, require_active_session_company_id,
+    require_permission, require_sensitive_access, SecurityProfileSummary, PERMISSION_MANAGE_PROFILES,
 };
 use crate::db::{get_pool, known_migrations, validate_connected_migration_history};
 use base64::Engine;
@@ -18,7 +19,7 @@ use sqlx::FromRow;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -95,6 +96,7 @@ pub struct PostgresBackupToolsStatus {
     pub host: Option<String>,
     pub port: Option<u16>,
     pub backup_directory: String,
+    pub exige_pin: bool,
     pub pg_dump_available: bool,
     pub pg_restore_available: bool,
     pub psql_available: bool,
@@ -611,16 +613,6 @@ fn command_available(command_name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn summarize_stderr(stderr: &[u8]) -> String {
-    let message = String::from_utf8_lossy(stderr).replace(['\r', '\n'], " ");
-    let trimmed = message.trim();
-    if trimmed.is_empty() {
-        return "sem detalhes adicionais retornados pelo pg_dump".to_string();
-    }
-
-    trimmed.chars().take(300).collect()
-}
-
 fn normalize_restore_file_path(file_path: &str) -> Result<PathBuf, String> {
     let trimmed = file_path.trim();
     if trimmed.is_empty() {
@@ -797,14 +789,14 @@ fn gravar_exportacao_csv_com(
         let _ = fs::remove_file(&temp);
         return Err(erro_arquivo(e));
     }
-    let publicado = publicar_exportacao(&temp, &directory, &filename, stem);
+    let publicado = publicar_exportacao(&temp, &directory, &filename, stem, "csv");
     let _ = fs::remove_file(&temp);
     publicado
 }
 
 /// Dá ao temporário completo o primeiro nome livre (`lista.csv`, `lista (2).csv`…) sem
 /// substituir nenhum arquivo existente.
-fn publicar_exportacao(temp: &Path, directory: &Path, filename: &str, stem: &str) -> Result<PathBuf, String> {
+fn publicar_exportacao(temp: &Path, directory: &Path, filename: &str, stem: &str, extension: &str) -> Result<PathBuf, String> {
     let erro_arquivo = |e| format!("Erro ao salvar exportação: {e}");
     let mut path = directory.join(filename);
     let mut numero = 2u64;
@@ -828,7 +820,7 @@ fn publicar_exportacao(temp: &Path, directory: &Path, filename: &str, stem: &str
                     Err(e) if e.kind() == ErrorKind::NotFound => {}
                     Err(e) => return Err(erro_arquivo(e)),
                 }
-                path.set_file_name(format!("{stem} ({numero}).csv"));
+                path.set_file_name(format!("{stem} ({numero}).{extension}"));
                 numero += 1;
             }
             Err(e) => return Err(erro_arquivo(e)),
@@ -854,6 +846,57 @@ mod testes_exportacao_csv {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn nomes_pdf_confinam_unix_e_windows_e_preservam_acentos() {
+        for invalido in [
+            "", "../fora.pdf", "sub/arquivo.pdf", "/tmp/fora.pdf", "C:fora.pdf",
+            r"C:\fora.pdf", r"\\servidor\arquivo.pdf", r"sub\arquivo.pdf",
+            "arquivo.pdf:fluxo", "CON.pdf", "nul .pdf", "LPT².pdf", "arquivo.pdf.", "a\nb.pdf",
+        ] {
+            assert!(nome_pdf(invalido).is_err(), "{invalido:?}");
+        }
+        assert_eq!(nome_pdf("Orçamento São João").unwrap(), "Orçamento São João.pdf");
+        assert_eq!(nome_pdf("Orçamento São João.PDF").unwrap(), "Orçamento São João.PDF");
+        assert_eq!(nome_pdf("arquivo.txt").unwrap(), "arquivo.txt.pdf");
+    }
+
+    #[test]
+    fn exportacao_pdf_preserva_arquivos_alheios_e_atualiza_pdf_do_autoos() {
+        let documents = PastaTeste::nova();
+        let directory = documents.0.join(AUTOOS_ORDERS_DIR);
+        fs::create_dir(&directory).unwrap();
+        let nome = "OrdemServico_7_São João.pdf";
+        let fixture = b"%PDF-1.3\nxref\nstartxref\n9\n%%EOF";
+        let novo = b"%PDF-1.3\n% versao nova\nxref\nstartxref\n22\n%%EOF";
+        let path = gravar_pdf(&documents.0, &directory, nome, fixture).unwrap();
+        assert_eq!(path, directory.join(nome));
+        assert_eq!(gravar_pdf(&documents.0, &directory, nome, novo).unwrap(), path);
+        assert!(fs::read(&path).unwrap().starts_with(b"%PDF-1.3\n% vers"));
+        fs::write(&path, fixture).unwrap();
+        let renomeado = gravar_pdf(&documents.0, &directory, nome, novo).unwrap();
+        assert_eq!(renomeado, directory.join("OrdemServico_7_São João (2).pdf"));
+        assert_eq!(fs::read(&path).unwrap(), fixture);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exportacao_pdf_recusa_diretorio_e_arquivo_redirecionados() {
+        use std::os::unix::fs::symlink;
+        let documents = PastaTeste::nova();
+        let fora = PastaTeste::nova();
+        let directory = documents.0.join(AUTOOS_ORDERS_DIR);
+        let externo = fora.0.join("arquivo.pdf");
+        fs::write(&externo, b"original").unwrap();
+        symlink(&fora.0, &directory).unwrap();
+        assert!(gravar_pdf(&documents.0, &directory, "arquivo.pdf", b"novo").is_err());
+        fs::remove_file(&directory).unwrap();
+        fs::create_dir(&directory).unwrap();
+        symlink(&externo, directory.join("arquivo.pdf")).unwrap();
+        assert!(pdf_existente(&directory.join("arquivo.pdf")).is_err());
+        assert!(gravar_pdf(&documents.0, &directory, "arquivo.pdf", b"novo").is_err());
+        assert_eq!(fs::read(&externo).unwrap(), b"original");
     }
 
     #[test]
@@ -992,6 +1035,121 @@ pub async fn remover_anexo_email_temp(path: String) -> Result<(), String> {
     Ok(())
 }
 
+fn nome_pdf(nome: &str) -> Result<String, String> {
+    let invalido = || "Informe apenas um nome de arquivo PDF válido, sem diretórios.".to_string();
+    if nome.is_empty()
+        || nome.contains("..")
+        || nome.starts_with(' ')
+        || nome.ends_with([' ', '.'])
+        || nome.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err(invalido());
+    }
+    let base = nome.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let porta_reservada = base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    if base.is_empty() || porta_reservada
+        || matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+    {
+        return Err(invalido());
+    }
+    if Path::new(nome).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+        Ok(nome.to_string())
+    } else {
+        Ok(format!("{nome}.pdf"))
+    }
+}
+
+fn pasta_pdf_confinada(documents: &Path, directory: &Path) -> Result<PathBuf, String> {
+    let erro = |e| format!("Não foi possível acessar a pasta do PDF: {e}");
+    recusar_link_exportacao(&fs::symlink_metadata(directory).map_err(erro)?)?;
+    let root = fs::canonicalize(documents).map_err(erro)?;
+    let parent = fs::canonicalize(directory).map_err(erro)?;
+    if parent.parent() != Some(root.as_path()) || !parent.is_dir() {
+        return Err("A pasta do PDF está fora da pasta de documentos.".to_string());
+    }
+    Ok(parent)
+}
+
+fn pdf_existente(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            recusar_link_exportacao(&metadata)?;
+            Ok(metadata.is_file())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Erro ao consultar PDF: {e}")),
+    }
+}
+
+// O comentário fica após a tabela de referências, preservando os offsets e o %%EOF.
+const MARCA_EXPORTACAO_PDF: &[u8] = b"% AutoOS export\n";
+
+fn inicio_rodape_pdf(bytes: &[u8]) -> Option<usize> {
+    if !bytes.trim_ascii_end().ends_with(b"%%EOF") {
+        return None;
+    }
+    let inicio = bytes.len().saturating_sub(128);
+    bytes[inicio..].windows(b"\nstartxref".len()).rposition(|janela| janela == b"\nstartxref")
+        .map(|pos| inicio + pos + 1)
+}
+
+fn pdf_exportado_pelo_autoos(path: &Path) -> std::io::Result<bool> {
+    let mut file = fs::File::open(path)?;
+    let tamanho = file.metadata()?.len();
+    let mut header = [0; 5];
+    if tamanho < header.len() as u64 {
+        return Ok(false);
+    }
+    file.read_exact(&mut header)?;
+    if &header != b"%PDF-" {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(tamanho.saturating_sub(128)))?;
+    let mut rodape = Vec::new();
+    file.take(128).read_to_end(&mut rodape)?;
+    Ok(inicio_rodape_pdf(&rodape).is_some_and(|pos| rodape[..pos].ends_with(MARCA_EXPORTACAO_PDF)))
+}
+
+fn gravar_pdf(documents: &Path, directory: &Path, nome: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let nome = nome_pdf(nome)?;
+    let parent = pasta_pdf_confinada(documents, directory)?;
+    let path = parent.join(&nome);
+    let erro = |e| format!("Erro ao salvar PDF: {e}");
+    let rodape = inicio_rodape_pdf(bytes).filter(|_| bytes.starts_with(b"%PDF-"));
+    let substituir = rodape.is_some() && pdf_existente(&path)? && pdf_exportado_pelo_autoos(&path).map_err(erro)?;
+    let temp = parent.join(format!(".{}.pdf.tmp", uuid::Uuid::new_v4()));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(erro)?;
+    let gravado = (|| {
+        if let Some(pos) = rodape {
+            file.write_all(&bytes[..pos])?;
+            file.write_all(MARCA_EXPORTACAO_PDF)?;
+            file.write_all(&bytes[pos..])?;
+        } else {
+            file.write_all(bytes)?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    let publicado = gravado.map_err(erro).and_then(|()| {
+        if substituir {
+            fs::rename(&temp, &path).map_err(erro)?;
+            return Ok(path);
+        }
+        publicar_exportacao(&temp, &parent, &nome, &nome[..nome.len() - 4], "pdf")
+    });
+    let _ = fs::remove_file(&temp);
+    publicado.map(|path| directory.join(path.file_name().expect("PDF publicado com nome de arquivo")))
+}
+
+fn caminho_documento_pdf(nome: &str) -> Result<PathBuf, String> {
+    let nome = nome_pdf(nome)?;
+    let directory = resolve_document_directory(&nome)?;
+    pasta_pdf_confinada(&default_documents_directory()?, &directory)?;
+    // O Explorer recebe o caminho normal, sem o prefixo de caminho estendido.
+    Ok(directory.join(nome))
+}
+
 /// Salva PDF da Ordem de Serviço em Documents/Ordens de Servico
 /// e tenta abrir o gerenciador de arquivos com o arquivo selecionado.
 /// Se `nome_arquivo` for fornecido, usa esse nome em vez de gerar um timestamped.
@@ -1017,12 +1175,7 @@ pub async fn salvar_ordem_servico_pdf(bytes: Vec<u8>, empresa_nome: Option<Strin
         )
     };
 
-    let file_path = default_orders_directory()?.join(&file_name);
-
-    fs::write(&file_path, &bytes).map_err(|e| {
-        error!("Erro ao salvar ordem de serviço: {}", e);
-        format!("Erro ao salvar ordem de serviço: {}", e)
-    })?;
+    let file_path = gravar_pdf(&default_documents_directory()?, &default_orders_directory()?, &file_name, &bytes)?;
 
     if let Err(reveal_error) = reveal_file_in_manager(&file_path) {
         error!("{}", reveal_error);
@@ -1059,12 +1212,7 @@ pub async fn salvar_orcamento_pdf(bytes: Vec<u8>, empresa_nome: Option<String>, 
         )
     };
 
-    let file_path = default_quotes_directory()?.join(&file_name);
-
-    fs::write(&file_path, &bytes).map_err(|e| {
-        error!("Erro ao salvar orçamento: {}", e);
-        format!("Erro ao salvar orçamento: {}", e)
-    })?;
+    let file_path = gravar_pdf(&default_documents_directory()?, &default_quotes_directory()?, &file_name, &bytes)?;
 
     if let Err(reveal_error) = reveal_file_in_manager(&file_path) {
         error!("{}", reveal_error);
@@ -1091,17 +1239,14 @@ fn resolve_document_directory(nome_arquivo: &str) -> Result<PathBuf, String> {
 /// Check if a document exists in the appropriate Documents subdirectory.
 #[tauri::command]
 pub async fn verificar_documento_existe(nome_arquivo: String) -> Result<bool, String> {
-    let dir = resolve_document_directory(&nome_arquivo)?;
-    let path = dir.join(&nome_arquivo);
-    Ok(path.exists())
+    pdf_existente(&caminho_documento_pdf(&nome_arquivo)?)
 }
 
 /// Open an existing document in the file manager.
 #[tauri::command]
 pub async fn abrir_documento(nome_arquivo: String) -> Result<String, String> {
-    let dir = resolve_document_directory(&nome_arquivo)?;
-    let path = dir.join(&nome_arquivo);
-    if !path.exists() {
+    let path = caminho_documento_pdf(&nome_arquivo)?;
+    if !pdf_existente(&path)? {
         return Err("Documento não encontrado".to_string());
     }
     reveal_file_in_manager(&path).map_err(|e| e.to_string())?;
@@ -1372,11 +1517,7 @@ pub async fn salvar_relatorio_status_pdf(bytes: Vec<u8>, empresa_nome: Option<St
         created_at.format("%Y-%m-%d_%H-%M-%S")
     );
 
-    let file_path = default_status_reports_directory()?.join(file_name);
-    fs::write(&file_path, &bytes).map_err(|e| {
-        error!("Erro ao salvar relatório de status: {}", e);
-        format!("Erro ao salvar relatório de status: {}", e)
-    })?;
+    let file_path = gravar_pdf(&default_documents_directory()?, &default_status_reports_directory()?, &file_name, &bytes)?;
 
     if let Err(reveal_error) = reveal_file_in_manager(&file_path) {
         error!("{}", reveal_error);
@@ -1388,14 +1529,192 @@ pub async fn salvar_relatorio_status_pdf(bytes: Vec<u8>, empresa_nome: Option<St
     Ok(path_str)
 }
 
+const ERRO_ADMIN_PLATAFORMA: &str =
+    "Backup e restauração completos do banco compartilhado exigem o administrador da plataforma.";
+const ERRO_ESCOPO_BACKUP: &str =
+    "Não foi possível confirmar o escopo do banco para backup e restauração.";
+
+async fn consultar_autorizacao_backup(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_id: i32,
+    empresa_id: i32,
+) -> Result<bool, String> {
+    use sqlx::Acquire;
+
+    // O savepoint permite consultar a concessão mesmo se a contagem falhar.
+    let mut contagem = tx.begin().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+    let empresas = match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM empresas")
+        .fetch_one(&mut *contagem)
+        .await
+    {
+        Ok(total) => {
+            contagem.commit().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+            Some(total)
+        }
+        Err(_) => {
+            contagem.rollback().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+            None
+        }
+    };
+    let administrador_da_empresa: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM security_profiles p
+            JOIN empresas e ON e.id = p.empresa_id
+            WHERE p.id = $1 AND p.ativo AND p.role = 'ADMIN'
+              AND e.id = $2 AND LOWER(e.status) = 'ativo'
+        )",
+    )
+    .bind(profile_id)
+    .bind(empresa_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| ERRO_ESCOPO_BACKUP)?;
+
+    if !administrador_da_empresa {
+        return Err("Backup e restauração completos exigem um perfil Administrador ativo da empresa da sessão.".into());
+    }
+    if empresas == Some(1) {
+        return Ok(false);
+    }
+
+    let concedido = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT 1 FROM autoos_privado.administradores_plataforma a
+            JOIN security_profiles p ON p.id = a.profile_id
+            WHERE a.profile_id = $1 AND a.empresa_id = $2 AND p.pin_required
+        )",
+    )
+    .bind(profile_id)
+    .bind(empresa_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|erro| {
+        if erro.as_database_error().and_then(|e| e.code()).as_deref() == Some("42P01") {
+            format!("{ERRO_ADMIN_PLATAFORMA} A autorização da plataforma ainda não foi instalada.")
+        } else {
+            format!("{ERRO_ADMIN_PLATAFORMA} Não foi possível verificar a concessão.")
+        }
+    })?;
+    if !concedido {
+        return Err(ERRO_ADMIN_PLATAFORMA.into());
+    }
+    Ok(true)
+}
+
+/// Compara o destino do pool com o da URL entregue ao pg_dump/pg_restore:
+/// host (sem diferenciar maiúsculas nem ponto final), porta, banco e usuário.
+/// Conexão por socket Unix nunca confere (fail-closed).
+fn destino_confere(
+    url: &sqlx::postgres::PgConnectOptions,
+    pool: &sqlx::postgres::PgConnectOptions,
+) -> bool {
+    fn host(valor: &str) -> String {
+        valor.trim_end_matches('.').to_ascii_lowercase()
+    }
+    fn banco(opcoes: &sqlx::postgres::PgConnectOptions) -> &str {
+        opcoes.get_database().unwrap_or_else(|| opcoes.get_username())
+    }
+    url.get_socket().is_none()
+        && pool.get_socket().is_none()
+        && !url.get_host().is_empty()
+        && host(url.get_host()) == host(pool.get_host())
+        && url.get_port() == pool.get_port()
+        && banco(url) == banco(pool)
+        && url.get_username() == pool.get_username()
+}
+
+async fn autorizar_backup_integral(actor: &SecurityProfileSummary) -> Result<(String, bool), String> {
+    use sqlx::postgres::PgConnectOptions;
+    use std::str::FromStr;
+
+    if actor.role != "ADMIN" {
+        return Err("Backup e restauração completos exigem um perfil Administrador.".into());
+    }
+    let pool = get_pool().await?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    let database_url = current_database_url()?;
+    // O pool precisa falar com o mesmo destino entregue ao pg_dump/pg_restore.
+    let opcoes_url = PgConnectOptions::from_str(&database_url).map_err(|_| ERRO_ESCOPO_BACKUP)?;
+    if !destino_confere(&opcoes_url, &pool.connect_options()) {
+        return Err(ERRO_ESCOPO_BACKUP.into());
+    }
+    let exige_pin = tokio::time::timeout(Duration::from_secs(6), async {
+        // A transação nunca é confirmada: termina sempre em rollback (ou drop),
+        // então os SET LOCAL não chegam à conexão devolvida ao pool.
+        let mut tx = pool.begin().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx).await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        // Uma política que oculte outras empresas deve causar erro, nunca liberar a operação.
+        sqlx::raw_sql("SET LOCAL row_security = off; SET LOCAL search_path = pg_catalog, public, pg_temp")
+            .execute(&mut *tx).await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        let exige_pin = consultar_autorizacao_backup(&mut tx, actor.id, empresa_id).await?;
+        tx.rollback().await.map_err(|_| ERRO_ESCOPO_BACKUP)?;
+        Ok::<_, String>(exige_pin)
+    })
+    .await
+    .map_err(|_| "Tempo esgotado ao confirmar o escopo do banco para backup e restauração.".to_string())??;
+    conferir_sessao_backup(actor)?;
+    Ok((database_url, exige_pin))
+}
+
+fn conferir_sessao_backup(actor: &SecurityProfileSummary) -> Result<(), String> {
+    if require_permission(PERMISSION_MANAGE_PROFILES)?.id != actor.id {
+        return Err("O perfil ativo mudou. Inicie a operação novamente.".into());
+    }
+    Ok(())
+}
+
+fn pin_para_backup(exige_pin: bool, admin_pin: Option<&str>) -> Result<Option<&str>, String> {
+    if !exige_pin {
+        return Ok(None);
+    }
+    admin_pin.filter(|pin| !pin.trim().is_empty()).map(Some)
+        .ok_or_else(|| "Confirme o PIN do administrador para continuar.".into())
+}
+
+async fn autorizar_operacao_backup(
+    evento: &str,
+    admin_pin: Option<&str>,
+    confirmacao_restore: Option<&str>,
+) -> Result<(SecurityProfileSummary, String), String> {
+    let sessao = require_permission(PERMISSION_MANAGE_PROFILES);
+    let resultado = async {
+        let actor = sessao.as_ref().map_err(Clone::clone)?;
+        let (database_url, exige_pin) = autorizar_backup_integral(actor).await?;
+        if confirmacao_restore.is_some_and(|texto| !texto.trim().eq_ignore_ascii_case("RESTAURAR")) {
+            return Err("Digite RESTAURAR para confirmar a substituição da base atual.".into());
+        }
+        if let Some(pin) = pin_para_backup(exige_pin || confirmacao_restore.is_some(), admin_pin)? {
+            confirm_authenticated_profile_pin(actor, pin).await?;
+        }
+        conferir_sessao_backup(actor)?;
+        Ok((actor.clone(), database_url))
+    }
+    .await;
+    record_security_event(
+        evento,
+        sessao.as_ref().ok(),
+        if resultado.is_ok() { "Operação autorizada" } else { "Operação negada" },
+        resultado.is_ok(),
+    ).await;
+    if let Ok((actor, _)) = &resultado {
+        if let Err(erro) = conferir_sessao_backup(actor) {
+            record_security_event(evento, Some(actor), "Sessão mudou antes da execução", false).await;
+            return Err(erro);
+        }
+    }
+    resultado
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn obter_status_ferramentas_backup_postgres() -> Result<PostgresBackupToolsStatus, String> {
-    require_permission(PERMISSION_MANAGE_PROFILES)?;
-    build_backup_tools_status().await
+    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
+    let (_, exige_pin) = autorizar_backup_integral(&actor).await?;
+    build_backup_tools_status(exige_pin).await
 }
 
-async fn build_backup_tools_status() -> Result<PostgresBackupToolsStatus, String> {
+async fn build_backup_tools_status(exige_pin: bool) -> Result<PostgresBackupToolsStatus, String> {
     let database_url = current_database_url()?;
     let parsed = parse_database_url(&database_url)?;
     let backup_directory = default_backup_directory()?;
@@ -1405,6 +1724,7 @@ async fn build_backup_tools_status() -> Result<PostgresBackupToolsStatus, String
         host: parsed.host,
         port: parsed.port,
         backup_directory: backup_directory.to_string_lossy().to_string(),
+        exige_pin,
         pg_dump_available: command_available("pg_dump"),
         pg_restore_available: command_available("pg_restore"),
         psql_available: command_available("psql"),
@@ -1413,9 +1733,10 @@ async fn build_backup_tools_status() -> Result<PostgresBackupToolsStatus, String
 
 #[tauri::command]
 #[instrument(skip_all)]
-pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
-    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
-    let database_url = current_database_url()?;
+pub async fn gerar_backup_postgres(admin_pin: Option<String>) -> Result<PostgresBackupResult, String> {
+    let (actor, database_url) = autorizar_operacao_backup(
+        "BACKUP_GENERATE_ATTEMPT", admin_pin.as_deref(), None,
+    ).await?;
     let parsed = parse_database_url(&database_url)?;
     let backup_directory = default_backup_directory()?;
 
@@ -1433,22 +1754,23 @@ pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
     );
     let file_path = backup_directory.join(&file_name);
 
-    let output = Command::new("pg_dump")
+    let status = Command::new("pg_dump")
         .arg("--format=custom")
+        .arg("--exclude-table-data=autoos_privado.administradores_plataforma")
         .arg("--no-owner")
         .arg("--no-privileges")
         .arg("--file")
         .arg(&file_path)
         .arg("--dbname")
         .arg(&database_url)
+        .stderr(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("Falha ao iniciar pg_dump: {}", e))?;
 
-    if !output.status.success() {
-        let stderr = summarize_stderr(&output.stderr);
-        let details = format!("Falha no backup do banco {}: {}", parsed.database_name, stderr);
-        record_security_event("BACKUP_GENERATE_FAILED", Some(&actor), details, false).await;
-        return Err(format!("Falha ao gerar backup PostgreSQL: {}", stderr));
+    if !status.status.success() {
+        let details = format!("pg_dump falhou com status {}", status.status);
+        record_security_event("BACKUP_GENERATE_FAILED", Some(&actor), details.clone(), false).await;
+        return Err(format!("Falha ao gerar backup PostgreSQL. {details}."));
     }
 
     let details = format!("Backup PostgreSQL gerado em {}", file_path.to_string_lossy());
@@ -1463,10 +1785,11 @@ pub async fn gerar_backup_postgres() -> Result<PostgresBackupResult, String> {
 
 #[tauri::command]
 #[instrument(skip_all)]
-pub async fn restaurar_backup_postgres(file_path: String) -> Result<PostgresRestoreResult, String> {
-    let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
-    let database_url = current_database_url()?;
-    let parsed = parse_database_url(&database_url)?;
+pub async fn restaurar_backup_postgres(file_path: String, confirmacao: String, admin_pin: String) -> Result<PostgresRestoreResult, String> {
+    let (actor, database_url) = autorizar_operacao_backup(
+        "BACKUP_RESTORE_ATTEMPT", Some(&admin_pin), Some(&confirmacao),
+    ).await?;
+    parse_database_url(&database_url)?;
     let restore_path = normalize_restore_file_path(&file_path)?;
     ensure_restore_path_in_backup_directory(&restore_path)?;
     let restore_tool = detect_restore_tool(&restore_path)?;
@@ -1480,8 +1803,9 @@ pub async fn restaurar_backup_postgres(file_path: String) -> Result<PostgresRest
         ));
     }
 
-    let output = if restore_tool == "pg_restore" {
+    let status = if restore_tool == "pg_restore" {
         Command::new("pg_restore")
+            .arg("--single-transaction")
             .arg("--clean")
             .arg("--if-exists")
             .arg("--no-owner")
@@ -1490,39 +1814,32 @@ pub async fn restaurar_backup_postgres(file_path: String) -> Result<PostgresRest
             .arg("--dbname")
             .arg(&database_url)
             .arg(&restore_path)
+            .stderr(std::process::Stdio::null())
             .output()
             .map_err(|e| format!("Falha ao iniciar pg_restore: {}", e))?
     } else {
         Command::new("psql")
             .arg("--no-psqlrc")
+            .arg("--single-transaction")
             .arg("--set")
             .arg("ON_ERROR_STOP=1")
             .arg("--dbname")
             .arg(&database_url)
             .arg("--file")
             .arg(&restore_path)
+            .stderr(std::process::Stdio::null())
             .output()
             .map_err(|e| format!("Falha ao iniciar psql: {}", e))?
     };
 
-    if !output.status.success() {
-        let stderr = summarize_stderr(&output.stderr);
-        let details = format!(
-            "Falha no restore do banco {} a partir de {}: {}",
-            parsed.database_name,
-            restore_path.to_string_lossy(),
-            stderr
-        );
-        record_security_event("BACKUP_RESTORE_FAILED", Some(&actor), details, false).await;
-        return Err(format!("Falha ao restaurar backup PostgreSQL: {}", stderr));
+    if !status.status.success() {
+        let details = format!("{} falhou com status {}", restore_tool, status.status);
+        record_security_event("BACKUP_RESTORE_FAILED", Some(&actor), details.clone(), false).await;
+        return Err(format!("Falha ao restaurar backup PostgreSQL. {details}."));
     }
 
     if let Err(error_value) = validate_connected_migration_history().await {
-        let details = format!(
-            "Restore concluído, mas o schema restaurado é incompatível em {}: {}",
-            parsed.database_name,
-            error_value
-        );
+        let details = "Restore concluído, mas o schema restaurado é incompatível.";
         record_security_event("BACKUP_RESTORE_FAILED", Some(&actor), details, false).await;
         return Err(format!(
             "Restore concluído, mas o schema restaurado é incompatível: {}",
@@ -1656,7 +1973,7 @@ pub(crate) async fn collect_local_support_status() -> Result<LocalSupportStatus,
     let schema_error = schema_snapshot.as_ref().err().cloned();
     let schema_status = schema_snapshot.ok();
 
-    let backup_snapshot = build_backup_tools_status().await;
+    let backup_snapshot = build_backup_tools_status(false).await;
     let backup_tools_error = backup_snapshot.as_ref().err().cloned();
     let backup_tools_status = backup_snapshot.ok();
 
@@ -1971,4 +2288,148 @@ pub async fn exportar_pacote_suporte_local() -> Result<LocalSupportBundleResult,
     )
     .await;
     Ok(result)
+}
+
+#[cfg(test)]
+mod testes_autorizacao_backup {
+    use super::{consultar_autorizacao_backup, destino_confere, pin_para_backup, ERRO_ADMIN_PLATAFORMA};
+    use sqlx::postgres::PgConnectOptions;
+    use sqlx::{Acquire, Connection, PgConnection};
+    use std::str::FromStr;
+
+    fn opcoes(url: &str) -> PgConnectOptions {
+        PgConnectOptions::from_str(url).unwrap()
+    }
+
+    #[test]
+    fn destino_do_pool_precisa_ser_o_da_url() {
+        let base = opcoes("postgres://u@db.exemplo.com:5432/app");
+        assert!(destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:5432/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@outro.exemplo.com:5432/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:6543/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com:5432/outro")));
+        assert!(!destino_confere(&base, &opcoes("postgres://v@db.exemplo.com:5432/app")));
+        assert!(destino_confere(&base, &opcoes("postgres://u@DB.Exemplo.COM./app")));
+        assert!(destino_confere(&base, &opcoes("postgres://u@db.exemplo.com/app")));
+        assert!(!destino_confere(&base, &opcoes("postgres://u@db.exemplo.com/app?host=/tmp")));
+    }
+
+    #[test]
+    fn backup_compartilhado_rejeita_pin_ausente() {
+        assert!(pin_para_backup(true, None).is_err());
+        assert!(pin_para_backup(true, Some(" ")).is_err());
+        assert_eq!(pin_para_backup(false, None), Ok(None));
+    }
+
+    #[test]
+    fn nenhum_comando_escreve_na_lista_de_administradores() {
+        fn verificar(diretorio: &std::path::Path) {
+            for entrada in std::fs::read_dir(diretorio).unwrap() {
+                let caminho = entrada.unwrap().path();
+                if caminho.is_dir() {
+                    verificar(&caminho);
+                } else if caminho.extension().is_some_and(|ext| ext == "rs") {
+                    let fonte = std::fs::read_to_string(&caminho).unwrap();
+                    // O SQL de preparação do teste abaixo não é código do aplicativo.
+                    let codigo = fonte.split("#[cfg(test)]\nmod testes_autorizacao_backup").next().unwrap();
+                    let sql = codigo.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+                    for acao in ["insert into", "update", "delete from", "truncate", "merge into"] {
+                        for esquema in ["", "public.", "autoos_privado."] {
+                            assert!(
+                                !sql.contains(&format!("{acao} {esquema}administradores_plataforma")),
+                                "Operação de escrita em {}",
+                                caminho.display(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        verificar(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    }
+
+    #[tokio::test]
+    async fn escopo_e_concessao_do_backup_integral() {
+        let Ok(url) = std::env::var("AUTOOS_FINANCAS_TEST_DATABASE_URL") else { return; };
+        assert!(url == "postgres://postgres@127.0.0.1:5470/qa_fixo", "Banco de teste não autorizado");
+        let mut connection = PgConnection::connect(&url).await.expect("Conexão local de QA");
+        let mut tx = Connection::begin(&mut connection).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE SCHEMA qa_autorizacao_backup_integral;
+             SET LOCAL search_path = pg_catalog, qa_autorizacao_backup_integral, pg_temp;
+             SET LOCAL row_security = off;
+             CREATE TABLE qa_autorizacao_backup_integral.empresas (id integer PRIMARY KEY, status text);
+             CREATE TABLE qa_autorizacao_backup_integral.security_profiles (
+                id integer PRIMARY KEY, empresa_id integer, role text, ativo boolean, pin_required boolean
+             );
+             CREATE TABLE qa_autorizacao_backup_integral.codigos_primeiro_acesso (
+                profile_id integer, usado_em timestamptz, revogado_em timestamptz
+             );
+             INSERT INTO empresas VALUES (1, 'ativo');
+             INSERT INTO security_profiles VALUES (1, 1, 'ADMIN', true, true), (2, 1, 'ADMIN', true, true),
+                (3, 2, 'ADMIN', true, true), (4, 1, 'CUSTOM', true, true), (5, 1, 'ADMIN', true, false);
+             INSERT INTO codigos_primeiro_acesso (profile_id) VALUES (1);",
+        ).execute(&mut *tx).await.unwrap();
+
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Ok(false));
+        assert!(consultar_autorizacao_backup(&mut tx, 4, 1).await.is_err());
+        sqlx::query("INSERT INTO empresas VALUES (2, 'ativo')").execute(&mut *tx).await.unwrap();
+        let mut savepoint = tx.begin().await.unwrap();
+        let erro = consultar_autorizacao_backup(&mut savepoint, 1, 1).await.unwrap_err();
+        assert!(erro.contains("ainda não foi instalada"));
+        savepoint.rollback().await.unwrap();
+
+        let migracao = include_str!("../../migrations/0066_administradores_plataforma.sql")
+            .replace("public.", "qa_autorizacao_backup_integral.");
+        for _ in 0..2 {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(migracao.as_str())).execute(&mut *tx).await.unwrap();
+        }
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Err(ERRO_ADMIN_PLATAFORMA.into()));
+
+        for perfil in [3, 4, 5] {
+            let mut savepoint = tx.begin().await.unwrap();
+            assert!(sqlx::query("INSERT INTO autoos_privado.administradores_plataforma (profile_id, empresa_id) VALUES ($1, 1)")
+                .bind(perfil).execute(&mut *savepoint).await.is_err());
+            savepoint.rollback().await.unwrap();
+        }
+
+        sqlx::query("INSERT INTO autoos_privado.administradores_plataforma (profile_id, empresa_id) VALUES (1, 1), (3, 2)")
+            .execute(&mut *tx).await.unwrap();
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Ok(true));
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 2, 1).await, Err(ERRO_ADMIN_PLATAFORMA.into()));
+        assert!(consultar_autorizacao_backup(&mut tx, 3, 1).await.is_err());
+        assert!(sqlx::query_scalar::<_, bool>("SELECT revogado_em IS NOT NULL FROM codigos_primeiro_acesso WHERE profile_id = 1")
+            .fetch_one(&mut *tx).await.unwrap());
+
+        let mut savepoint = tx.begin().await.unwrap();
+        assert!(sqlx::query("INSERT INTO codigos_primeiro_acesso (profile_id) VALUES (1)")
+            .execute(&mut *savepoint).await.is_err());
+        savepoint.rollback().await.unwrap();
+
+        // (a) Empresa da concessão diferente da do perfil: recusada.
+        let mut savepoint = tx.begin().await.unwrap();
+        assert!(sqlx::query("INSERT INTO autoos_privado.administradores_plataforma (profile_id, empresa_id) VALUES (2, 2)")
+            .execute(&mut *savepoint).await.is_err());
+        savepoint.rollback().await.unwrap();
+
+        // (b) Mudar a empresa de um perfil concedido é recusado (RESTRICT), não seguido.
+        let mut savepoint = tx.begin().await.unwrap();
+        let erro = sqlx::query("UPDATE security_profiles SET empresa_id = 2 WHERE id = 1")
+            .execute(&mut *savepoint).await.unwrap_err();
+        assert_eq!(erro.as_database_error().and_then(|e| e.code()).as_deref(), Some("23503"));
+        savepoint.rollback().await.unwrap();
+        assert_eq!(consultar_autorizacao_backup(&mut tx, 1, 1).await, Ok(true));
+
+        // (c) Excluir o perfil remove a concessão (CASCADE).
+        sqlx::query("DELETE FROM security_profiles WHERE id = 3").execute(&mut *tx).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM autoos_privado.administradores_plataforma WHERE profile_id = 3")
+                .fetch_one(&mut *tx).await.unwrap(),
+            0
+        );
+
+        sqlx::query("UPDATE security_profiles SET ativo = false WHERE id = 1").execute(&mut *tx).await.unwrap();
+        assert!(consultar_autorizacao_backup(&mut tx, 1, 1).await.is_err());
+        tx.rollback().await.unwrap();
+    }
 }

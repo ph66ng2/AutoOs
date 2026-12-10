@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import PublicStatusPage, { latestAcceptedPublicStatus } from "./PublicStatusPage";
 import { buscarStatusPublico } from "./api";
+import { areaFromHash, parseRoute } from "./portal-session";
 
 vi.mock("./api", () => ({
   buscarStatusPublico: vi.fn(),
@@ -109,6 +110,64 @@ describe("PublicStatusPage", () => {
 
     await screen.findByRole("heading", { name: "Estamos analisando seu equipamento" });
     expect(screen.queryByRole("region", { name: "Endereço para retirada" })).not.toBeInTheDocument();
+  });
+
+  it("em AGUARDANDO_APROVACAO mostra o convite para o login do portal e o WhatsApp para quem não tem senha", async () => {
+    vi.mocked(buscarStatusPublico).mockResolvedValue(response("O orçamento aguarda sua resposta"));
+
+    render(<PublicStatusPage />);
+
+    const bloco = await screen.findByRole("region", { name: "Responder ao orçamento" });
+    const entrar = within(bloco).getByRole("link", { name: "Entre no portal para ver e responder" });
+    expect(entrar).toHaveAttribute("href", "#/entrar");
+    expect(entrar).not.toHaveAttribute("target");
+    expect(areaFromHash(entrar.getAttribute("href")!)).toBe("portal");
+    expect(parseRoute(entrar.getAttribute("href")!)).toEqual({ kind: "entrar" });
+
+    const whatsapp = within(bloco).getByRole("link", { name: "Não tem senha? Fale com a equipe" });
+    expect(whatsapp).toHaveAttribute("href", "https://wa.me/5571981650801");
+    expect(whatsapp).toHaveAttribute("target", "_blank");
+    expect(whatsapp).toHaveAttribute("rel", "noopener noreferrer");
+    expect(within(bloco).queryByText(/disponível no Portal do Cliente/)).not.toBeInTheDocument();
+  });
+
+  it("o rodapé diz que o link não aprova orçamento e aponta o Portal do Cliente para responder", async () => {
+    vi.mocked(buscarStatusPublico).mockResolvedValue(response("Recebemos seu equipamento"));
+
+    render(<PublicStatusPage />);
+
+    await screen.findByRole("heading", { level: 1, name: "Recebemos seu equipamento" });
+    expect(screen.getByText(
+      "Este link mostra somente a etapa atual do atendimento e não permite aprovar orçamento nem alterar informações. Para responder ao orçamento, entre no Portal do Cliente.",
+    )).toBeInTheDocument();
+  });
+
+  it.each([
+    "Recebemos seu equipamento",
+    "Estamos analisando seu equipamento",
+    "Análise concluída",
+    "Orçamento aprovado",
+    "Orçamento não aprovado",
+    "Serviço em andamento",
+    "Aguardando peça",
+    "Pronto para retirada",
+    "Equipamento entregue",
+    "O prazo do orçamento terminou",
+    "Atendimento encerrado",
+    "Acompanhe o atendimento",
+  ])("não mostra o convite para o portal em \"%s\"", async (titulo) => {
+    vi.mocked(buscarStatusPublico).mockResolvedValue(
+      titulo === "Pronto para retirada"
+        ? { ...response(titulo), retirada: { nome: "BMI Tag", endereco: "Rua A, 10", mapsUrl: null } }
+        : response(titulo),
+    );
+
+    render(<PublicStatusPage />);
+
+    await screen.findByRole("heading", { level: 1, name: titulo });
+    expect(screen.queryByRole("region", { name: "Responder ao orçamento" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Entre no portal para ver e responder" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Não tem senha? Fale com a equipe" })).not.toBeInTheDocument();
   });
 
   it("remove o listener de hashchange ao desmontar", async () => {

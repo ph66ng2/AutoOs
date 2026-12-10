@@ -400,7 +400,7 @@ function Tutorial({ profile, permissions }: { profile: SecurityProfile; permissi
   const openTour = useCallback((kind: "completo" | "novidades") => requestTour(kind), []);
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-3xl space-y-secao">
       <Card>
         <CardContent className="flex flex-col gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
           <div>

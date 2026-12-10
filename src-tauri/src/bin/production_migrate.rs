@@ -8,8 +8,8 @@ use url::Url;
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
-const REQUIRED_PROMOTION_MIGRATIONS: [i64; 37] = [27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65];
-const EXPECTED_MIGRATION_COUNT: usize = 63;
+const REQUIRED_PROMOTION_MIGRATIONS: [i64; 40] = [27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 69];
+const EXPECTED_MIGRATION_COUNT: usize = 66;
 // Fonte única das versões reservadas, compartilhada com check-sqlx-migrations.mjs e verify-estoque-seed.sh.
 const RESERVED_MIGRATION_VERSIONS_FILE: &str = include_str!("../../../scripts/sqlx-reserved-migrations.txt");
 const LAST_REQUIRED_APPLIED_MIGRATION: i64 = 28;
@@ -219,7 +219,9 @@ mod tests {
 
     #[test]
     fn reserved_versions_come_from_the_shared_list() {
-        assert_eq!(reserved_migration_versions().unwrap(), vec![45, 46, 47]);
+        // Trava o conteúdo atual de scripts/sqlx-reserved-migrations.txt; ao reservar
+        // outra versão, atualize esta lista de propósito.
+        assert_eq!(reserved_migration_versions().unwrap(), vec![45, 46, 47, 68]);
     }
 
     #[test]

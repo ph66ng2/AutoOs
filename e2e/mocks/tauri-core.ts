@@ -1,3 +1,4 @@
+import { preparoDoStatus } from "./preparo-desbloqueio";
 /** Mock mínimo de IPC para Playwright; não substitui Tauri/PostgreSQL real. */
 const status = {
   pin_configured: true, unlocked: true, expires_at: null,
@@ -34,6 +35,7 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
     case "verificar_status_banco": return true as T;
     case "obter_erro_inicializacao_banco":
     case "tentar_reconectar_banco": return null as T;
+    case "preparar_desbloqueio": return preparoDoStatus(status) as T;
     case "get_sensitive_access_status":
     case "set_active_security_profile":
     case "unlock_sensitive_access": return status as T;
@@ -47,6 +49,10 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
     case "listar_equipamentos_cliente":
     case "listar_clientes":
     case "buscar_equipamentos_por_serial": return [] as T;
+    case "listar_historico_equipamentos_cliente":
+      return { nome: "Cliente de teste", total_aparelhos: 0, total_os: 0, total_servicos: 0, total_filtrado: 0, pagina: 1, por_pagina: 25, aparelhos: [] } as T;
+    case "listar_passagens_historico_cliente":
+      return { total: 0, pagina: 1, por_pagina: 25, passagens: [] } as T;
     case "listar_equipamentos_paginados":
     case "listar_clientes_paginados":
     case "listar_produtos_paginados":

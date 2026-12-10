@@ -89,11 +89,12 @@ async fn create_test_admin(pool: &sqlx::PgPool) -> Result<i32> {
         .await
         .context("Falha ao limpar perfil padrão anterior")?;
     let admin_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ('Test Auth Integration Admin', 'ADMIN', $1, true, true, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
+         VALUES ('Test Auth Integration Admin', 'ADMIN', $1, true, true, (SELECT id FROM empresas WHERE email = $2), NOW())
          RETURNING id",
     )
     .bind(&permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(&mut *tx)
     .await
     .context("Falha ao criar perfil admin de teste")?;
@@ -226,10 +227,11 @@ async fn test_first_pin_for_inactive_admin(pool: &sqlx::PgPool) -> Result<()> {
     let admin_id = create_test_admin(pool).await?;
     let permissions = serde_json::to_string(&vec![auth::PERMISSION_MANAGE_PROFILES.to_string()])?;
     let pending_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, atualizado_em)
-         VALUES ('Test Auth Integration Pending Admin', 'ADMIN', $1, true, false, false, NOW()) RETURNING id"
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, atualizado_em)
+         VALUES ('Test Auth Integration Pending Admin', 'ADMIN', $1, true, false, false, (SELECT id FROM empresas WHERE email = $2), NOW()) RETURNING id"
     )
     .bind(permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(pool)
     .await?;
 
@@ -265,11 +267,12 @@ async fn test_recovery_success_then_login(
 ) -> Result<()> {
     let permissions = serde_json::to_string(&vec![auth::PERMISSION_MANAGE_PROFILES.to_string()])?;
     let recovery_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ('Test Auth Integration Recovery Success', 'ADMIN', $1, true, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
+         VALUES ('Test Auth Integration Recovery Success', 'ADMIN', $1, true, false, (SELECT id FROM empresas WHERE email = $2), NOW())
          RETURNING id",
     )
     .bind(&permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(pool)
     .await
     .context("Falha ao criar perfil de recovery")?;
@@ -304,11 +307,12 @@ async fn test_recovery_wrong_creds_audit_logged(
 ) -> Result<()> {
     let permissions = serde_json::to_string(&vec![auth::PERMISSION_MANAGE_PROFILES.to_string()])?;
     let recovery_id: i32 = sqlx::query_scalar(
-        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, atualizado_em)
-         VALUES ('Test Auth Integration Recovery Failure', 'ADMIN', $1, true, false, NOW())
+        "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, empresa_id, atualizado_em)
+         VALUES ('Test Auth Integration Recovery Failure', 'ADMIN', $1, true, false, (SELECT id FROM empresas WHERE email = $2), NOW())
          RETURNING id",
     )
     .bind(&permissions)
+    .bind(EMPRESA_EMAIL)
     .fetch_one(pool)
     .await
     .context("Falha ao criar perfil de recovery")?;
@@ -353,6 +357,7 @@ async fn test_recovery_wrong_creds_audit_logged(
 #[tokio::main]
 async fn main() -> Result<()> {
     let pool = db::init_database().await.context("Falha ao inicializar PostgreSQL")?;
+    criar_empresa_de_teste(&pool).await?;
 
     let database_url = std::env::var("DATABASE_URL")
         .or_else(|_| {
@@ -374,6 +379,31 @@ async fn main() -> Result<()> {
 
     cleanup_test_data(&pool).await?;
 
+    remover_empresa_de_teste(&pool).await?;
     println!("TEST_AUTH_INTEGRATION_OK");
+    Ok(())
+}
+
+const EMPRESA_EMAIL: &str = "test-auth-integration@example.test";
+
+/// Perfis só entram no login e na recuperação se a empresa estiver ativa: o perfil temporário
+/// nasce nesta empresa, removida na limpeza (e antes de cada execução, caso a anterior tenha caído).
+async fn remover_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM empresas WHERE email = $1")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao remover a empresa de teste")?;
+    Ok(())
+}
+
+async fn criar_empresa_de_teste(pool: &sqlx::PgPool) -> Result<()> {
+    remover_empresa_de_teste(pool).await?;
+    sqlx::query("INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')")
+        .bind("Empresa de teste (test_auth_integration)")
+        .bind(EMPRESA_EMAIL)
+        .execute(pool)
+        .await
+        .context("Falha ao criar a empresa de teste")?;
     Ok(())
 }

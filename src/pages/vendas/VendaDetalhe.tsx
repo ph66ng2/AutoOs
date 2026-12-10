@@ -197,13 +197,13 @@ export default function VendaDetalhe() {
       onClick={() => navigate("/vendas")}
       className="inline-flex min-h-11 items-center gap-1 text-sm md:min-h-0 text-muted-foreground transition-colors duration-rapida hover:text-foreground"
     >
-      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> Vendas de insumos
+      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> Venda de consumíveis
     </button>
   );
 
   if (excluido) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-secao">
         {voltar}
         <p role="status" className="rounded-xl bg-muted px-4 py-3 text-sm">O orçamento {excluido} foi excluído.</p>
       </div>
@@ -211,7 +211,7 @@ export default function VendaDetalhe() {
   }
   if (loading && !venda) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-secao">
         {voltar}
         <CarregandoSkeleton rotulo="Carregando orçamento...">
           <SkeletonPagina><SkeletonTabela linhas={3} colunas={4} /></SkeletonPagina>
@@ -221,7 +221,7 @@ export default function VendaDetalhe() {
   }
   if (error || !venda) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-secao">
         {voltar}
         <p role="alert" className="rounded-xl border border-status-bad/30 bg-status-bad-bg px-4 py-3 text-sm text-status-bad">
           {error ?? "Orçamento não encontrado."}
@@ -293,7 +293,7 @@ export default function VendaDetalhe() {
     );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-secao">
       {voltar}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-3">

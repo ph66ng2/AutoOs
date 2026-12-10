@@ -159,6 +159,35 @@ export interface Equipamento {
   forma_pagamento_codigo?: FormaPagamentoCodigo | null;
 }
 
+export interface AparelhoHistorico {
+  chave: string;
+  marca: string;
+  modelo: string;
+  serial: string;
+  passagens: number;
+  servicos_feitos: number;
+  ultima_movimentacao: string;
+  status_atual: string;
+}
+
+export interface PaginaHistoricoCliente {
+  nome: string;
+  total_aparelhos: number;
+  total_os: number;
+  total_servicos: number;
+  total_filtrado: number;
+  pagina: number;
+  por_pagina: number;
+  aparelhos: AparelhoHistorico[];
+}
+
+export interface PaginaPassagensCliente {
+  total: number;
+  pagina: number;
+  por_pagina: number;
+  passagens: Array<Pick<Equipamento, "data_entrada" | "data_saida" | "status" | "defeito_relatado"> & { id: number }>;
+}
+
 /** Evento cronológico exibido no histórico operacional do equipamento. */
 export interface EquipamentoHistoricoEvento {
   tipo: "ETAPA" | "MUDANCA_STATUS" | "CORRECAO_STATUS";
@@ -422,7 +451,9 @@ export interface AlertaPortal {
     | "RESPOSTA_RECEBIDA" | "RESPOSTA_ALTERADA" | "RESPOSTA_CANCELADA"
     | "DECISAO_EFETIVADA" | "EFETIVACAO_FALHOU"
     | "NEGOCIACAO_SOLICITADA" | "CORRECAO_SOLICITADA" | "DUVIDA_RECEBIDA"
-    | "CODIGO_NAO_ENTREGUE";
+    | "CODIGO_NAO_ENTREGUE"
+    /** Mensagem do cliente no WhatsApp do envio central (webhook, 0069). */
+    | "WHATSAPP_RECEBIDO";
   titulo: string;
   detalhe?: string | null;
   criadoEm: string;
@@ -976,6 +1007,20 @@ export interface SensitiveAccessStatus {
   keyring_bloqueado?: boolean;
 }
 
+/**
+ * Leitura leve feita ao confirmar a tela de entrar (`preparar_desbloqueio`): o perfil ativo e se
+ * ele tem PIN neste computador, lidos na hora, sem o status completo.
+ */
+export interface PreparoDesbloqueio {
+  active_profile_id: number;
+  nome: string;
+  role: string;
+  pin_configured: boolean;
+  pin_required: boolean;
+  /** O cofre de senhas do sistema não respondeu: `pin_configured` é desconhecido. */
+  keyring_bloqueado: boolean;
+}
+
 export interface DatabaseMigrationStatus {
   version: number;
   description: string;
@@ -1000,6 +1045,7 @@ export interface PostgresBackupToolsStatus {
   host?: string | null;
   port?: number | null;
   backup_directory: string;
+  exige_pin: boolean;
   pg_dump_available: boolean;
   pg_restore_available: boolean;
   psql_available: boolean;
@@ -1126,26 +1172,6 @@ export interface GastoVariavelInput {
   categoria: GastosFixosCategoria;
   nota?: string;
   referencia_id?: number;
-}
-
-/**
- * Valor agregado por categoria (usado no resumo mensal).
- * Espelha a struct Rust `CategoriaValor`.
- */
-export interface CategoriaValor {
-  categoria: string;
-  valor: number;
-}
-
-/**
- * Resumo mensal de gastos (fixos + variáveis + por categoria).
- * Espelha a struct Rust `GastoResumoMensal`.
- */
-export interface GastoResumoMensal {
-  total_fixo: number;
-  total_variavel: number;
-  total_geral: number;
-  por_categoria: CategoriaValor[];
 }
 
 // ─── Checklist padrão ───────────────────────────────────
@@ -1350,6 +1376,9 @@ export interface FiltrosOrcamentosInsumos {
   page?: number;
   /** "Minhas": só os orçamentos criados por este perfil. */
   criado_por_profile_id?: number | null;
+  /** Período pela data de registro (YYYY-MM-DD), incluso nos dois limites. */
+  criado_de?: string | null;
+  criado_ate?: string | null;
 }
 
 /** Onde uma peça ainda é usada antes de ser excluída (inativada). */
@@ -1468,4 +1497,19 @@ export interface AbrirChamadoInput {
   relatorio_erro?: string | null;
   /** Prints em base64 (sem o prefixo data:), até 3. */
   imagens: { nome: string; base64: string }[];
+}
+
+/** Um mês de Finanças vindo do banco (resumo_financas_ano). `faturado` é nulo quando o perfil não tem empresa ativa. */
+export interface MesFinancasLido {
+  ano: number;
+  mes: number;
+  faturado: number | null;
+  variavel: number;
+}
+
+/** Abertura de Finanças numa só leitura (Rust: `carregar_financas`). */
+export interface CargaFinancas {
+  fixos: GastoFixo[];
+  variaveis: GastoVariavel[];
+  meses: MesFinancasLido[];
 }

@@ -3,12 +3,33 @@ import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { SensitiveAccessBadge, SensitiveAccessProvider, useSensitiveAccess } from "@/hooks/useSensitiveAccess";
+import { CounterSessionGate } from "@/components/CounterSessionGate";
 import type { SensitiveAccessStatus, SensitivePermission } from "@/types";
 
 const mockInvoke = vi.hoisted(() => vi.fn());
 
+/**
+ * Os testes mais antigos só simulam `get_sensitive_access_status`. Quando um teste não responde
+ * `preparar_desbloqueio`, ele é derivado do status simulado naquele momento (o mesmo que o
+ * backend leria). Os testes do login leve respondem `preparar_desbloqueio` explicitamente.
+ */
+async function invocarNoMock(cmd: string, args?: Record<string, unknown>) {
+  const resposta = await mockInvoke(cmd, args);
+  if (cmd !== "preparar_desbloqueio" || resposta != null) return resposta;
+  const status = (await mockInvoke("get_sensitive_access_status")) as SensitiveAccessStatus;
+  const ativo = status.profiles.find((profile) => profile.id === status.active_profile_id);
+  return {
+    active_profile_id: status.active_profile_id,
+    nome: ativo?.nome ?? "",
+    role: ativo?.role ?? "",
+    pin_configured: Boolean(ativo?.pin_configured),
+    pin_required: Boolean(ativo?.pin_required),
+    keyring_bloqueado: Boolean(status.keyring_bloqueado),
+  };
+}
+
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (...args: unknown[]) => mockInvoke(...args),
+  invoke: (cmd: string, args?: Record<string, unknown>) => invocarNoMock(cmd, args),
 }));
 
 const EMPTY_STATUS: SensitiveAccessStatus = {
@@ -50,6 +71,72 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
   function captureHook(h: ReturnType<typeof useSensitiveAccess>) {
     hookRef = h;
   }
+
+  it("pré-seleciona o último perfil ativo ao abrir a janela de entrada", async () => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: true },
+    ];
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status"
+      ? Promise.resolve({ ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles })
+      : Promise.resolve(null));
+
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it.each([
+    ["inexistente", "99", true],
+    ["inativo", "2", false],
+  ])("mantém o perfil ativo se o último salvo está %s", async (_caso, savedId, operatorActive) => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: operatorActive },
+    ];
+    localStorage.setItem("autoos_last_profile_id", savedId);
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status"
+      ? Promise.resolve({ ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles })
+      : Promise.resolve(null));
+
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+
+    expect(await screen.findByRole("button", { name: /Admin/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("reabre o seletor bloqueado com o último perfil lembrado", async () => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: true },
+    ];
+    const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles };
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status" ? Promise.resolve(locked) : Promise.resolve(null));
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await screen.findByRole("button", { name: /Operador/ });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Cancelar" }));
+
+    let pedido!: Promise<boolean>;
+    act(() => { pedido = hookRef!.openProfileSelector({ title: "Quem está usando?" }); });
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Fechar" }));
+    await expect(pedido).resolves.toBe(false);
+  });
+
+  it("abre o gate do Balcão bloqueado com o último perfil selecionado", async () => {
+    const profiles = [
+      { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
+      { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: true },
+    ];
+    const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles };
+    localStorage.setItem("autoos_last_profile_id", "2");
+    mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status" ? Promise.resolve(locked) : Promise.resolve(null));
+    render(<TestHarness><CounterSessionGate><div>Atendimento</div></CounterSessionGate></TestHarness>);
+
+    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("Atendimento")).not.toBeInTheDocument();
+  });
 
   it("fechar a janela durante o cadeadinho do acerto não fecha a próxima janela aberta", async () => {
     const user = userEvent.setup();
@@ -139,6 +226,130 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     expect(screen.getByRole("button", { name: "Cancelar" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Validando..." })).not.toBeInTheDocument();
     expect(mockInvoke.mock.calls.some(([cmd]) => cmd === "unlock_session_without_pin")).toBe(false);
+  });
+
+  it("login leve: confirma o perfil com preparar_desbloqueio, sem reler o status inteiro antes do unlock", async () => {
+    const user = userEvent.setup();
+    const profile = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_required: true, pin_configured: true, is_default: true, ativo: true };
+    const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, active_profile_name: "Admin", profiles: [profile] };
+    const unlocked = { ...locked, unlocked: true };
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(locked);
+      if (cmd === "preparar_desbloqueio") return Promise.resolve({ active_profile_id: 1, nome: "Admin", role: "ADMIN", pin_configured: true, pin_required: true, keyring_bloqueado: false });
+      if (cmd === "unlock_sensitive_access") return Promise.resolve(unlocked);
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.type(await screen.findByLabelText("PIN do perfil"), "2580");
+    const antes = mockInvoke.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Entrar" }));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("unlock_sensitive_access", { pin: "2580" }));
+
+    const doSubmit = mockInvoke.mock.calls.slice(antes).map(([cmd]) => cmd);
+    const ateOUnlock = doSubmit.slice(0, doSubmit.indexOf("unlock_sensitive_access"));
+    expect(ateOUnlock).toContain("preparar_desbloqueio");
+    expect(ateOUnlock).not.toContain("get_sensitive_access_status");
+    await waitFor(() => expect(hookRef?.status?.unlocked).toBe(true));
+    expect(localStorage.getItem("autoos_last_profile_id")).toBe("1");
+  });
+
+  it("não grava o perfil quando o PIN está errado", async () => {
+    const user = userEvent.setup();
+    const profile = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true };
+    const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, profiles: [profile] };
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(locked);
+      if (cmd === "unlock_sensitive_access") return Promise.reject("PIN incorreto");
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.type(await screen.findByLabelText("PIN do perfil"), "0000");
+    await user.click(screen.getByRole("button", { name: "Entrar" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/PIN incorreto/i);
+    expect(localStorage.getItem("autoos_last_profile_id")).toBeNull();
+  });
+
+  it("cofre limpo depois de abrir a tela: perfil sem exigência entra sem PIN e a tela é atualizada", async () => {
+    const user = userEvent.setup();
+    const comPin = { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_required: false, pin_configured: true, is_default: false, ativo: true };
+    const exibido = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 2, active_profile_name: "Operador", profiles: [comPin] };
+    const semPin = { ...exibido, pin_configured: false, profiles: [{ ...comPin, pin_configured: false }] };
+    let atual: SensitiveAccessStatus = exibido;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(atual);
+      if (cmd === "preparar_desbloqueio") {
+        // O cofre foi limpo entre abrir e confirmar.
+        atual = semPin;
+        return Promise.resolve({ active_profile_id: 2, nome: "Operador", role: "ATENDENTE", pin_configured: false, pin_required: false, keyring_bloqueado: false });
+      }
+      if (cmd === "unlock_session_without_pin") return Promise.resolve({ ...semPin, unlocked: true });
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.type(await screen.findByLabelText("PIN do perfil"), "2580");
+    const antes = mockInvoke.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Entrar" }));
+
+    await waitFor(() => expect(mockInvoke.mock.calls.map(([cmd]) => cmd)).toContain("unlock_session_without_pin"));
+    const doSubmit = mockInvoke.mock.calls.slice(antes).map(([cmd]) => cmd);
+    expect(doSubmit).not.toContain("unlock_sensitive_access");
+    // A divergência com a tela faz reler o status para a interface mostrar o estado real.
+    expect(doSubmit.indexOf("get_sensitive_access_status")).toBeGreaterThan(doSubmit.indexOf("preparar_desbloqueio"));
+    await waitFor(() => expect(hookRef?.status?.unlocked).toBe(true));
+  });
+
+  it("outro computador passou a exigir PIN depois de abrir a tela: vira 'Ativar neste computador', sem entrar sem PIN", async () => {
+    const user = userEvent.setup();
+    const operador = { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_required: false, pin_configured: false, is_default: false, ativo: true, onboarding_pendente: false };
+    const exibido = { ...EMPTY_STATUS, pin_configured: false, active_profile_id: 2, active_profile_name: "Operador", active_role: "ATENDENTE", profiles: [operador] };
+    const exigindoPin = { ...exibido, profiles: [{ ...operador, pin_required: true }] };
+    let atual: SensitiveAccessStatus = exibido;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(atual);
+      if (cmd === "preparar_desbloqueio") {
+        // Outro computador marcou o perfil como "exige PIN" depois que a tela abriu; aqui não há PIN.
+        atual = exigindoPin;
+        return Promise.resolve({ active_profile_id: 2, nome: "Operador", role: "ATENDENTE", pin_configured: false, pin_required: true, keyring_bloqueado: false });
+      }
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.click(await screen.findByRole("button", { name: "Entrar" }));
+
+    expect(await screen.findByRole("button", { name: "Ativar neste computador" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Entrar" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("PIN deste computador")).not.toBeInTheDocument();
+    const comandos = mockInvoke.mock.calls.map(([cmd]) => cmd);
+    expect(comandos).not.toContain("unlock_session_without_pin");
+    expect(comandos).not.toContain("unlock_sensitive_access");
+    expect(hookRef?.status?.unlocked).toBe(false);
+  });
+
+  it("cofre limpo depois de abrir a tela: administrador sem PIN passa a criar PIN, nunca desbloqueia com o digitado", async () => {
+    const user = userEvent.setup();
+    const admin = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_required: false, pin_configured: true, is_default: true, ativo: true };
+    const exibido = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, active_profile_name: "Admin", profiles: [admin] };
+    const semPin = { ...exibido, pin_configured: false, profiles: [{ ...admin, pin_configured: false }] };
+    let atual: SensitiveAccessStatus = exibido;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(atual);
+      if (cmd === "preparar_desbloqueio") {
+        atual = semPin;
+        return Promise.resolve({ active_profile_id: 1, nome: "Admin", role: "ADMIN", pin_configured: false, pin_required: false, keyring_bloqueado: false });
+      }
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.type(await screen.findByLabelText("PIN do perfil"), "2580");
+    await user.click(screen.getByRole("button", { name: "Entrar" }));
+
+    // A tela vira o fluxo de criar PIN (com confirmação) e nada abre sessão com o PIN digitado.
+    expect(await screen.findByLabelText("Confirmar PIN")).toBeInTheDocument();
+    const comandos = mockInvoke.mock.calls.map(([cmd]) => cmd);
+    for (const proibido of ["unlock_sensitive_access", "unlock_session_without_pin", "set_active_security_profile"]) {
+      expect(comandos).not.toContain(proibido);
+    }
   });
 
   it("cofre indisponível entre abrir e confirmar: para no aviso, sem sessão sem PIN nem criação de PIN", async () => {

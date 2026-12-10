@@ -41,6 +41,9 @@ export function precisaRecarregar(
 
 interface UseOrcamentosInsumosParams {
   busca?: string;
+  /** Período pela data de registro (YYYY-MM-DD), incluso nos dois limites. */
+  criadoDe?: string | null;
+  criadoAte?: string | null;
   status?: StatusOrcamentoInsumos | "TODOS";
   /** Página apresentada pela interface, iniciando em 1. */
   page?: number;
@@ -79,7 +82,7 @@ export function useOrcamentosInsumos(params: UseOrcamentosInsumosParams = {}) {
   useLayoutEffect(() => {
     paramsRef.current = params;
     requestIdRef.current += 1;
-  }, [params.busca, params.status, params.page, params.criadoPor, params.perfilId]);
+  }, [params.busca, params.criadoDe, params.criadoAte, params.status, params.page, params.criadoPor, params.perfilId]);
 
   const carregar = useCallback(async (opcoes?: { silencioso?: boolean }) => {
     if (!mountedRef.current) return;
@@ -98,15 +101,24 @@ export function useOrcamentosInsumos(params: UseOrcamentosInsumosParams = {}) {
     try {
       const params = paramsRef.current;
       const criadoPor = params.criadoPor ?? null;
-      const contagem = Promise.resolve().then(() => (criadoPor ? db.contarOrcamentosInsumosPorStatus(params.busca, silencioso, criadoPor) : db.contarOrcamentosInsumosPorStatus(params.busca, ...argSegundoPlano(silencioso)))).catch(() => null);
+      const temPeriodo = Boolean(params.criadoDe || params.criadoAte);
+      const periodo = { criado_de: params.criadoDe ?? null, criado_ate: params.criadoAte ?? null };
+      const contagem = Promise.resolve().then(() => (criadoPor || temPeriodo
+        ? db.contarOrcamentosInsumosPorStatus(params.busca, silencioso, criadoPor, periodo)
+        : db.contarOrcamentosInsumosPorStatus(params.busca, ...argSegundoPlano(silencioso)))).catch(() => null);
       const minhas = params.perfilId
-        ? Promise.resolve().then(() => db.listarOrcamentosInsumos({ criado_por_profile_id: params.perfilId, page: 0 }, ...argSegundoPlano(silencioso))).then((r) => r.total).catch(() => null)
+        ? (criadoPor === params.perfilId && !params.busca && !temPeriodo
+            ? contagem
+            : Promise.resolve().then(() => db.contarOrcamentosInsumosPorStatus(undefined, silencioso, params.perfilId)))
+          .then((numeros) => numeros && Object.values(numeros).reduce((soma, total) => soma + total, 0))
+          .catch(() => null)
         : Promise.resolve(0);
       const resultado = await db.listarOrcamentosInsumos({
         busca: params.busca,
         status: params.status,
         page: Math.max((params.page ?? 1) - 1, 0),
         ...(criadoPor ? { criado_por_profile_id: criadoPor } : {}),
+        ...(temPeriodo ? { criado_de: params.criadoDe ?? null, criado_ate: params.criadoAte ?? null } : {}),
       }, ...argSegundoPlano(silencioso));
       const [numeros, totalDoPerfil] = await Promise.all([contagem, minhas]);
       if (!atual()) return;
@@ -139,7 +151,7 @@ export function useOrcamentosInsumos(params: UseOrcamentosInsumosParams = {}) {
       cargaVisivelPendente.current = false;
       recargaPendente.current = false;
     };
-  }, [carregar, params.busca, params.status, params.page, params.criadoPor, params.perfilId]);
+  }, [carregar, params.busca, params.criadoDe, params.criadoAte, params.status, params.page, params.criadoPor, params.perfilId]);
 
   // Outro computador mudou algo desta lista: recarrega em silêncio e destaca o que mudou.
   // A lista e as pílulas também leem `clientes` (nome, razão social, documento: exibidos e usados

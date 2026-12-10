@@ -61,7 +61,7 @@ describe("painel de Segurança", () => {
     const user = userEvent.setup();
     const onDeleteDialogOpenChange = vi.fn();
     renderTab({ onDeleteDialogOpenChange });
-    expect(screen.getByRole("checkbox", { name: /bloqueio por inatividade/i })).toBeEnabled();
+    expect(screen.getByRole("switch", { name: /bloqueio por inatividade/i })).toBeEnabled();
     expect(screen.getByText(/verificação dupla/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Excluir perfil permanentemente" }));
     expect(onDeleteDialogOpenChange).toHaveBeenCalledWith(true);
@@ -72,7 +72,7 @@ describe("painel de Segurança", () => {
     const handleSecurityAdminToggle = vi.fn();
     renderTab({ securityAdminUnlocked: false, handleSecurityAdminToggle });
     expect(screen.getByRole("button", { name: "Excluir perfil permanentemente" })).toBeDisabled();
-    await user.click(screen.getByRole("checkbox", { name: /Liberar exclusão de perfis/ }));
+    await user.click(screen.getByRole("switch", { name: /Liberar exclusão de perfis/ }));
     expect(handleSecurityAdminToggle).toHaveBeenCalledWith(true);
   });
 

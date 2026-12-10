@@ -22,6 +22,8 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { db } from "@/lib/db";
+import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
+import { cacheDaEquipe, chaveDaSessaoEquipe, invalidarEquipe } from "@/lib/equipe-cache";
 import { SensitiveAccessService } from "@/lib/sensitive-access";
 import { DatabaseConfigService } from "@/lib/db-config";
 import type { DatabaseConnectionConfig, SecurityProfile } from "@/types";
@@ -41,6 +43,7 @@ export function ProfileDeleteDialog({
   onClose,
   onSuccess,
 }: ProfileDeleteDialogProps) {
+  const { status } = useSensitiveAccess();
   const [step, setStep] = useState<DeleteStep>("pin");
   const [savedConfig, setSavedConfig] = useState<DatabaseConnectionConfig | null>(null);
   const [adminPin, setAdminPin] = useState("");
@@ -143,12 +146,7 @@ export function ProfileDeleteDialog({
     setBusy(true);
     setError(null);
 
-    const creds: DatabaseConnectionConfig = {
-      ...savedConfig,
-      password: dbPassword,
-    };
-
-    const result = await db.verificarCredenciaisBanco(creds);
+    const result = await db.verificarCredenciaisBanco(dbPassword);
 
     if (!result.success) {
       setError(result.error || "Credenciais inválidas. Verifique os dados e tente novamente.");
@@ -175,16 +173,13 @@ export function ProfileDeleteDialog({
       return;
     }
 
+    const cache = cacheDaEquipe(chaveDaSessaoEquipe(status));
     setBusy(true);
     setError(null);
 
     try {
-      const creds: DatabaseConnectionConfig = {
-        ...savedConfig,
-        password: dbPassword,
-      };
-
-      await SensitiveAccessService.deletarPerfil(profile.id, adminPin, creds);
+      await SensitiveAccessService.deletarPerfil(profile.id, adminPin, dbPassword);
+      void invalidarEquipe(cache);
       toast.success("Perfil excluído permanentemente.");
       setStep("success");
     } catch (e: any) {

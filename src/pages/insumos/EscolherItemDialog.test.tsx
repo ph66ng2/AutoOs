@@ -1,27 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EscolherItemDialog } from "./EscolherItemDialog";
-import type { Produto } from "@/types";
 
-const mocks = vi.hoisted(() => ({
-  recarregar: vi.fn(),
-}));
-
-vi.mock("@/hooks/useInsumos", () => ({
-  useInsumos: () => ({
-    produtos: [] as Produto[],
-    loading: false,
-    recarregar: mocks.recarregar,
-  }),
-}));
+const listar = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/db", () => ({ db: { listarProdutosPaginados: listar } }));
 
 describe("EscolherItemDialog", () => {
-  it("recarrega os itens quando o diálogo abre", () => {
-    const { rerender } = render(
-      <EscolherItemDialog open={false} onOpenChange={vi.fn()} onEscolher={vi.fn()} />,
-    );
-    expect(mocks.recarregar).not.toHaveBeenCalled();
-    rerender(<EscolherItemDialog open onOpenChange={vi.fn()} onEscolher={vi.fn()} />);
-    expect(mocks.recarregar).toHaveBeenCalledTimes(1);
+  it("lê uma vez ao montar e refaz a leitura apenas com o novo filtro", async () => {
+    listar.mockResolvedValue({ items: [], total: 0 });
+    render(<EscolherItemDialog onOpenChange={vi.fn()} onEscolher={vi.fn()} />);
+
+    await screen.findByText("Nenhum item cadastrado.");
+    expect(listar).toHaveBeenCalledTimes(1);
+    expect(listar).toHaveBeenLastCalledWith(undefined, undefined, false, 0);
+
+    fireEvent.change(screen.getByLabelText("Buscar item para movimentar"), { target: { value: "Ribbon" } });
+    await waitFor(() => expect(listar).toHaveBeenLastCalledWith("Ribbon", undefined, false, 0));
+    expect(listar).toHaveBeenCalledTimes(2);
+    await screen.findByText('Nenhum item com "Ribbon".');
   });
 });

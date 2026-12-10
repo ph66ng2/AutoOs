@@ -4,6 +4,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/PageHeader";
 import { TeamAccessManager } from "@/components/TeamAccessManager";
+import { chaveDaSessaoEquipe } from "@/lib/equipe-cache";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { CarregandoSkeleton, Skeleton, SkeletonLista, SkeletonPagina } from "@/components/ui/skeleton";
 
@@ -25,8 +26,10 @@ export default function Equipe() {
     );
   }
 
+  const sessao = chaveDaSessaoEquipe(status);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-secao">
       <PageHeader titulo="Equipe e acessos" />
       {!status.unlocked ? (
         <Card>
@@ -47,7 +50,13 @@ export default function Equipe() {
           </CardContent>
         </Card>
       ) : (
-        <TeamAccessManager activeProfileId={status.active_profile_id} onChanged={refreshStatus} />
+        <TeamAccessManager
+          key={sessao}
+          sessao={sessao}
+          perfisIniciais={status.profiles}
+          activeProfileId={status.active_profile_id}
+          onChanged={refreshStatus}
+        />
       )}
     </div>
   );

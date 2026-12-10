@@ -14,7 +14,7 @@ vi.mock("@/lib/db", () => ({ db: { atualizarStatusEquipamento: m.atualizarStatus
 vi.mock("@/lib/pdf-service", () => ({ PdfService: { gerarOrdemServico: m.gerarOrdemServico } }));
 vi.mock("@/lib/whatsapp-service", () => ({ WhatsAppService: { solicitarEnvio: m.solicitarEnvio } }));
 
-import { nomeArquivoOrdem, useAcoesEmLote } from "../useAcoesEmLote";
+import { nomeArquivoOrdem, podeMarcarPronto, useAcoesEmLote } from "../useAcoesEmLote";
 
 const eq = (id: number, status: string, cliente = "Gráfica Sol") =>
   ({ id, status, cliente_nome: cliente, marca: "Zebra", modelo: "ZD220", serial_number: `S${id}`, data_entrada: "2026-11-01", atualizado_em: `t${id}` }) as Equipamento;
@@ -44,6 +44,26 @@ describe("useAcoesEmLote", () => {
     expect(r.feitos).toBe(1);
     expect(r.ignoradas).toBe(1);
     expect(r.falhas[0]).toMatch(/OS #2: envio anterior incerto/);
+  });
+
+  it("marcar pronto: só Em Manutenção, sem nenhum envio de WhatsApp, com resultado parcial", async () => {
+    m.atualizarStatusEquipamento.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Conflito de concorrência"));
+    const { result } = renderHook(() => useAcoesEmLote());
+    const r = await result.current.marcarPronto([eq(1, "EM_MANUTENCAO"), eq(2, "EM_MANUTENCAO"), eq(3, "AGUARDANDO_PECA"), eq(4, "PRONTO")]);
+    expect(m.atualizarStatusEquipamento).toHaveBeenCalledTimes(2);
+    expect(m.atualizarStatusEquipamento).toHaveBeenCalledWith(1, "PRONTO", undefined, undefined, undefined, "t1");
+    expect(m.solicitarEnvio).not.toHaveBeenCalled();
+    expect(r).toEqual({ feitos: 1, falhas: ["OS #2: Conflito de concorrência"], idsComFalha: [2], ignoradas: 2 });
+  });
+
+  it("marcar pronto relê a OS: já pronta em outro computador não muda de novo", async () => {
+    m.buscarEquipamento.mockResolvedValue({ ...eq(1, "PRONTO"), atualizado_em: "novo" });
+    const { result } = renderHook(() => useAcoesEmLote());
+    const r = await result.current.marcarPronto([eq(1, "EM_MANUTENCAO")]);
+    expect(m.atualizarStatusEquipamento).not.toHaveBeenCalled();
+    expect(r).toEqual({ feitos: 0, falhas: [], idsComFalha: [], ignoradas: 1 });
+    expect(podeMarcarPronto(eq(5, "EM_MANUTENCAO"))).toBe(true);
+    expect(podeMarcarPronto(eq(6, "APROVADO"))).toBe(false);
   });
 
   it("baixar ordens: um PDF por OS, com o número no nome", async () => {

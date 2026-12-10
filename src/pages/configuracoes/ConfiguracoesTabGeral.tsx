@@ -2,9 +2,10 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "next-themes";
+import { aplicarClasseDoTema, trocarTemaComRevelacao } from "@/lib/troca-de-tema";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { TabsContent } from "@/components/ui/tabs";
 import { UpdateChecker } from "@/components/UpdateChecker";
 import { getAppMode, setAppMode, type AppMode } from "@/lib/app-mode";
@@ -60,12 +61,14 @@ export function ConfiguracoesTabGeral({ conectado }: { conectado: boolean }) {
   async function trocarTema(proximo: ProfileTheme) {
     const anterior = temaAtual;
     setTema(proximo);
-    setTheme(proximo);
+    const cancelarTroca = trocarTemaComRevelacao(proximo, () => setTheme(proximo));
     setSalvandoTema(true);
     try {
       await SensitiveAccessService.saveTheme(proximo);
       await refreshStatus();
     } catch (causa) {
+      cancelarTroca();
+      aplicarClasseDoTema(anterior);
       setTheme(anterior);
       toast.error(mensagemVisivelAoOperador(causa) ?? "Não foi possível salvar o tema.");
     } finally {
@@ -236,7 +239,7 @@ function Opcao({
         <span className="block text-sm font-medium">{titulo}</span>
         {detalhe && <span className="block text-xs text-muted-foreground">{detalhe}</span>}
       </span>
-      <Checkbox id={id} aria-label={titulo} checked={marcado} onCheckedChange={(valor) => aoMudar(valor === true)} />
+      <Switch id={id} label={titulo} checked={marcado} onCheckedChange={aoMudar} />
     </label>
   );
 }
