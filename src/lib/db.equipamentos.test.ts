@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { db } from "@/lib/db";
+import { registerSensitiveAccessPrompt } from "@/lib/sensitive-action-retry";
 
 describe("db — equipamentos", () => {
   beforeEach(() => {
@@ -33,6 +34,23 @@ describe("db — equipamentos", () => {
 
     await db.listarEquipamentosCliente(7, ["Oficina"]);
     expect(mockInvoke).toHaveBeenLastCalledWith("listar_equipamentos_cliente", { clienteId: 7, nomes: ["Oficina"] });
+  });
+
+  it("marca verificação, comunicações e imagens como segundo plano quando solicitado", async () => {
+    mockInvoke.mockRejectedValue("Acesso sensível bloqueado");
+    const prompt = vi.fn().mockResolvedValue(true);
+    const unregister = registerSensitiveAccessPrompt(prompt);
+    try {
+      await expect(db.buscarVerificacao(7, undefined, true)).rejects.toBe("Acesso sensível bloqueado");
+      expect(mockInvoke).toHaveBeenLastCalledWith("buscar_verificacao_tecnica", { equipamentoId: 7, segundoPlano: true });
+      await expect(db.listarComunicacoes(7, true)).rejects.toBe("Acesso sensível bloqueado");
+      expect(mockInvoke).toHaveBeenLastCalledWith("listar_comunicacoes", { equipamentoId: 7, segundoPlano: true });
+      await expect(db.listarImagensEquipamento(7, true)).rejects.toBe("Acesso sensível bloqueado");
+      expect(mockInvoke).toHaveBeenLastCalledWith("listar_imagens_equipamento", { equipamentoId: 7, segundoPlano: true });
+      expect(prompt).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 
   it("criarEquipamento envia payload em `input` (contrato Rust)", async () => {

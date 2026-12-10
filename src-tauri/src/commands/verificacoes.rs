@@ -10,7 +10,8 @@ use crate::commands::types::{
     VERIFICACAO_SELECT,
 };
 use crate::commands::auth::{
-    profile_has_permission, record_security_event, require_any_permission, require_active_session_company_id,
+    profile_has_permission, record_security_event, require_any_permission,
+    require_active_session_company_id, require_active_session_company_id_without_touch,
     SecurityProfileSummary, PERMISSION_FINANCIAL_ACTIONS, PERMISSION_MANAGE_STATUS_LINKS,
     PERMISSION_PREPARE_QUOTES,
 };
@@ -54,12 +55,11 @@ fn verification_audit_details(action: &str, input: &VerificacaoInput) -> String 
     )
 }
 
-/// Mesmo tenant, ou verificação legada sem empresa no mesmo equipamento.
-const VERIFICATION_TENANT_MATCH: &str =
-    "($2::INTEGER IS NULL OR empresa_id = $2 OR empresa_id IS NULL)";
-
-fn claimed_tenant_conflicts(claimed: Option<i32>, actual: Option<i32>) -> bool {
-    matches!((claimed, actual), (Some(claimed_id), Some(actual_id)) if claimed_id != actual_id)
+fn validar_empresa_da_os(informada: Option<i32>, sessao: i32) -> Result<(), String> {
+    if informada.is_some_and(|id| id != sessao) {
+        return Err("Equipamento não encontrado.".to_string());
+    }
+    Ok(())
 }
 
 /// OS só de garantia (todos os itens R$ 0,00): grava valor_orcamento 0 e vai para APROVADO
@@ -113,9 +113,10 @@ async fn gravar_aprovacao_os_garantia(
                valor_orcamento_original = COALESCE(valor_orcamento_original, COALESCE(custo_total, 0)),
                forma_pagamento_codigo = NULL,
                forma_pagamento_detalhe = NULL
-           WHERE id = $1"#,
+           WHERE id = $1 AND empresa_id = $2"#,
     )
     .bind(verificacao_id)
+    .bind(empresa_id)
     .execute(&mut **tx)
     .await
     .map_err(super::operator_errors::mapear_erro_sql)?;
@@ -245,20 +246,32 @@ pub struct VerificacaoSalva {
     pub verificacao: VerificacaoRow,
 }
 
+// O SELECT compartilhado agrega as decisões da verificação.
+const DECISOES_DA_EMPRESA: &str = "WITH orcamento_servicos_decisao AS (
+    SELECT * FROM public.orcamento_servicos_decisao WHERE empresa_id = $2
+)";
+
 async fn ler_verificacao_salva(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     equipamento_id: i32,
     empresa_id: i32,
     verificacao_id: i32,
 ) -> Result<VerificacaoSalva, String> {
-    let query = format!("{EQUIPAMENTO_SELECT} WHERE id = $1 AND empresa_id = $2");
+    // O SELECT compartilhado também lê campos derivados das verificações da OS.
+    let query = format!(
+        "WITH verificacoes AS (
+            SELECT * FROM public.verificacoes
+            WHERE equipamento_id = $1 AND (empresa_id = $2 OR empresa_id IS NULL)
+         )
+         {EQUIPAMENTO_SELECT} WHERE id = $1 AND empresa_id = $2"
+    );
     let equipamento = sqlx::query_as(sqlx::AssertSqlSafe(&*query))
         .bind(equipamento_id)
         .bind(empresa_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(super::operator_errors::mapear_erro_sql)?;
-    let query = format!("{VERIFICACAO_SELECT} WHERE id = $1 AND empresa_id = $2");
+    let query = format!("{DECISOES_DA_EMPRESA} {VERIFICACAO_SELECT} WHERE id = $1 AND empresa_id = $2");
     let verificacao = sqlx::query_as(sqlx::AssertSqlSafe(&*query))
         .bind(verificacao_id)
         .bind(empresa_id)
@@ -282,10 +295,7 @@ pub async fn salvar_verificacao_tecnica(mut input: VerificacaoInput) -> Result<V
     let pool = get_pool().await.map_err(|e| e.to_string())?;
 
     let empresa_id = require_active_session_company_id(&pool).await?;
-    if input.empresa_id.is_some_and(|id| id != empresa_id) {
-        return Err("O equipamento não pertence à empresa ativa.".to_string());
-    }
-    input.empresa_id = Some(empresa_id);
+    validar_empresa_da_os(input.empresa_id, empresa_id)?;
     let servicos = parse_servicos(input.servicos_necessarios.as_deref().unwrap_or("[]"))?;
     let concluida = input.concluida.unwrap_or(false);
     if input.enviar_para_aprovacao_prazo.is_some() && !concluida {
@@ -316,18 +326,18 @@ pub async fn salvar_verificacao_tecnica(mut input: VerificacaoInput) -> Result<V
     if matches!(status.as_str(), "APROVADO" | "EM_MANUTENCAO" | "AGUARDANDO_PECA" | "PRONTO" | "ENTREGUE") {
         return Err("Use Alterar Orçamento para modificar serviços de uma OS já aprovada.".to_string());
     }
-    sqlx::query("UPDATE equipamentos SET atualizado_em = NOW() WHERE id = $1")
-        .bind(input.equipamento_id).execute(&mut *tx).await.map_err(super::operator_errors::mapear_erro_sql)?;
+    sqlx::query("UPDATE equipamentos SET atualizado_em = NOW() WHERE id = $1 AND empresa_id = $2")
+        .bind(input.equipamento_id).bind(empresa_id).execute(&mut *tx).await.map_err(super::operator_errors::mapear_erro_sql)?;
 
     // Verificar se já existe uma verificação para este equipamento
     let existing: Option<(i32,)> = sqlx::query_as(
         "SELECT id FROM verificacoes
-         WHERE equipamento_id = $1 AND ($2::INTEGER IS NULL OR empresa_id = $2 OR empresa_id IS NULL)
+         WHERE equipamento_id = $1 AND (empresa_id = $2 OR empresa_id IS NULL)
          ORDER BY (empresa_id = $2) DESC NULLS LAST, id DESC
          LIMIT 1"
     )
     .bind(input.equipamento_id)
-    .bind(input.empresa_id)
+    .bind(empresa_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -348,7 +358,7 @@ pub async fn salvar_verificacao_tecnica(mut input: VerificacaoInput) -> Result<V
                 forma_pagamento_codigo = $13, forma_pagamento_detalhe = $14,
                 data_fim = CASE WHEN $11 = true THEN NOW() ELSE data_fim END,
                 empresa_id = COALESCE(empresa_id, $16)
-            WHERE id = $15 AND ($16::INTEGER IS NULL OR empresa_id = $16 OR empresa_id IS NULL)
+            WHERE id = $15 AND (empresa_id = $16 OR empresa_id IS NULL)
             "#,
         )
         .bind(&input.tecnico_nome)
@@ -366,7 +376,7 @@ pub async fn salvar_verificacao_tecnica(mut input: VerificacaoInput) -> Result<V
         .bind(payment_code.as_deref())
         .bind(payment_detail.as_deref())
         .bind(id)
-        .bind(input.empresa_id)
+        .bind(empresa_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -432,7 +442,7 @@ pub async fn salvar_verificacao_tecnica(mut input: VerificacaoInput) -> Result<V
         "#,
     )
     .bind(input.equipamento_id)
-    .bind(input.empresa_id)
+    .bind(empresa_id)
     .bind(&input.tecnico_nome)
     .bind(&input.problema_relatado)
     .bind(&input.diagnostico)
@@ -504,34 +514,27 @@ pub async fn buscar_verificacao_tecnica(
 ) -> Result<VerificacaoRow, String> {
     debug!("Buscando verificação do equipamento {}", equipamento_id);
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let equipment_empresa_id: Option<(Option<i32>,)> = sqlx::query_as(
-        "SELECT empresa_id FROM equipamentos WHERE id = $1",
-    )
-    .bind(equipamento_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(super::operator_errors::mapear_erro_sql)?;
-    let Some((resolved_empresa_id,)) = equipment_empresa_id else {
-        return Err("Equipamento não encontrado.".to_string());
-    };
-    if claimed_tenant_conflicts(empresa_id, resolved_empresa_id) {
-        return Err("O equipamento não pertence à empresa informada.".to_string());
-    }
+    let empresa_sessao = require_active_session_company_id_without_touch(&pool).await?;
+    validar_empresa_da_os(empresa_id, empresa_sessao)?;
+    buscar_verificacao_da_empresa(&pool, equipamento_id, empresa_sessao).await
+}
 
+async fn buscar_verificacao_da_empresa(
+    pool: &PgPool,
+    equipamento_id: i32,
+    empresa_id: i32,
+) -> Result<VerificacaoRow, String> {
     let query = format!(
-        "{} WHERE equipamento_id = $1 AND {} ORDER BY (empresa_id = $2) DESC NULLS LAST, id DESC LIMIT 1",
-        VERIFICACAO_SELECT,
-        VERIFICATION_TENANT_MATCH
+        "{DECISOES_DA_EMPRESA} {VERIFICACAO_SELECT} WHERE equipamento_id = $1 AND (empresa_id = $2 OR empresa_id IS NULL)
+         AND EXISTS (SELECT 1 FROM equipamentos WHERE id = $1 AND empresa_id = $2)
+         ORDER BY (empresa_id = $2) DESC NULLS LAST, id DESC LIMIT 1"
     );
     let row = sqlx::query_as::<_, VerificacaoRow>(sqlx::AssertSqlSafe(&*query))
         .bind(equipamento_id)
-        .bind(resolved_empresa_id)
-        .fetch_one(&pool)
+        .bind(empresa_id)
+        .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!("Verificação do equipamento {} não encontrada: {}", equipamento_id, e);
-            super::operator_errors::mapear_erro_sql(e)
-        })?;
+        .map_err(super::operator_errors::mapear_erro_sql)?;
 
     info!("Verificação do equipamento {} encontrada", equipamento_id);
     Ok(row)
@@ -717,6 +720,7 @@ pub async fn atualizar_servicos_verificacao(
     )?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let active_empresa_id = require_active_session_company_id(&pool).await?;
+    validar_empresa_da_os(empresa_id, active_empresa_id)?;
     let servicos_novos = parse_servicos(servicos_json.as_deref().unwrap_or("[]"))?;
     let custo_total = Some(resolver_custo_total(custo_total, &servicos_novos));
     recusar_total_zero_sem_garantia(custo_total, &servicos_novos)?;
@@ -725,62 +729,39 @@ pub async fn atualizar_servicos_verificacao(
         super::operator_errors::mapear_erro_sql(error)
     })?;
 
-    let equipment: Option<(Option<i32>, String, bool, Option<f64>)> = sqlx::query_as(
-        "SELECT empresa_id, status, ($2::TIMESTAMPTZ IS NULL OR atualizado_em = $2::TIMESTAMPTZ),
+    let equipment: Option<(String, bool, Option<f64>)> = sqlx::query_as(
+        "SELECT status, ($2::TIMESTAMPTZ IS NULL OR atualizado_em = $2::TIMESTAMPTZ),
                 valor_orcamento::FLOAT8
-         FROM equipamentos WHERE id = $1 FOR UPDATE",
+         FROM equipamentos WHERE id = $1 AND empresa_id = $3 FOR UPDATE",
     )
     .bind(equipamento_id)
     .bind(expected_updated_em.as_deref())
+    .bind(active_empresa_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(super::operator_errors::mapear_erro_sql)?;
-    let Some((resolved_empresa_id, status, versao_valida, valor_equipamento)) = equipment else {
+    let Some((status, versao_valida, valor_equipamento)) = equipment else {
         return Err("Equipamento não encontrado.".to_string());
     };
     check_prepare_quotes_status(Some(&actor), &status)?;
     recusar_aguardando_aprovacao_total_zero(&status, custo_total, &servicos_novos)?;
-    if resolved_empresa_id != Some(active_empresa_id) {
-        return Err("O equipamento não pertence à empresa ativa.".to_string());
-    }
     if !versao_valida {
         return Err("O orçamento mudou em outra sessão. Reabra Alterar Orçamento antes de salvar.".to_string());
     }
-    if claimed_tenant_conflicts(empresa_id, resolved_empresa_id) {
-        return Err("O equipamento não pertence à empresa informada.".to_string());
-    }
-
-    if let Some(resolved_id) = resolved_empresa_id {
-        let conflicting_verification: Option<i32> = sqlx::query_scalar(
-            "SELECT id
-             FROM verificacoes
-             WHERE equipamento_id = $1 AND empresa_id IS NOT NULL AND empresa_id <> $2
-             ORDER BY id DESC
-             LIMIT 1
-             FOR UPDATE",
-        )
-        .bind(equipamento_id)
-        .bind(resolved_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(super::operator_errors::mapear_erro_sql)?;
-        if conflicting_verification.is_some() {
-            return Err(
-                "A verificação técnica pertence a outra empresa e não pode ser ajustada.".to_string(),
-            );
-        }
-    }
-
     let existing: Option<(i32, Option<String>, Option<String>, Option<f64>)> = sqlx::query_as(
         "SELECT id, servicos_necessarios, pecas_necessarias, custo_total::FLOAT8 as custo_total
          FROM verificacoes
-         WHERE equipamento_id = $1 AND ($2::INTEGER IS NULL OR empresa_id = $2 OR empresa_id IS NULL)
+         WHERE equipamento_id = $1 AND (empresa_id = $2 OR empresa_id IS NULL)
+           AND NOT EXISTS (
+               SELECT 1 FROM verificacoes conflitante
+               WHERE conflitante.equipamento_id = $1 AND conflitante.empresa_id <> $2
+           )
          ORDER BY (empresa_id = $2) DESC NULLS LAST, id DESC
          LIMIT 1
          FOR UPDATE"
     )
     .bind(equipamento_id)
-    .bind(resolved_empresa_id)
+    .bind(active_empresa_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -818,13 +799,11 @@ pub async fn atualizar_servicos_verificacao(
         if cliente_aprovou_alteracao != Some(true) {
             return Err("Confirme que o cliente aprovou as mudanças nos serviços e peças.".to_string());
         }
-        let Some(empresa_id) = resolved_empresa_id else {
-            return Err("A OS precisa estar vinculada a uma empresa.".to_string());
-        };
+        let empresa_id = active_empresa_id;
         let antigos: HashMap<String, serde_json::Value> = normalizar_servicos(old_servicos.as_deref().unwrap_or("[]"))?
-        .into_iter().filter_map(|s| {
-            s.get("id").and_then(|id| id.as_str()).map(|id| (id.to_string(), s.clone()))
-        }).collect();
+            .into_iter().filter_map(|s| {
+                s.get("id").and_then(|id| id.as_str()).map(|id| (id.to_string(), s.clone()))
+            }).collect();
         let ja_aprovados: Vec<String> = sqlx::query_scalar(
             "SELECT servico_id FROM orcamento_servicos_decisao
              WHERE verificacao_id = $1 AND empresa_id = $2 AND decisao = 'APROVADO'"
@@ -882,7 +861,7 @@ pub async fn atualizar_servicos_verificacao(
             adjusted_at = NOW(),
             adjusted_by_profile_id = $7,
             empresa_id = COALESCE(empresa_id, $9)
-        WHERE id = $8 AND ($9::INTEGER IS NULL OR empresa_id = $9 OR empresa_id IS NULL)
+        WHERE id = $8 AND (empresa_id = $9 OR empresa_id IS NULL)
         "#,
     )
     .bind(&servicos_json)
@@ -893,7 +872,7 @@ pub async fn atualizar_servicos_verificacao(
     .bind(payment_detail.as_deref())
     .bind(profile_id)
     .bind(verificacao_id)
-    .bind(resolved_empresa_id)
+    .bind(active_empresa_id)
     .execute(&mut *tx)
     .await
     .map_err(|e| {
@@ -904,11 +883,11 @@ pub async fn atualizar_servicos_verificacao(
     let equipment_updated = sqlx::query(
         "UPDATE equipamentos
          SET valor_orcamento = $1, atualizado_em = NOW()
-         WHERE id = $2 AND ($3::INTEGER IS NULL OR empresa_id = $3)",
+         WHERE id = $2 AND empresa_id = $3",
     )
         .bind(custo_total)
         .bind(equipamento_id)
-        .bind(resolved_empresa_id)
+        .bind(active_empresa_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -941,8 +920,8 @@ pub async fn atualizar_servicos_verificacao(
     let correcao = if nova_aprovacao
         && !(os_somente_garantia(&servicos) && !custo_total.is_some_and(valor_monetario_positivo))
     {
-        let token: String = sqlx::query_scalar("SELECT atualizado_em::TEXT FROM equipamentos WHERE id = $1")
-            .bind(equipamento_id)
+        let token: String = sqlx::query_scalar("SELECT atualizado_em::TEXT FROM equipamentos WHERE id = $1 AND empresa_id = $2")
+            .bind(equipamento_id).bind(active_empresa_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(super::operator_errors::mapear_erro_sql)?;
@@ -1027,7 +1006,7 @@ pub async fn atualizar_servicos_verificacao(
     .await;
 
     info!("Serviços e orçamento atualizados para equipamento {}", equipamento_id);
-    let verificacao = buscar_verificacao_tecnica(equipamento_id, resolved_empresa_id).await?;
+    let verificacao = buscar_verificacao_da_empresa(&pool, equipamento_id, active_empresa_id).await?;
     Ok(ResultadoAjusteOrcamento { verificacao, portal })
 }
 
@@ -1036,11 +1015,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claimed_tenant_is_ignored_when_either_side_is_missing() {
-        assert!(!claimed_tenant_conflicts(None, Some(1)));
-        assert!(!claimed_tenant_conflicts(Some(1), None));
-        assert!(!claimed_tenant_conflicts(Some(1), Some(1)));
-        assert!(claimed_tenant_conflicts(Some(1), Some(2)));
+    fn verificacao_so_aceita_empresa_da_sessao_ou_argumento_ausente() {
+        assert!(validar_empresa_da_os(None, 1).is_ok());
+        assert!(validar_empresa_da_os(Some(1), 1).is_ok());
+        assert_eq!(
+            validar_empresa_da_os(Some(2), 1).unwrap_err(),
+            "Equipamento não encontrado."
+        );
     }
 
     #[test]
