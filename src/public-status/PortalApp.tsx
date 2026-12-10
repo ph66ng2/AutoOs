@@ -80,7 +80,7 @@ export default function PortalApp() {
       <div className={`portal-topo${session ? " tem-ceu" : ""}`}>
         <div className="portal-topbar">
           <StatusBrand />
-          <span className="portal-topbar-nome" aria-hidden="true">Portal das Impressoras</span>
+          <span className="portal-topbar-nome" aria-hidden="true">Portal do Cliente</span>
           {session && (
             <div className="portal-userbar">
               <div className="portal-quem">
