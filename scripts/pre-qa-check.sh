@@ -55,6 +55,12 @@ cor=$(git diff "$BASE" -U0 -- src "${excluir_cor[@]}" ':!*.test.ts' ':!*.test.ts
 inv=$(git diff "$BASE" -U0 -- src ':!src/lib/db.ts' ':!e2e' | grep -E '^\+[^+].*\binvoke\(' || true)
 [ -n "$inv" ] && { report 'invoke() fora de src/lib/db.ts'; printf '%s\n' "$inv" | head -5; }
 
+# Espaço fora da régua de 8 (redesign, decisão 30): classes de espaço do Tailwind com 6, 10, 14, 20 ou 28 px
+# e valores arbitrários em px. Use junto/grupo/borda/secao ou os degraus 1, 2, 3, 4, 6, 8.
+esp=$(git diff "$BASE" -U0 -- 'src/*.tsx' 'src/*.ts' ':!*.test.ts' ':!*.test.tsx' | grep -E '^\+[^+]' \
+  | grep -E '(^|[[:space:]"'"'"'`])-?(p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|gap|gap-x|gap-y|space-x|space-y)-((1|2|3)\.5|5|7|\[[0-9]+px\])([[:space:]"'"'"'`]|$)' || true)
+[ -n "$esp" ] && { report 'espaço fora da régua de 8 (6/10/14/20/28 px ou [Npx]): use junto, grupo, borda, secao ou 1/2/3/4/6/8'; printf '%s\n' "$esp" | head -5; }
+
 # Migration já existente editada
 mig=$(git diff "$BASE" --name-only --diff-filter=MD -- src-tauri/migrations || true)
 [ -n "$mig" ] && { report 'migration existente alterada ou removida'; echo "$mig"; }

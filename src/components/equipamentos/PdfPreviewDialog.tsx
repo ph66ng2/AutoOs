@@ -174,7 +174,7 @@ export function PdfPreviewDialog({ artifact, onOpenChange, onDownload, onBeforeP
             {prazoExecucao?.updating || preparingPrint ? <Loader2 className="animate-spin" /> : <Printer />} Imprimir
           </Button>
         </DialogHeader>
-        <DialogBody className="-mb-6 bg-muted p-4">
+        <DialogBody className="-mb-borda bg-muted p-4">
           <iframe
             ref={frameRef}
             title="Prévia do PDF"

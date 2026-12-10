@@ -29,7 +29,7 @@ export default function Equipe() {
   const sessao = chaveDaSessaoEquipe(status);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-secao">
       <PageHeader titulo="Equipe e acessos" />
       {!status.unlocked ? (
         <Card>

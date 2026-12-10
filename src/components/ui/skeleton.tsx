@@ -62,7 +62,7 @@ function SkeletonLista({ itens = 4, className, compacta = false }: { itens?: num
       {Array.from({ length: itens }, (_, i) => (
         <li key={i} className="flex items-center gap-3">
           {!compacta && <Skeleton className="h-9 w-9 shrink-0 rounded-full" />}
-          <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-2">
             <Skeleton className={cn("h-4", LARGURAS[i % LARGURAS.length])} />
             {!compacta && <Skeleton className="h-3 w-1/3" />}
           </div>
@@ -84,7 +84,7 @@ function SkeletonTabela({ linhas = 6, colunas = 5, className }: { linhas?: numbe
       {Array.from({ length: linhas }, (_, l) => (
         <div key={l} className="flex h-14 items-center gap-4 border-t px-3">
           {Array.from({ length: colunas }, (_, c) => (
-            <div key={c} className={cn("min-w-0", c === 0 ? "flex-[2] space-y-1.5" : "flex-1")}>
+            <div key={c} className={cn("min-w-0", c === 0 ? "flex-[2] space-y-2" : "flex-1")}>
               <Skeleton className={cn("h-4", c === 0 ? LARGURAS[l % LARGURAS.length] : "w-3/4")} />
               {c === 0 && <Skeleton className="h-3 w-1/3" />}
             </div>
@@ -100,7 +100,7 @@ function SkeletonCartoes({ quantidade = 4, className }: { quantidade?: number; c
   return (
     <div className={cn("grid gap-4 sm:grid-cols-2 xl:grid-cols-4", className)}>
       {Array.from({ length: quantidade }, (_, i) => (
-        <div key={i} className="space-y-3 rounded-xl border p-5">
+        <div key={i} className="space-y-3 rounded-xl border p-6">
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-8 w-1/3" />
           <Skeleton className="h-3 w-2/3" />

@@ -14,6 +14,14 @@ export default {
       },
     },
     extend: {
+      // Régua de 8 por relação (redesign, decisão 30): o espaço diz o que é do mesmo assunto.
+      // gap-junto 8 · gap-grupo 16 · p-borda 24 · space-y-secao 32 (20 e 24 em tela baixa).
+      spacing: {
+        junto: "var(--espaco-junto)",
+        grupo: "var(--espaco-grupo)",
+        borda: "var(--espaco-borda)",
+        secao: "var(--espaco-secao)",
+      },
       colors: {
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",

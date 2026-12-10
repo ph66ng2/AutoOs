@@ -76,7 +76,7 @@ function HistoricoCliente({ clienteId, sessao }: { clienteId: number | null; ses
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-secao">
       <Button variant="ghost" size="sm" className="-ml-2 h-8 gap-1.5 px-2 text-muted-foreground" onClick={() => navigate("/clientes")}>
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         Clientes

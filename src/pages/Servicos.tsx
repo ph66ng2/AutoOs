@@ -216,7 +216,7 @@ export default function Servicos() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-secao">
       <PageHeader
         titulo="Serviços"
         descricao={contagem && !busca ? `${contagem.ativos} ${contagem.ativos === 1 ? "ativo" : "ativos"}` : undefined}

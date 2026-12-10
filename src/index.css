@@ -431,6 +431,19 @@ tr.destaque-novo > td,
 
 [data-theme-switching], [data-theme-switching] * { transition: none !important; }
 
+/* Régua de 8 por relação (redesign, decisão 30). Usada pelas classes junto/grupo/borda/secao
+   do Tailwind: 8 dentro do assunto, 16 no grupo, 24 até a borda, 32 entre seções. */
+:root {
+  --espaco-junto: 8px;
+  --espaco-grupo: 16px;
+  --espaco-borda: 24px;
+  --espaco-secao: 32px;
+}
+/* Tela baixa (720p, 768p): a página precisa caber sem rolar à toa. */
+@media (max-height: 899px) {
+  :root { --espaco-borda: 20px; --espaco-secao: 24px; }
+}
+
 /* Troca de tema com revelação circular (src/lib/troca-de-tema.ts): o círculo é animado
    por script; aqui só se desliga o esmaecido padrão da View Transition. */
 ::view-transition-old(root),
