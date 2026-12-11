@@ -24,10 +24,24 @@ function PalavraGirando() {
   const [atual, setAtual] = useState(0);
   const [largura, setLargura] = useState<number>();
   const palavras = useRef<(HTMLSpanElement | null)[]>([]);
-  // O destaque acompanha a largura da palavra da vez (a troca de largura é animada no CSS).
+  // O destaque acompanha a largura renderizada; a troca de palavra continua animada no CSS.
   useLayoutEffect(() => {
     const el = palavras.current[atual];
-    if (el) setLargura(el.offsetWidth);
+    if (!el) return;
+    const medir = () => setLargura(el.offsetWidth);
+    medir();
+
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(medir);
+    observer?.observe(el);
+    window.addEventListener("resize", medir);
+    window.addEventListener("orientationchange", medir);
+    document.fonts?.addEventListener("loadingdone", medir);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", medir);
+      window.removeEventListener("orientationchange", medir);
+      document.fonts?.removeEventListener("loadingdone", medir);
+    };
   }, [atual]);
   useEffect(() => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
