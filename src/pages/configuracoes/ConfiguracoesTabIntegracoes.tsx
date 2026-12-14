@@ -8,7 +8,9 @@ import { Label } from "@/components/ui/label";
 import { TabsContent } from "@/components/ui/tabs";
 import { MensagensProntasCard } from "@/components/configuracoes/MensagensProntasCard";
 import { SuporteSlackCard } from "@/components/configuracoes/SuporteSlackCard";
-import type { SmtpFormValues, WhatsappFormValues } from "./configuracoes-shared";
+import { OrigemIntegracao } from "@/components/configuracoes/OrigemIntegracao";
+import type { DetalhesOrigem } from "@/types";
+import type { DestinoSmtp, SmtpFormValues, WhatsappFormValues } from "./configuracoes-shared";
 
 export type ConfiguracoesTabIntegracoesProps = {
   canConfigureSmtp: boolean;
@@ -20,8 +22,16 @@ export type ConfiguracoesTabIntegracoesProps = {
   saving: boolean;
   status: string | null;
   smtpEditUnlocked: boolean;
-  handleSmtpEditToggle: (nextValue: boolean) => void | Promise<void>;
+  handleSmtpEditToggle: (nextValue: boolean, destino?: DestinoSmtp) => void | Promise<boolean | void>;
   hasPassword: boolean;
+  /** Origem do SMTP em uso e situação da configuração da empresa (sem a senha). */
+  smtpDetalhes?: DetalhesOrigem | null;
+  /** Onde o formulário aberto grava: empresa (todos os computadores) ou este computador. */
+  smtpDestino?: DestinoSmtp;
+  /** A configuração sendo editada já tem senha (placeholder "Senha já configurada"). */
+  senhaNoDestino?: boolean;
+  smtpOcupado?: boolean;
+  onPromoverSmtp?: () => void | Promise<void>;
   registerWhatsapp: UseFormRegister<WhatsappFormValues>;
   handleSubmitWhatsapp: UseFormHandleSubmit<WhatsappFormValues>;
   onSubmitWhatsapp: SubmitHandler<WhatsappFormValues>;
@@ -96,6 +106,11 @@ export function ConfiguracoesTabIntegracoes({
   smtpEditUnlocked,
   handleSmtpEditToggle,
   hasPassword,
+  smtpDetalhes = null,
+  smtpDestino = "computador",
+  senhaNoDestino = hasPassword,
+  smtpOcupado = false,
+  onPromoverSmtp,
   registerWhatsapp,
   handleSubmitWhatsapp,
   onSubmitWhatsapp,
@@ -118,13 +133,18 @@ export function ConfiguracoesTabIntegracoes({
   const [editandoWhatsapp, setEditandoWhatsapp] = useState(false);
   const [editandoFotos, setEditandoFotos] = useState(false);
   const fecharSmtp = () => { setEditandoSmtp(false); void handleSmtpEditToggle(false); };
+  // A configuração da empresa é a padrão quando este computador consegue gravá-la.
+  const destinoPadrao: DestinoSmtp = smtpDetalhes?.chave_disponivel ? "empresa" : "computador";
+  const abrirSmtp = async (destino: DestinoSmtp) => {
+    if ((await handleSmtpEditToggle(true, destino)) !== false) setEditandoSmtp(true);
+  };
   return (
     <TabsContent value="smtp" className="mt-0 space-y-4 p-5 md:p-6">
       <h2 className="text-xl font-bold">Integrações</h2>
       <Card>
         <TopoIntegracao
           titulo="E-mail (SMTP)"
-          descricao="Envio de orçamentos e avisos. A senha fica no cofre do sistema, nunca no banco."
+          descricao="Envio de orçamentos e avisos. A senha fica cifrada na configuração da empresa ou no cofre deste computador."
           situacao={<Situacao ok={hasPassword} />}
         />
         <CardContent>
@@ -136,14 +156,32 @@ export function ConfiguracoesTabIntegracoes({
                 valor={resumoSmtp.host || "—"}
               />
               <LinhaResumo rotulo="Remetente" valor={resumoSmtp.from_email || "—"} />
+              {smtpDetalhes && (
+                <OrigemIntegracao
+                  nome="SMTP"
+                  detalhes={smtpDetalhes}
+                  ocupado={smtpOcupado || saving}
+                  onPromover={() => onPromoverSmtp?.()}
+                />
+              )}
               {status && <p className="pb-2 text-sm text-muted-foreground">{status}</p>}
-              <Button variant="outline" size="sm" onClick={() => { setEditandoSmtp(true); void handleSmtpEditToggle(true); }}>Editar</Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" disabled={smtpOcupado} onClick={() => void abrirSmtp(destinoPadrao)}>Editar</Button>
+                {destinoPadrao === "empresa" && (
+                  <Button variant="ghost" size="sm" disabled={smtpOcupado} onClick={() => void abrirSmtp("computador")}>Editar só deste computador</Button>
+                )}
+              </div>
             </>
           )}
           {canConfigureSmtp && editandoSmtp ? (
             <form onSubmit={handleSubmit(async (values) => {
               if (await onSubmit(values)) fecharSmtp();
             })} className="space-y-4">
+              <p className="text-sm font-medium" data-testid="destino-smtp">
+                {smtpDestino === "empresa"
+                  ? "Configuração da empresa: vale para todos os computadores."
+                  : "Configuração só deste computador (cofre do sistema)."}
+              </p>
 
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
@@ -173,11 +211,11 @@ export function ConfiguracoesTabIntegracoes({
 
                 <div className="space-y-2">
                   <Label htmlFor="password">Senha / App Password</Label>
-                  <Input id="password" type="password" placeholder={hasPassword ? "Senha já configurada" : "Digite a senha"} {...register("password")} disabled={!smtpEditUnlocked || saving} />
-                  {hasPassword && (
+                  <Input id="password" type="password" placeholder={senhaNoDestino ? "Senha já configurada" : "Digite a senha"} {...register("password")} disabled={!smtpEditUnlocked || saving} />
+                  {senhaNoDestino && (
                     <p className="text-xs text-muted-foreground">Deixe em branco para manter a senha atual.</p>
                   )}
-                  {!hasPassword && (
+                  {!senhaNoDestino && (
                     <p className="text-xs text-status-wait">⚠️ Para Gmail, use uma Senha de App (não sua senha normal). Gere em: myaccount.google.com/apppasswords</p>
                   )}
                 </div>

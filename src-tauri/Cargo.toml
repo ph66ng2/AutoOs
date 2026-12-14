@@ -125,6 +125,9 @@ tauri-plugin-powersync = "0.0.5"
 tauri-plugin-updater = "2"
 tauri-plugin-notification = "2"
 rand = "0.8"
+# Cifra a senha SMTP e o token do Slack guardados por empresa no banco (commands/segredos_empresa.rs).
+chacha20poly1305 = "0.10"
+zeroize = "1"
 
 # Leitura do cofre em uma passagem só no Linux (commands/cofre_passagem.rs). Mesma versão e
 # mesmas features que o keyring 2.3.3 usa, para ser o mesmo crate e as mesmas entradas.

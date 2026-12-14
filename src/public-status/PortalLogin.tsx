@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { PortalError, portalApi } from "./portal-api";
 import type { PortalSession } from "./portal-session";
 import { Manada } from "./Zebra";
@@ -10,6 +10,44 @@ function formatarDocumento(value: string) {
   }
   return d.replace(/^(\d{2})(\d)/, "$1.$2").replace(/^(\d{2})\.(\d{3})(\d)/, "$1.$2.$3")
     .replace(/\.(\d{3})(\d)/, ".$1/$2").replace(/(\d{4})(\d)/, "$1-$2");
+}
+
+/** Palavra destacada do título, trocando como na landing. Com movimento reduzido fica parada na primeira. */
+const PALAVRAS = [
+  { artigo: "suas", palavra: "impressoras" },
+  { artigo: "seus", palavra: "leitores" },
+  { artigo: "seus", palavra: "coletores" },
+];
+const TROCA_MS = 2400;
+
+function PalavraGirando() {
+  const [atual, setAtual] = useState(0);
+  const [largura, setLargura] = useState<number>();
+  const palavras = useRef<(HTMLSpanElement | null)[]>([]);
+  // O destaque acompanha a largura da palavra da vez (a troca de largura é animada no CSS).
+  useLayoutEffect(() => {
+    const el = palavras.current[atual];
+    if (el) setLargura(el.offsetWidth);
+  }, [atual]);
+  useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const id = window.setInterval(() => setAtual((i) => (i + 1) % PALAVRAS.length), TROCA_MS);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <>
+    <span className="portal-girando-artigo">{PALAVRAS[atual].artigo}</span>{" "}
+    <span className="portal-marcado">
+      <span className="portal-marcado-dot" />
+      <span className="portal-girando" style={largura ? { width: largura } : undefined}>
+        {PALAVRAS.map(({ palavra }, i) => (
+          <span key={palavra} ref={(el) => { palavras.current[i] = el; }}
+            className={`portal-girando-palavra${i === atual ? " is-atual" : ""}`}>{palavra}</span>
+        ))}
+      </span>
+    </span>
+    </>
+  );
 }
 
 type Props = {
@@ -61,12 +99,9 @@ export default function PortalLogin({ aviso, onEntrou }: Props) {
   return (
     <>
     <div className="portal-hero">
-      <p className="portal-hero-eyebrow">Portal das Impressoras</p>
-      <h1 className="portal-hero-title">
-        Acompanhe suas{" "}
-        <span className="portal-marcado"><span className="portal-marcado-dot" aria-hidden="true" />impressoras</span>
+      <h1 className="portal-hero-title" aria-label="Acompanhe suas impressoras, leitores e coletores">
+        <span aria-hidden="true">Acompanhe <PalavraGirando /></span>
       </h1>
-      <p className="portal-hero-lead">Etapa, orçamento e fotos de cada atendimento, a qualquer hora.</p>
     </div>
     <Manada />
     <section className="status-card portal-login-card" aria-live="polite" aria-label="Entrar no portal">

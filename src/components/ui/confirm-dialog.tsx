@@ -49,7 +49,7 @@ export function ConfirmDialog({
         >
           <X className="h-4 w-4" />
         </button>
-        <AlertDialogHeader className="space-y-3">
+        <AlertDialogHeader className="space-y-3 pr-8">
           {(variant === "destructive" || cancelVariant === "destructive") && (
             // Confirmacao do DS: ícone de 44px no tom de perigo quando a ação destrói.
             <span aria-hidden="true" className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-status-bad-bg text-status-bad">

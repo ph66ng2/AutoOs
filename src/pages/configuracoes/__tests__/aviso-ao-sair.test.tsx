@@ -72,7 +72,7 @@ describe("Configurações: sair com texto não salvo", () => {
     m.smtpBuscar.mockResolvedValue({ host: "smtp.empresa.com", port: 465, username: "u", from_name: "Empresa", from_email: "os@empresa.com", use_tls: true, has_password: true });
     m.whatsappBuscar.mockResolvedValue({ provider: "EVOLUTION", api_url: "https://wa.empresa.com/send", has_token: true });
     m.fotosBuscar.mockResolvedValue({ has_token: false, env_override: false, public_host: "fotos.empresa.com" });
-    m.obterConfigSuporte.mockResolvedValue({ canal: "C123", token_neste_computador: true, token_da_instalacao: false });
+    m.obterConfigSuporte.mockResolvedValue({ canal: "C123", token_neste_computador: true });
   });
 
   it("Geral abre sem consultar integrações e fica acessível com SMTP pendente", async () => {

@@ -8,6 +8,9 @@ export interface SmtpFormValues {
   password: string;
 }
 
+/** Onde o formulário de SMTP grava: configuração da empresa ou cofre deste computador. */
+export type DestinoSmtp = "empresa" | "computador";
+
 export interface WhatsappFormValues {
   provider: string;
   api_url: string;

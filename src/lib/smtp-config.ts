@@ -3,27 +3,37 @@
  * ║  lib/smtp-config.ts — Serviço de Configuração SMTP          ║
  * ╠══════════════════════════════════════════════════════════════╣
  * ║  Ponte para os comandos Rust de configuração SMTP.          ║
- * ║  Armazena credenciais no keyring do sistema operacional.   ║
+ * ║  Senha no cofre do SO ou, da empresa, cifrada no banco.     ║
  * ║                                                              ║
  * ║  DEPENDE DE:                                                 ║
- * ║  - @tauri-apps/api/core (invoke)                             ║
+ * ║  - lib/db.ts (comandos Rust)                                 ║
  * ║  - types/index.ts (SmtpConfig, SmtpConfigInput)             ║
  * ║                                                              ║
  * ║  USADO POR:                                                  ║
  * ║  - pages/Configuracoes.tsx (tela de configurações)         ║
  * ╚══════════════════════════════════════════════════════════════╝
  */
-import { invoke } from "@tauri-apps/api/core";
-import type { SmtpConfig, SmtpConfigInput } from "@/types";
+import { db } from "@/lib/db";
+import type { SmtpConfigCompleta, SmtpConfigInput } from "@/types";
 
 export const SmtpConfigService = {
-  /** Busca configuração SMTP salva (sem a senha, apenas has_password) */
-  async buscar(): Promise<SmtpConfig | null> {
-    return invoke<SmtpConfig | null>("carregar_config_smtp");
+  /** Configuração SMTP em uso (sem a senha, apenas has_password), com a origem e o que há na empresa e neste computador. */
+  async buscar(): Promise<SmtpConfigCompleta | null> {
+    return db.carregarConfigSmtp();
   },
 
-  /** Salva configuração SMTP (senha vai para o keyring do SO) */
+  /** Salva no cofre deste computador (só esta máquina). */
   async salvar(config: SmtpConfigInput): Promise<void> {
-    return invoke<void>("salvar_config_smtp", { config });
+    await db.salvarConfigSmtp(config);
+  },
+
+  /** Salva na configuração da empresa (todos os computadores); senha em branco mantém a atual. */
+  async salvarDaEmpresa(config: SmtpConfigInput): Promise<SmtpConfigCompleta> {
+    return db.salvarConfigSmtpEmpresa(config);
+  },
+
+  /** "Usar a configuração deste computador para toda a empresa". */
+  async promoverDesteComputador(empresaAtualizadoEm: string | null): Promise<SmtpConfigCompleta> {
+    return db.promoverConfigSmtpLocal(empresaAtualizadoEm);
   },
 };

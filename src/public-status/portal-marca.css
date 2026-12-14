@@ -121,11 +121,14 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
 }
 .portal-topbar .status-brand img { height: 44px; max-width: 8rem; filter: brightness(0) invert(1); }
 /* Nome do portal ao lado do logo, separado por um fio. */
-.portal-topbar { gap: 1rem; }
+/* Três colunas iguais nas pontas: o nome do portal fica no centro exato, com ou sem quem está logado. */
+.portal-topbar { display: grid; grid-template-columns: 1fr auto 1fr; gap: 1rem; }
+.portal-topbar .status-brand { justify-self: start; }
 .portal-topbar-nome {
-  margin-right: auto; padding-left: 1rem; border-left: 1px solid rgb(255 255 255 / 0.16);
-  color: var(--marca-barra-ink); font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap;
+  grid-column: 2; color: var(--marca-barra-ink); font-size: 0.82rem; font-weight: 700;
+  letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap;
 }
+.portal-topbar .portal-userbar { grid-column: 3; justify-self: end; }
 /* Quem está logado: inicial no azul da marca, nome em branco e o tipo de acesso logo abaixo. */
 .portal-topbar .portal-userbar { gap: 0.6rem; color: var(--marca-barra-ink); }
 .portal-quem {
@@ -177,23 +180,20 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
 .portal-feedback-icone { flex: 0 0 auto; }
 
 /* ─── Entrar: título grande no céu, manada espiando por cima do cartão ─── */
-.portal-hero { margin: 0.75rem 0 0; color: var(--marca-ceu-ink); text-align: center; }
-.portal-hero-eyebrow {
-  margin: 0 0 0.75rem; color: var(--marca-ceu-ink-2); font-size: 0.8rem; font-weight: 600;
-  letter-spacing: 0.12em; text-transform: uppercase;
-}
+.portal-hero { margin: 0; color: var(--marca-ceu-ink); text-align: center; }
 .portal-hero-title {
-  margin: 0 auto 1rem; max-width: 14ch; color: var(--marca-ceu-ink);
-  font-size: clamp(2.4rem, 6.4vw, 4.25rem); font-weight: 700; line-height: 1.02; letter-spacing: -0.035em;
+  margin: 0 auto; max-width: 16ch; color: var(--marca-ceu-ink);
+  font-size: clamp(2.4rem, 5.2vw, 3.75rem); font-weight: 700; line-height: 1.02; letter-spacing: -0.035em;
 }
+/* inline-block (não flex): a linha de base do destaque é a do texto, alinhada com "Acompanhe". */
 .portal-marcado {
-  display: inline-flex; align-items: center; gap: 0.18em;
-  margin-top: 0.08em; padding: 0.02em 0.28em 0.1em 0.22em;
+  display: inline-block; padding: 0.06em 0.26em 0.1em 0.22em; white-space: nowrap;
   border-radius: 16px; color: var(--marca-azul); background: rgb(255 255 255 / 0.9);
   box-shadow: 0 8px 22px rgb(6 34 63 / 0.16), inset 0 0 0 1px rgb(255 255 255 / 0.6);
 }
 .portal-marcado-dot {
-  position: relative; flex: 0 0 auto; width: 0.24em; height: 0.24em; border-radius: 50%;
+  position: relative; display: inline-block; width: 0.24em; height: 0.24em; margin-right: 0.18em;
+  vertical-align: 0.2em; border-radius: 50%;
   background: var(--marca-whats); box-shadow: 0 0 0 0.08em rgb(37 211 102 / 0.25);
 }
 .portal-marcado-dot::after {
@@ -201,12 +201,28 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
   animation: portal-ping 2.2s var(--ease-marca) infinite;
 }
 @keyframes portal-ping { 0% { opacity: 0.6; transform: scale(1); } 80%, 100% { opacity: 0; transform: scale(2.6); } }
-.portal-hero-lead { margin: 0 auto; max-width: 34ch; color: var(--marca-ceu-ink-2); font-size: 1.05rem; font-weight: 500; line-height: 1.5; }
+/* Telas largas: o título cabe numa linha e o formulário aparece sem rolar. */
+@media (min-width: 900px) { .portal-hero-title { max-width: none; } }
+.portal-login-card > .portal-form:first-child { margin-top: 0; }
+/* Palavras empilhadas na mesma célula; a largura do destaque vem da palavra da vez e desliza. */
+.portal-girando {
+  /* clip-path corta só nas laterais; overflow: hidden jogaria a linha de base para o pé da caixa. */
+  display: inline-grid; justify-items: start; vertical-align: baseline; clip-path: inset(-0.3em 0);
+  transition: width 420ms var(--ease-marca);
+}
+.portal-girando-palavra {
+  grid-area: 1 / 1; white-space: nowrap; opacity: 0; transform: translateY(0.45em); filter: blur(4px);
+  transition: opacity 320ms var(--ease-marca), transform 420ms var(--ease-marca), filter 320ms var(--ease-marca);
+}
+.portal-girando-palavra.is-atual { opacity: 1; transform: none; filter: none; }
+@media (prefers-reduced-motion: reduce) {
+  .portal-girando, .portal-girando-palavra { transition: none; }
+}
 
 .portal-zebra { display: block; image-rendering: pixelated; image-rendering: crisp-edges; user-select: none; }
 .portal-manada {
   position: relative; z-index: 0; display: flex; align-items: flex-end; justify-content: center;
-  gap: clamp(6px, 2vw, 18px); margin: 1.75rem auto -14px;
+  gap: clamp(6px, 2vw, 18px); margin: 1.25rem auto -14px;
 }
 .portal-manada .portal-zebra { width: clamp(40px, 7vw, 60px); height: auto; }
 .portal-manada .portal-zebra:nth-child(2n) { margin-bottom: -6px; }
@@ -284,7 +300,9 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
     margin: 16px 0 1rem; min-height: 56px; padding: 6px 8px 6px 16px; border-radius: 16px;
   }
   .portal-topbar .status-brand img { height: 34px; }
-  .portal-topbar-nome { display: none; }
+  .portal-topbar-nome { font-size: 0.72rem; letter-spacing: 0.12em; }
+  /* Logado, o centro vai para quem entrou: o nome do portal sai. */
+  .portal-topbar:has(.portal-userbar) .portal-topbar-nome { display: none; }
   .portal-topbar .portal-userbar { margin-left: auto; }
   /* No celular fica só a inicial; o nome continua para o leitor de tela. */
   .portal-quem { padding: 0; background: none; }
@@ -292,7 +310,6 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
   }
   .portal-hero-title { font-size: clamp(2.2rem, 11vw, 2.9rem); }
-  .portal-hero-lead { font-size: 0.98rem; }
   .portal-manada { margin-top: 1.25rem; }
   .portal-item { padding: 0.9rem 1rem; }
   /* Celular: texto em cima, botão inteiro embaixo. */

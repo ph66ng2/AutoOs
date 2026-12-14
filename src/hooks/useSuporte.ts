@@ -155,5 +155,17 @@ export function useConfigSuporte() {
     setConfig(salvo);
     return salvo;
   }, []);
-  return { config, error, salvar, recarregar: carregar };
+  /** Grava o token na configuração da empresa (cifrado; vale para todos os computadores). */
+  const salvarDaEmpresa = useCallback(async (canal: string, token?: string | null) => {
+    const salvo = await db.salvarConfigSuporteEmpresa(canal, token, config?.detalhes_origem?.empresa_atualizado_em ?? null);
+    setConfig(salvo);
+    return salvo;
+  }, [config?.detalhes_origem?.empresa_atualizado_em]);
+  /** "Usar a configuração deste computador para toda a empresa". */
+  const promover = useCallback(async () => {
+    const salvo = await db.promoverTokenSuporteLocal(config?.detalhes_origem?.empresa_atualizado_em ?? null);
+    setConfig(salvo);
+    return salvo;
+  }, [config?.detalhes_origem?.empresa_atualizado_em]);
+  return { config, error, salvar, salvarDaEmpresa, promover, recarregar: carregar };
 }
