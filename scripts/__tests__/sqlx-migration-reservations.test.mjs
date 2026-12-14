@@ -78,6 +78,33 @@ test('histórico não pode omitir uma reserva que já está nos arquivos do buil
   assert.match(f.run('check-sqlx-database-history.mjs', without45).stderr, /0045.*ausente/);
 });
 
+test('histórico permite a 0068 pendente quando a 0069 já foi aplicada', (t) => {
+  const f = fixture(t, Array.from({ length: 69 }, (_, i) => i + 1));
+  const history = f.rows.filter((row) => !row.startsWith('68|')).join('\n');
+  assert.equal(f.run('check-sqlx-database-history.mjs', history).status, 0);
+});
+
+test('histórico continua bloqueando outra pendência fora de ordem', (t) => {
+  const f = fixture(t, Array.from({ length: 69 }, (_, i) => i + 1));
+  const history = f.rows.filter((row) => !row.startsWith('50|') && !row.startsWith('68|')).join('\n');
+  assert.match(f.run('check-sqlx-database-history.mjs', history).stderr, /0050.*ausente/);
+});
+
+test('histórico aceita a 0068 aplicada, rejeita versões desconhecidas e checksums divergentes', (t) => {
+  const f = fixture(t, Array.from({ length: 69 }, (_, i) => i + 1));
+  assert.equal(f.run('check-sqlx-database-history.mjs').status, 0);
+  const unknown = [...f.rows, `70|t|${'0'.repeat(96)}`].join('\n');
+  assert.match(f.run('check-sqlx-database-history.mjs', unknown).stderr, /70 aplicada, mas ausente/);
+  const changed = f.rows.map((row) => row.startsWith('68|') ? `68|t|${'0'.repeat(96)}` : row).join('\n');
+  assert.match(f.run('check-sqlx-database-history.mjs', changed).stderr, /Versão 68: checksum incompatível/);
+});
+
+test('histórico normal aceita a 0068 pendente sem versão posterior aplicada', (t) => {
+  const f = fixture(t, Array.from({ length: 68 }, (_, i) => i + 1));
+  const history = f.rows.filter((row) => !row.startsWith('68|')).join('\n');
+  assert.equal(f.run('check-sqlx-database-history.mjs', history).status, 0);
+});
+
 test('verificador do seed usa a mesma lista de reservas dos demais verificadores', (t) => {
   for (const versions of [branchVersions, [...Array.from({ length: 44 }, (_, i) => i + 1), 47], [...branchVersions, 45, 46, 47]]) {
     const f = fixture(t, versions);

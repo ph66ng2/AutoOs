@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const databaseUrl = process.env.AUTOOS_MIGRATION_DATABASE_URL;
 const minimumAppliedVersion = 28;
+// A 0069 foi aplicada antes da 0068 em produção; autorize somente essa pendência.
+const outOfOrderPendingVersions = new Set([68]);
 if (!databaseUrl) {
   console.error("Defina AUTOOS_MIGRATION_DATABASE_URL para conferir o histórico antes de migrar.");
   process.exit(2);
@@ -103,7 +105,7 @@ for (const row of rows.split("\n").filter(Boolean)) {
   }
 }
 for (let version = 1; version <= Math.min(highestApplied, Math.max(...checksums.keys())); version += 1) {
-  if (checksums.has(version) && !applied.has(version)) {
+  if (checksums.has(version) && !applied.has(version) && !outOfOrderPendingVersions.has(version)) {
     errors.push(`Versão ${String(version).padStart(4, "0")} ausente no histórico aplicado.`);
   }
 }
