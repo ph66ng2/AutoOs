@@ -3,6 +3,8 @@ use tracing::info;
 
 use crate::commands::photo_server;
 use crate::commands::photo_tunnel;
+use crate::commands::auth::require_active_session_company_id;
+use crate::db::get_pool;
 
 #[derive(Serialize)]
 pub struct QrUploadResult {
@@ -46,12 +48,15 @@ pub async fn gerar_qr_upload(
     categoria: String,
     port: u16,
 ) -> Result<QrUploadResult, String> {
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    photo_server::validar_equipamento_empresa(&pool, equipamento_id, empresa_id).await?;
     info!(
         "Gerando QR code para equipamento {} / categoria {} / porta {}",
         equipamento_id, categoria, port
     );
 
-    let token = photo_server::generate_upload_token(equipamento_id, categoria.clone()).await?;
+    let token = photo_server::emitir_token_upload(equipamento_id, categoria.clone(), empresa_id).await;
     let public_base = photo_tunnel::active_public_base_url();
     let via_tunnel = public_base.is_some();
     let lan_host = photo_server::get_lan_ip().unwrap_or_else(|| "localhost".to_string());

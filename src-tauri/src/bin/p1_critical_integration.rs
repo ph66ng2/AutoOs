@@ -13,6 +13,7 @@ use commands::comunicacoes;
 use commands::contatos;
 use commands::equipamentos;
 use commands::equipamento_imagens;
+use commands::photo_server;
 use commands::legacy_regularization;
 use commands::produtos;
 use commands::types::{
@@ -97,6 +98,12 @@ async fn main() -> Result<()> {
     let prefix = format!("TESTE-CONTATO-{}", suffix);
 
     let _ = auth::lock_sensitive_access().await;
+    if photo_server::generate_upload_token(0, "ENTRADA".to_string())
+        .await
+        .is_ok()
+    {
+        return Err(anyhow!("token de upload foi emitido sem sessão desbloqueada"));
+    }
 
     let previous_default_id: Option<i32> = sqlx::query_scalar(
         "SELECT id FROM security_profiles WHERE ativo = true AND is_default = true ORDER BY id LIMIT 1",
@@ -401,9 +408,37 @@ async fn main() -> Result<()> {
         "test://seed".to_string(),
         1,
         None,
+        empresa_id,
     )
     .await
     .map_err(|error| anyhow!(error))?;
+    let imagem_empresa: i32 = sqlx::query_scalar(
+        "SELECT empresa_id FROM equipamento_imagens WHERE id = $1",
+    )
+    .bind(seed_image.id)
+    .fetch_one(&pool)
+    .await?;
+    if imagem_empresa != empresa_id {
+        return Err(anyhow!("imagem raw não herdou a empresa do token"));
+    }
+    let empresa_errada = equipamento_imagens::adicionar_imagem_equipamento_raw(
+        equipamento.id,
+        "ENTRADA".to_string(),
+        "cross-tenant.jpg".to_string(),
+        "image/jpeg".to_string(),
+        "test://cross-tenant".to_string(),
+        1,
+        None,
+        -1,
+    )
+    .await;
+    if !empresa_errada
+        .as_ref()
+        .err()
+        .is_some_and(|error| error.starts_with("Equipamento não encontrado"))
+    {
+        return Err(anyhow!("upload raw aceitou empresa divergente"));
+    }
     let replacement = equipamento_imagens::substituir_imagens_equipamento(
         equipamento.id,
         vec![EquipamentoImagemInput {
@@ -457,6 +492,7 @@ async fn main() -> Result<()> {
         "test://concurrent-upload".to_string(),
         1,
         None,
+        empresa_id,
     );
     let replace = equipamento_imagens::substituir_imagens_equipamento(
         equipamento.id,

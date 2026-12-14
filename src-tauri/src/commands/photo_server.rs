@@ -37,6 +37,7 @@ pub(crate) const HTML_UPLOAD_PAGE: &str = include_str!("photo_upload.html");
 #[derive(Clone)]
 struct TokenData {
     equipamento_id: i32,
+    empresa_id: i32,
     categoria: String,
     expires_at: Instant,
     used: bool,
@@ -345,6 +346,7 @@ async fn upload_handler(
             storage_path,
             tamanho_bytes,
             None,
+            token_data.empresa_id,
         )
         .await
         {
@@ -736,6 +738,41 @@ pub async fn generate_upload_token(
     equipamento_id: i32,
     categoria: String,
 ) -> Result<String, String> {
+    let pool = crate::db::get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = crate::commands::auth::require_active_session_company_id(&pool).await?;
+    validar_equipamento_empresa(&pool, equipamento_id, empresa_id).await?;
+    Ok(emitir_token_upload(equipamento_id, categoria, empresa_id).await)
+}
+
+/// Equipamento (> 0) tem de ser da empresa da sessão; 0 = rascunho de nova OS, sem equipamento.
+pub(crate) async fn validar_equipamento_empresa(
+    pool: &sqlx::PgPool,
+    equipamento_id: i32,
+    empresa_id: i32,
+) -> Result<(), String> {
+    if equipamento_id <= 0 {
+        return Ok(());
+    }
+    let pertence: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM equipamentos WHERE id = $1 AND empresa_id = $2)",
+    )
+    .bind(equipamento_id)
+    .bind(empresa_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if !pertence {
+        return Err("Equipamento não encontrado".to_string());
+    }
+    Ok(())
+}
+
+/// Emite token interno; os testes de upload em rascunho não dependem de sessão.
+pub(crate) async fn emitir_token_upload(
+    equipamento_id: i32,
+    categoria: String,
+    empresa_id: i32,
+) -> String {
     let token = generate_token();
     let token_store = get_token_store();
 
@@ -745,6 +782,7 @@ pub async fn generate_upload_token(
         token.clone(),
         TokenData {
             equipamento_id,
+            empresa_id,
             categoria,
             expires_at: Instant::now() + Duration::from_secs(600),
             used: false,
@@ -754,7 +792,7 @@ pub async fn generate_upload_token(
     );
 
     info!("Token de upload gerado para equipamento {}", equipamento_id);
-    Ok(token)
+    token
 }
 
 /// Status do token sem HTTP — o CSP do webview bloqueia fetch em localhost:8765.
@@ -795,6 +833,7 @@ mod tests {
     fn token_de_teste(expires_at: Instant, image_data: bool) -> TokenData {
         TokenData {
             equipamento_id: 0,
+            empresa_id: 1,
             categoria: "x".to_string(),
             expires_at,
             used: image_data,
@@ -821,17 +860,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rascunho_sem_equipamento_nao_consulta_o_banco() {
+        // Pool preguiçoso nunca conecta: equipamento 0 (nova OS) não pode tocar no banco.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nunca@127.0.0.1:1/nunca")
+            .unwrap();
+        assert!(validar_equipamento_empresa(&pool, 0, 1).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn equipamento_real_exige_consulta_de_empresa() {
+        // Sem banco alcançável a validação falha fechada: nunca aprova por omissão.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(300))
+            .connect_lazy("postgres://nunca@127.0.0.1:1/nunca")
+            .unwrap();
+        assert!(validar_equipamento_empresa(&pool, 7, 1).await.is_err());
+    }
+
+    #[tokio::test]
     async fn gerar_token_poda_vencidos_e_stop_esvazia_o_store() {
         let store = get_token_store();
         store.lock().await.insert(
             "velho".to_string(),
             token_de_teste(Instant::now() - Duration::from_secs(5), true),
         );
-        let novo = generate_upload_token(0, "x".to_string()).await.unwrap();
+        let novo = emitir_token_upload(0, "x".to_string(), 37).await;
         {
             let s = store.lock().await;
             assert!(!s.contains_key("velho"));
             assert!(s.contains_key(&novo));
+            assert_eq!(s.get(&novo).map(|token| token.empresa_id), Some(37));
         }
         store.lock().await.insert(
             "rascunho".to_string(),

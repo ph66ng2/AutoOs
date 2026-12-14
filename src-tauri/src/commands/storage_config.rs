@@ -9,6 +9,10 @@
 //! ║  - carregar_config_storage: Carrega config do keyring        ║
 //! ╚══════════════════════════════════════════════════════════════╝
 
+use crate::commands::auth::{
+    record_security_event, require_permission, PERMISSION_COMMUNICATION_SETTINGS,
+};
+use crate::commands::equipamento_imagens::load_storage_config;
 use crate::commands::types::SupabaseStorageConfig;
 use keyring::Entry;
 use tracing::{error, info};
@@ -29,6 +33,7 @@ fn get_keyring_entry() -> Result<Entry, String> {
 /// O `empresa_id` é opcional — default para empresa BMITAG se ausente.
 #[tauri::command]
 pub async fn salvar_config_storage(config: SupabaseStorageConfig) -> Result<bool, String> {
+    let actor = require_permission(PERMISSION_COMMUNICATION_SETTINGS)?;
     let json = serde_json::to_string(&config).map_err(|e| {
         error!("Erro ao serializar config de storage: {}", e);
         format!("Erro ao preparar configuração: {}", e)
@@ -40,6 +45,13 @@ pub async fn salvar_config_storage(config: SupabaseStorageConfig) -> Result<bool
         format!("Erro ao salvar configuração: {}", e)
     })?;
 
+    record_security_event(
+        "STORAGE_CONFIG_UPDATED",
+        Some(&actor),
+        "Configuração de storage atualizada no computador".to_string(),
+        true,
+    )
+    .await;
     info!("Configuração do Supabase salva no keyring");
     Ok(true)
 }
@@ -49,17 +61,6 @@ pub async fn salvar_config_storage(config: SupabaseStorageConfig) -> Result<bool
 /// Retorna `None` se não houver configuração salva (primeira execução).
 #[tauri::command]
 pub async fn carregar_config_storage() -> Result<Option<SupabaseStorageConfig>, String> {
-    let entry = get_keyring_entry()?;
-
-    let json = match entry.get_password() {
-        Ok(password) => password,
-        Err(_) => return Ok(None),
-    };
-
-    let config: SupabaseStorageConfig = serde_json::from_str(&json).map_err(|e| {
-        error!("Erro ao deserializar config de storage: {}", e);
-        format!("Configuração do Supabase inválida: {}", e)
-    })?;
-
-    Ok(Some(config))
+    require_permission(PERMISSION_COMMUNICATION_SETTINGS)?;
+    load_storage_config()
 }
