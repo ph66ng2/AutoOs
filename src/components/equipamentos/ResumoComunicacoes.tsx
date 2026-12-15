@@ -5,6 +5,7 @@ import type { Comunicacao } from "@/types";
 const TITULO_POR_TIPO: Record<string, string> = {
   ORCAMENTO: "Orçamento enviado",
   PRONTO: "Aviso de equipamento pronto",
+  OS_ABERTA: "Aviso de OS aberta",
   LEMBRETE: "Lembrete enviado",
   RESPOSTA_CLIENTE: "Resposta do cliente",
 };

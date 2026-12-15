@@ -36,7 +36,7 @@ const item = (overrides: Partial<Item> = {}, payload: Record<string, unknown> = 
   tipo: "equipamento_pronto",
   valido: true,
   mensagem_payload: {
-    template: "equipamento_pronto",
+    template: "equipamento_pronto_v2",
     parametros: ["Maria", "Zebra ZT230", ""],
     usaLink: false,
     texto: "Seu equipamento está PRONTO",
@@ -125,7 +125,7 @@ describe("envio-whatsapp processor", () => {
     config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1234567890", cloud_idioma: "pt_BR" };
     providerReply = () => json({ messages: [{ id: "wamid.ABC" }] });
     queue = [item({ tipo: "orcamento_informativo" }, {
-      template: "orcamento_informativo",
+      template: "orcamento_pronto",
       parametros: ["Maria", "Zebra ZT230", "R$ 250,00", "30/10/2026"],
       texto: "Orçamento pronto",
     })];
@@ -140,7 +140,7 @@ describe("envio-whatsapp processor", () => {
       to: "5571999998888",
       type: "template",
       template: {
-        name: "orcamento_informativo",
+        name: "orcamento_pronto",
         language: { code: "pt_BR" },
         components: [
           { type: "body", parameters: ["Maria", "Zebra ZT230", "R$ 250,00", "30/10/2026"].map((text) => ({ type: "text", text })) },
@@ -148,6 +148,33 @@ describe("envio-whatsapp processor", () => {
       },
     });
     expect(concluded()[0]).toMatchObject({ p_estado: "ENVIADA", p_provedor: "CLOUD_API", p_mensagem_externa_id: "wamid.ABC" });
+  });
+
+  it("envia o aviso de OS aberta pelo modelo os_aberta, sem componente de botão", async () => {
+    config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1234567890", cloud_idioma: "pt_BR" };
+    providerReply = () => json({ messages: [{ id: "wamid.OS" }] });
+    queue = [item({ tipo: "os_aberta" }, {
+      template: "os_aberta",
+      parametros: ["Maria", "", "#28"],
+      texto: "Recebemos o seu equipamento",
+      tipoComunicacao: "OS_ABERTA",
+    })];
+    const { body } = await run();
+
+    expect(body.enviadas).toBe(1);
+    expect(providerCalls[0].body).toEqual({
+      messaging_product: "whatsapp",
+      to: "5571999998888",
+      type: "template",
+      template: {
+        name: "os_aberta",
+        language: { code: "pt_BR" },
+        components: [
+          { type: "body", parameters: ["Maria", "-", "#28"].map((text) => ({ type: "text", text })) },
+        ],
+      },
+    });
+    expect(concluded()[0]).toMatchObject({ p_estado: "ENVIADA", p_provedor: "CLOUD_API", p_mensagem_externa_id: "wamid.OS" });
   });
 
   it("pedido antigo do link de decisão (descontinuado) falha sem chamar o provedor", async () => {
