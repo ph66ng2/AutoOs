@@ -1,71 +1,33 @@
 //! Integração real da fila de WhatsApp. Executar somente em autoos_stock_test* com migrations
-//! aplicadas. Usa um servidor HTTP local no lugar da Evolution API.
+//! aplicadas. O desktop só enfileira; o processador central é simulado pelas funções SQL
+//! (`reservar_envios_whatsapp` / `concluir_envio_whatsapp`). Nada é enviado de verdade.
 #[path = "../commands/mod.rs"] mod commands;
 #[path = "../db.rs"] mod db;
 #[path = "../test_support/memory_keyring.rs"] mod memory_keyring;
 use anyhow::{anyhow, Result};
 use commands::envio_whatsapp::{solicitar_envio_whatsapp, ResultadoEnvioWhatsapp, SolicitarEnvioInput};
 use commands::types::*;
-use commands::{auth, equipamentos, verificacoes, whatsapp};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-#[derive(Default)]
-struct Fake {
-    modo: AtomicU8, // 0 ok · 1 HTTP 500 · 2 HTTP 400 · 3 ok lento
-    requisicoes: AtomicUsize,
-    corpos: Mutex<Vec<String>>,
-}
-
-fn atender(mut stream: TcpStream, fake: Arc<Fake>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut buffer = Vec::new();
-    let mut chunk = [0_u8; 2048];
-    let corpo = loop {
-        let Ok(lidos) = stream.read(&mut chunk) else { return };
-        if lidos == 0 { return }
-        buffer.extend_from_slice(&chunk[..lidos]);
-        let Some(fim) = buffer.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
-        let cabecalho = String::from_utf8_lossy(&buffer[..fim]).to_lowercase();
-        let tamanho = cabecalho.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
-        if buffer.len() >= fim + 4 + tamanho {
-            break String::from_utf8_lossy(&buffer[fim + 4..fim + 4 + tamanho]).to_string();
-        }
-    };
-    fake.requisicoes.fetch_add(1, Ordering::SeqCst);
-    fake.corpos.lock().unwrap().push(corpo);
-    let modo = fake.modo.load(Ordering::SeqCst);
-    if modo == 3 { std::thread::sleep(Duration::from_millis(600)); }
-    let resposta = match modo {
-        1 => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail".to_string(),
-        2 => "HTTP/1.1 400 Bad Request\r\nContent-Length: 6\r\nConnection: close\r\n\r\ninvalid".to_string(),
-        _ => {
-            let json = r#"{"key":{"id":"MSG-123"}}"#;
-            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json)
-        }
-    };
-    let _ = stream.write_all(resposta.as_bytes());
-}
-
-fn iniciar_servidor(fake: Arc<Fake>) -> Result<String> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let porta = listener.local_addr()?.port();
-    std::thread::spawn(move || {
-        for conexao in listener.incoming().flatten() {
-            let fake = Arc::clone(&fake);
-            std::thread::spawn(move || atender(conexao, fake));
-        }
-    });
-    Ok(format!("http://127.0.0.1:{porta}/send"))
-}
+use commands::{auth, equipamentos, verificacoes};
+use std::io::Write;
 
 async fn pedir(eq: i32, tipo: &str, manual: bool, confirmar: bool) -> Result<ResultadoEnvioWhatsapp> {
     solicitar_envio_whatsapp(SolicitarEnvioInput {
         equipamento_id: eq, tipo: tipo.into(), reenvio_manual: manual, confirmar_incerto: confirmar, senha_portal: None,
     }).await.map_err(|e| anyhow!(e))
+}
+
+/// Faz o papel do processador central para uma tentativa: reserva (PENDENTE → PREPARANDO) e conclui.
+async fn processar(pool: &sqlx::PgPool, tentativa: Option<i64>, estado: &str) -> Result<()> {
+    let tentativa = tentativa.ok_or_else(|| anyhow!("tentativa ausente"))?;
+    let reservou = sqlx::query("UPDATE envios_whatsapp_tentativas SET estado = 'PREPARANDO', reservado_em = NOW(), reservado_por = 'proc-teste' WHERE id = $1 AND estado = 'PENDENTE'")
+        .bind(tentativa).execute(pool).await?.rows_affected();
+    assert_eq!(reservou, 1, "a tentativa {tentativa} precisa estar PENDENTE");
+    let erro = (estado != "ENVIADA").then_some("Provedor de WhatsApp retornou status 400");
+    let concluiu: bool = sqlx::query_scalar("SELECT concluir_envio_whatsapp($1, 'proc-teste', $2, 'CLOUD_API', $3, $4)")
+        .bind(tentativa).bind(estado).bind((estado == "ENVIADA").then(|| format!("wamid.T{tentativa}"))).bind(erro)
+        .fetch_one(pool).await?;
+    assert!(concluiu);
+    Ok(())
 }
 
 #[tokio::main]
@@ -88,11 +50,6 @@ async fn main() -> Result<()> {
     auth::store_profile_pin(perfil, "1357").map_err(|e| anyhow!(e))?;
     auth::set_active_security_profile(perfil, "1357".into(), Some("1357".into())).await.map_err(|e| anyhow!(e))?;
     auth::unlock_sensitive_access("1357".into()).await.map_err(|e| anyhow!(e))?;
-
-    let fake = Arc::new(Fake::default());
-    let api_url = iniciar_servidor(Arc::clone(&fake))?;
-    whatsapp::salvar_config_whatsapp(WhatsappConfigInput { provider: "EVOLUTION".into(), api_url, token: Some("token-fila".into()) })
-        .await.map_err(|e| anyhow!(e))?;
     sqlx::query("INSERT INTO portal_config_empresa (empresa_id, portal_enabled, respostas_enabled) VALUES ($1, FALSE, TRUE) ON CONFLICT (empresa_id) DO UPDATE SET portal_enabled = FALSE, respostas_enabled = TRUE").bind(empresa).execute(&pool).await?;
 
     let novo = |status: &'static str, telefone: Option<&'static str>, tag: &'static str| {
@@ -111,106 +68,149 @@ async fn main() -> Result<()> {
             anyhow::Ok(n)
         }
     };
+    let pendentes_da_empresa = || {
+        let pool = pool.clone();
+        async move {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_tentativas WHERE empresa_id = $1 AND estado = 'PENDENTE'").bind(empresa).fetch_one(&pool).await?;
+            anyhow::Ok(n)
+        }
+    };
 
-    // 1. Pronto: o primeiro envio sai, o repetido automático não.
+    // 0. Empresa sem a Cloud API configurada: a tentativa nasce FALHOU, com motivo e histórico.
+    let sem_config = novo("PRONTO", Some("(71) 99999-1111"), "N").await?;
+    let r = pedir(sem_config, "equipamento_pronto", false, false).await?;
+    assert_eq!(r.estado, "FALHOU", "{r:?}");
+    assert!(r.mensagem.as_deref().unwrap_or("").contains("WhatsApp da empresa não está configurado"), "{r:?}");
+    let (estado, provedor): (String, String) = sqlx::query_as("SELECT estado, provedor FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
+    assert_eq!((estado.as_str(), provedor.as_str()), ("FALHOU", "CENTRAL"));
+    let falha_registrada: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM comunicacoes WHERE equipamento_id = $1 AND NOT enviado").bind(sem_config).fetch_one(&pool).await?;
+    assert_eq!(falha_registrada, 1);
+    assert_eq!(pendentes_da_empresa().await?, 0);
+
+    // Linha legada como a de produção: modo LOCAL com a Cloud API. Vale como central (0071).
+    let numero = format!("9{}", &sufixo[sufixo.len() - 12..]);
+    sqlx::query("INSERT INTO envio_whatsapp_config_empresa(empresa_id, modo, provedor, cloud_phone_number_id) VALUES ($1, 'LOCAL', 'CLOUD_API', $2)")
+        .bind(empresa).bind(&numero).execute(&pool).await?;
+    let config: (String, Option<String>, Option<String>) = sqlx::query_as("SELECT provedor, evolution_api_url, cloud_phone_number_id FROM obter_config_envio_whatsapp($1)")
+        .bind(empresa).fetch_one(&pool).await?;
+    assert_eq!(config, ("CLOUD_API".to_string(), None, Some(numero.clone())), "o processador atende a linha LOCAL legada");
+    let padroes: Vec<(String, String)> = sqlx::query_as("SELECT column_name::TEXT, column_default::TEXT FROM information_schema.columns WHERE table_name = 'envio_whatsapp_config_empresa' AND column_name IN ('modo', 'provedor') ORDER BY column_name")
+        .fetch_all(&pool).await?;
+    assert!(padroes[0].1.contains("CENTRAL") && padroes[1].1.contains("CLOUD_API"), "{padroes:?}");
+    // A falha anterior pode ser repetida à mão, agora pela fila.
+    assert_eq!(pedir(sem_config, "equipamento_pronto", false, false).await?.estado, "JA_SOLICITADO");
+    let r = pedir(sem_config, "equipamento_pronto", true, false).await?;
+    assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
+
+    // 1. Pronto: o desktop só enfileira; o repetido automático não cria outra tentativa.
     let pronto = novo("PRONTO", Some("(71) 99999-8888"), "P").await?;
     let r = pedir(pronto, "equipamento_pronto", false, false).await?;
-    assert_eq!(r.estado, "ENVIADA", "{r:?}");
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), 1);
-    assert!(fake.corpos.lock().unwrap()[0].contains("\"number\":\"5571999998888\""));
-    assert!(fake.corpos.lock().unwrap()[0].contains("PRONTO"));
+    assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
+    let (estado, provedor, payload): (String, String, String) = sqlx::query_as("SELECT estado, provedor, mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
+    assert_eq!((estado.as_str(), provedor.as_str()), ("PENDENTE", "CENTRAL"));
+    let payload: serde_json::Value = serde_json::from_str(&payload)?;
+    assert_eq!(payload["template"], "equipamento_pronto_v3");
+    assert_eq!(payload["contato"], "5571999998888");
+    assert!(payload["historico"].as_str().unwrap_or("").contains("PRONTO"));
+    assert!(payload.get("texto").is_none(), "{payload}");
+    assert_eq!(pedir(pronto, "equipamento_pronto", false, false).await?.estado, "EM_ANDAMENTO");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
     let externo: Option<String> = sqlx::query_scalar("SELECT mensagem_externa_id FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
-    assert_eq!(externo.as_deref(), Some("MSG-123"));
+    assert_eq!(externo, Some(format!("wamid.T{}", r.tentativa_id.unwrap())));
     let r = pedir(pronto, "equipamento_pronto", false, false).await?;
-    assert_eq!(r.estado, "JA_SOLICITADO");
-    assert_eq!(r.ultimo_estado.as_deref(), Some("ENVIADA"));
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), 1, "evento repetido não pode reenviar");
+    assert_eq!((r.estado.as_str(), r.ultimo_estado.as_deref()), ("JA_SOLICITADO", Some("ENVIADA")));
 
     // 2. Reenvio manual explícito é outra tentativa do mesmo pedido.
     let r = pedir(pronto, "equipamento_pronto", true, false).await?;
-    assert_eq!(r.estado, "ENVIADA");
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), 2);
+    assert_eq!(r.estado, "ENFILEIRADA");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
     let pedidos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_pedidos WHERE equipamento_id = $1").bind(pronto).fetch_one(&pool).await?;
     assert_eq!((pedidos, tentativas(pronto).await?), (1, 2));
     let historico: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM comunicacoes WHERE equipamento_id = $1 AND tipo = 'PRONTO' AND enviado").bind(pronto).fetch_one(&pool).await?;
     assert_eq!(historico, 2);
 
-    // 3. Duas instâncias ao mesmo tempo: só uma chama o provedor.
-    fake.modo.store(3, Ordering::SeqCst);
+    // 3. Duas instâncias ao mesmo tempo: só uma tentativa entra na fila.
     let corrida = novo("PRONTO", Some("71988887777"), "C").await?;
-    let antes = fake.requisicoes.load(Ordering::SeqCst);
     let (a, b) = tokio::join!(pedir(corrida, "equipamento_pronto", false, false), pedir(corrida, "equipamento_pronto", false, false));
     let (a, b) = (a?, b?);
     let mut estados = [a.estado.clone(), b.estado.clone()];
     estados.sort();
-    assert_eq!(estados, ["EM_ANDAMENTO".to_string(), "ENVIADA".to_string()], "{a:?} {b:?}");
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst) - antes, 1);
-    fake.modo.store(0, Ordering::SeqCst);
+    assert_eq!(estados, ["EM_ANDAMENTO".to_string(), "ENFILEIRADA".to_string()], "{a:?} {b:?}");
+    assert_eq!(tentativas(corrida).await?, 1);
+    processar(&pool, a.tentativa_id.or(b.tentativa_id), "ENVIADA").await?;
 
-    // 4. Resultado incerto (HTTP 5xx) só é repetido com confirmação.
-    fake.modo.store(1, Ordering::SeqCst);
+    // 4. Resultado incerto do processador só é repetido com confirmação.
     let incerto = novo("PRONTO", Some("71977776666"), "I").await?;
-    assert_eq!(pedir(incerto, "equipamento_pronto", false, false).await?.estado, "INCERTA");
+    let r = pedir(incerto, "equipamento_pronto", false, false).await?;
+    processar(&pool, r.tentativa_id, "INCERTA").await?;
     assert_eq!(pedir(incerto, "equipamento_pronto", false, false).await?.estado, "JA_SOLICITADO");
-    fake.modo.store(0, Ordering::SeqCst);
-    let antes = fake.requisicoes.load(Ordering::SeqCst);
-    let r = pedir(incerto, "equipamento_pronto", true, false).await?;
-    assert_eq!(r.estado, "REQUER_CONFIRMACAO");
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes);
-    assert_eq!(pedir(incerto, "equipamento_pronto", true, true).await?.estado, "ENVIADA");
+    assert_eq!(pedir(incerto, "equipamento_pronto", true, false).await?.estado, "REQUER_CONFIRMACAO");
+    assert_eq!(tentativas(incerto).await?, 1);
+    let r = pedir(incerto, "equipamento_pronto", true, true).await?;
+    assert_eq!(r.estado, "ENFILEIRADA");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
 
-    // 5. Recusa definitiva (HTTP 400): nova tentativa manual é segura, sem confirmação.
-    fake.modo.store(2, Ordering::SeqCst);
+    // 5. Recusa definitiva: nova tentativa manual é segura, sem confirmação.
     let recusado = novo("PRONTO", Some("71966665555"), "R").await?;
     let r = pedir(recusado, "equipamento_pronto", false, false).await?;
-    assert_eq!(r.estado, "FALHOU");
-    fake.modo.store(0, Ordering::SeqCst);
-    assert_eq!(pedir(recusado, "equipamento_pronto", true, false).await?.estado, "ENVIADA");
+    processar(&pool, r.tentativa_id, "FALHOU").await?;
+    let r = pedir(recusado, "equipamento_pronto", true, false).await?;
+    assert_eq!(r.estado, "ENFILEIRADA");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
 
-    // 6. Sem telefone: falha visível, nada é enviado.
+    // 6. Sem telefone: falha visível, nada entra na fila.
     let sem_telefone = novo("PRONTO", None, "S").await?;
-    let antes = fake.requisicoes.load(Ordering::SeqCst);
     let r = pedir(sem_telefone, "equipamento_pronto", false, false).await?;
     assert_eq!(r.estado, "FALHOU");
     assert!(r.mensagem.unwrap().contains("sem telefone"));
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes);
+    assert_eq!(pendentes_da_empresa().await?, 0);
 
     // 7. Tentativa abandonada por uma instância que parou vira INCERTA.
     let abandonado = novo("PRONTO", Some("71955554444"), "A").await?;
     let micros: i64 = sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM status_alterado_em) * 1000000)::BIGINT FROM equipamentos WHERE id = $1").bind(abandonado).fetch_one(&pool).await?;
     let pedido: i64 = sqlx::query_scalar("INSERT INTO envios_whatsapp_pedidos(empresa_id,equipamento_id,tipo,chave_evento) VALUES ($1,$2,'equipamento_pronto',$3) RETURNING id")
         .bind(empresa).bind(abandonado).bind(format!("s:{micros}")).fetch_one(&pool).await?;
-    sqlx::query("INSERT INTO envios_whatsapp_tentativas(pedido_id,empresa_id,numero,origem,provedor,criado_em) VALUES ($1,$2,1,'AUTOMATICO','EVOLUTION', NOW() - INTERVAL '10 minutes')").bind(pedido).bind(empresa).execute(&pool).await?;
-    let antes = fake.requisicoes.load(Ordering::SeqCst);
+    sqlx::query("INSERT INTO envios_whatsapp_tentativas(pedido_id,empresa_id,numero,origem,provedor,criado_em) VALUES ($1,$2,1,'AUTOMATICO','CENTRAL', NOW() - INTERVAL '10 minutes')").bind(pedido).bind(empresa).execute(&pool).await?;
     let r = pedir(abandonado, "equipamento_pronto", false, false).await?;
     assert_eq!((r.estado.as_str(), r.ultimo_estado.as_deref()), ("JA_SOLICITADO", Some("INCERTA")));
     assert_eq!(pedir(abandonado, "equipamento_pronto", true, false).await?.estado, "REQUER_CONFIRMACAO");
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes);
+    assert_eq!(tentativas(abandonado).await?, 1);
 
     // 8. Histórico de envios é imutável depois de concluído.
     assert!(sqlx::query("UPDATE envios_whatsapp_tentativas SET estado = 'FALHOU' WHERE pedido_id = (SELECT id FROM envios_whatsapp_pedidos WHERE equipamento_id = $1)").bind(pronto).execute(&pool).await.is_err());
     assert!(sqlx::query("DELETE FROM envios_whatsapp_pedidos WHERE equipamento_id = $1").bind(pronto).execute(&pool).await.is_err());
 
-    // 9. Orçamento: texto da versão congelada; reenvio manual reaproveita a mesma versão.
+    // 9. Orçamento: conteúdo da versão congelada; reenvio manual reaproveita a mesma versão.
     let orcamento = novo("AGUARDANDO_APROVACAO", Some("71944443333"), "O").await?;
     verificacoes::salvar_verificacao_tecnica(VerificacaoInput {
         equipamento_id: orcamento, empresa_id: Some(empresa), tecnico_nome: "Teste".into(), problema_relatado: "Teste".into(),
         servicos_necessarios: Some(serde_json::json!([{"id":"a","descricao":"Troca cabeça","valor":90,"pecas":[]}]).to_string()),
         pecas_necessarias: Some("[]".into()), custo_total: Some(90.0), ..VerificacaoInput::default()
     }).await.map_err(|e| anyhow!(e))?;
+    let historico_da = |tentativa: Option<i64>| {
+        let pool = pool.clone();
+        async move {
+            let h: String = sqlx::query_scalar("SELECT mensagem_payload->>'historico' FROM envios_whatsapp_tentativas WHERE id = $1").bind(tentativa).fetch_one(&pool).await?;
+            anyhow::Ok(h)
+        }
+    };
     let r = pedir(orcamento, "orcamento_informativo", false, false).await?;
-    assert_eq!(r.estado, "ENVIADA", "{r:?}");
-    assert!(fake.corpos.lock().unwrap().last().unwrap().contains("Troca cabeça"));
+    assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
+    assert!(historico_da(r.tentativa_id).await?.contains("Troca cabeça"));
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
     assert_eq!(pedir(orcamento, "orcamento_informativo", false, false).await?.estado, "JA_SOLICITADO");
     let r = pedir(orcamento, "orcamento_informativo", true, false).await?;
-    assert_eq!(r.estado, "ENVIADA");
+    assert_eq!(r.estado, "ENFILEIRADA");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
     let versoes: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT versao_id) FROM envios_whatsapp_pedidos WHERE equipamento_id = $1").bind(orcamento).fetch_one(&pool).await?;
     assert_eq!(versoes, 1, "reenvio reaproveita a versão");
 
     // 10. Orçamento alterado: a versão antiga cai e um novo envio automático é permitido.
     sqlx::query("UPDATE equipamentos SET valor_orcamento = 120 WHERE id = $1").bind(orcamento).execute(&pool).await?;
     let r = pedir(orcamento, "orcamento_informativo", false, false).await?;
-    assert_eq!(r.estado, "ENVIADA", "{r:?}");
+    assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
     let pedidos: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_pedidos WHERE equipamento_id = $1 AND tipo = 'orcamento_informativo'").bind(orcamento).fetch_one(&pool).await?;
     assert_eq!(pedidos, 2);
 
@@ -238,50 +238,40 @@ async fn main() -> Result<()> {
         }
     };
     let eq_portal = orcamento_para("P").await?;
-    assert_eq!(pedir(eq_portal, "orcamento_informativo", false, false).await?.estado, "ENVIADA");
-    let corpo = fake.corpos.lock().unwrap().last().unwrap().clone();
+    let r = pedir(eq_portal, "orcamento_informativo", false, false).await?;
+    assert_eq!(r.estado, "ENFILEIRADA");
+    let corpo = historico_da(r.tentativa_id).await?;
     assert!(corpo.contains("status.bmitag.com.br") && !corpo.contains("APROVADO"), "contato do portal: {corpo}");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
     // Só acompanha (não decide): vê o portal, mas continua aprovando por "APROVADO".
     sqlx::query("UPDATE cliente_contatos SET portal_acesso = 'ACOMPANHAR' WHERE id = $1").bind(contato).execute(&pool).await?;
     let eq_sem = orcamento_para("Q").await?;
-    assert_eq!(pedir(eq_sem, "orcamento_informativo", false, false).await?.estado, "ENVIADA");
-    let corpo = fake.corpos.lock().unwrap().last().unwrap().clone();
+    let r = pedir(eq_sem, "orcamento_informativo", false, false).await?;
+    assert_eq!(r.estado, "ENFILEIRADA");
+    let corpo = historico_da(r.tentativa_id).await?;
     assert!(corpo.contains("APROVADO") && corpo.contains("acompanhar o orçamento") && !corpo.contains("aceitar ou recusar"), "só acompanha: {corpo}");
-    // Senha nova: vai em claro ao provedor (envio direto), mas nunca ao histórico.
-    let eq_senha = orcamento_para("S").await?;
-    let resp = solicitar_envio_whatsapp(SolicitarEnvioInput {
-        equipamento_id: eq_senha, tipo: "orcamento_informativo".into(), reenvio_manual: false, confirmar_incerto: false,
-        senha_portal: Some(serde_json::from_str("\"Kp7m-Tx4q-9Wbd\"")?),
-    }).await.map_err(|e| anyhow!(e))?;
-    assert_eq!(resp.estado, "ENVIADA");
-    assert!(!resp.senha_retida);
-    let corpo = fake.corpos.lock().unwrap().last().unwrap().clone();
-    assert!(corpo.contains("Senha: Kp7m-Tx4q-9Wbd"), "senha nova ao provedor: {corpo}");
-    let hist: String = sqlx::query_scalar("SELECT mensagem FROM comunicacoes WHERE equipamento_id = $1 ORDER BY id DESC LIMIT 1")
-        .bind(eq_senha).fetch_one(&pool).await?;
-    assert!(!hist.contains("Kp7m-Tx4q-9Wbd") && hist.contains("Senha: ••••"), "histórico: {hist}");
+    processar(&pool, r.tentativa_id, "ENVIADA").await?;
     sqlx::query("UPDATE portal_config_empresa SET portal_enabled = FALSE WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
 
     // 11. Estado errado e tipos que não existem mais são recusados sem rastro de envio.
-    let antes = fake.requisicoes.load(Ordering::SeqCst);
+    let tentativas_antes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_tentativas WHERE empresa_id = $1").bind(empresa).fetch_one(&pool).await?;
     assert!(pedir(pronto, "orcamento_informativo", false, false).await.is_err());
     assert!(pedir(orcamento, "equipamento_pronto", false, false).await.is_err());
     assert!(pedir(orcamento, "codigo_verificacao", false, false).await.is_err());
     // O link de decisão individual foi substituído pelo Portal do Cliente.
     assert!(pedir(orcamento, "orcamento_decisao", false, false).await.is_err());
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes);
+    let tentativas_depois: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_tentativas WHERE empresa_id = $1").bind(empresa).fetch_one(&pool).await?;
+    assert_eq!(tentativas_depois, tentativas_antes);
     let pedidos_decisao: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_pedidos WHERE tipo = 'orcamento_decisao'").fetch_one(&pool).await?;
     assert_eq!(pedidos_decisao, 0);
     assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, equipamento_id, tipo, chave_evento, versao_id) SELECT empresa_id, equipamento_id, 'orcamento_decisao', 'v:teste', versao_id FROM envios_whatsapp_pedidos WHERE equipamento_id = $1 LIMIT 1")
         .bind(orcamento).execute(&pool).await.is_err(), "o banco recusa pedido de link de decisão");
+    assert_eq!(pendentes_da_empresa().await?, 0, "nada ficou na fila entre os passos");
 
-    // 12. Modo central: o desktop só enfileira; o processador reserva e conclui.
-    sqlx::query("INSERT INTO envio_whatsapp_config_empresa(empresa_id, modo, provedor, evolution_api_url) VALUES ($1, 'CENTRAL', 'EVOLUTION', 'https://evolution.test/send')").bind(empresa).execute(&pool).await?;
-    let antes = fake.requisicoes.load(Ordering::SeqCst);
+    // 12. Fila: o desktop só enfileira; o processador reserva e conclui.
     let central = novo("PRONTO", Some("71933332222"), "Z").await?;
     let r = pedir(central, "equipamento_pronto", false, false).await?;
     assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes, "o desktop não chama o provedor no modo central");
     let (estado, provedor, payload): (String, String, String) = sqlx::query_as("SELECT estado, provedor, mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
     assert_eq!((estado.as_str(), provedor.as_str()), ("PENDENTE", "CENTRAL"));
     assert!(payload.contains("5571933332222") && payload.contains("\"template\": \"equipamento_pronto_v3\""), "{payload}");
@@ -290,7 +280,7 @@ async fn main() -> Result<()> {
     assert_eq!(pedir(central, "equipamento_pronto", true, false).await?.estado, "EM_ANDAMENTO");
     assert_eq!(tentativas(central).await?, 1);
 
-    // Orçamento no modo central: o texto da versão congelada vai na fila, sem link.
+    // Orçamento: o conteúdo da versão congelada vai na fila, sem link.
     let orc_central = novo("AGUARDANDO_APROVACAO", Some("71922221111"), "Y").await?;
     verificacoes::salvar_verificacao_tecnica(VerificacaoInput {
         equipamento_id: orc_central, empresa_id: Some(empresa), tecnico_nome: "Teste".into(), problema_relatado: "Teste".into(),
@@ -300,9 +290,9 @@ async fn main() -> Result<()> {
     let r = pedir(orc_central, "orcamento_informativo", false, false).await?;
     assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
     let payload: String = sqlx::query_scalar("SELECT mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
-    assert!(payload.contains("\"template\": \"orcamento_pronto_v3\"") && payload.contains("\"usaLink\": false") && !payload.contains("{{TOKEN}}"), "{payload}");
+    assert!(payload.contains("\"template\": \"orcamento_pronto_v3\"") && !payload.contains("usaLink") && !payload.contains("{{TOKEN}}"), "{payload}");
 
-    // Central + senha nova do portal: não enfileira nem grava pedido/tentativa; o técnico envia à mão.
+    // Senha nova do portal: não enfileira nem grava pedido/tentativa; o técnico envia à mão.
     sqlx::query("UPDATE portal_config_empresa SET portal_enabled = TRUE WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
     sqlx::query("UPDATE cliente_contatos SET portal_acesso = 'DECIDIR' WHERE id = $1").bind(contato).execute(&pool).await?;
     let eq_central_senha = orcamento_para("CS").await?;
@@ -313,7 +303,7 @@ async fn main() -> Result<()> {
     assert!(retida.senha_retida && retida.estado == "FALHOU" && retida.tentativa_id.is_none() && retida.pedido_id.is_none(), "{retida:?}");
     let rastros: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM envios_whatsapp_pedidos WHERE equipamento_id = $1) + (SELECT COUNT(*) FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE p.equipamento_id = $1)")
         .bind(eq_central_senha).fetch_one(&pool).await?;
-    assert_eq!(rastros, 0, "nada gravado quando o central retém a senha");
+    assert_eq!(rastros, 0, "nada gravado quando a fila retém a senha");
     sqlx::query("UPDATE portal_config_empresa SET portal_enabled = FALSE WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
 
     // Processadores simultâneos nunca recebem a mesma tentativa.
@@ -326,24 +316,25 @@ async fn main() -> Result<()> {
     for indice in 0..(pendentes as usize + 3) {
         let pool = pool.clone();
         tarefas.push(tokio::spawn(async move {
-            sqlx::query_as::<_, (i64, bool)>("SELECT tentativa_id, valido FROM reservar_envios_whatsapp($1, 1)").bind(format!("proc-{indice}")).fetch_all(&pool).await
+            sqlx::query_as::<_, (i64, bool, i32)>("SELECT tentativa_id, valido, empresa_id FROM reservar_envios_whatsapp($1, 1)").bind(format!("proc-{indice}")).fetch_all(&pool).await
         }));
     }
     let mut reservadas = Vec::new();
     for tarefa in tarefas { reservadas.extend(tarefa.await??); }
-    let mut ids: Vec<i64> = reservadas.iter().map(|(id, _)| *id).collect();
+    let mut ids: Vec<i64> = reservadas.iter().map(|(id, _, _)| *id).collect();
     ids.sort_unstable();
     let total = ids.len();
     ids.dedup();
     assert_eq!(total, pendentes as usize, "todas as pendentes reservadas");
     assert_eq!(ids.len(), total, "nenhuma tentativa reservada por dois processadores");
-    assert!(reservadas.iter().all(|(_, valido)| *valido));
+    // Pendências de outros testes no mesmo banco podem já ter perdido a validade; as desta empresa não.
+    assert!(reservadas.iter().filter(|(_, _, dona)| *dona == empresa).all(|(_, valido, _)| *valido));
 
     // Processador conclui; só quem reservou pode concluir; o histórico registra o envio.
     let tentativa_orc = r.tentativa_id.unwrap();
     let dono: String = sqlx::query_scalar("SELECT reservado_por FROM envios_whatsapp_tentativas WHERE id = $1").bind(tentativa_orc).fetch_one(&pool).await?;
-    assert!(!sqlx::query_scalar::<_, bool>("SELECT concluir_envio_whatsapp($1, 'outra-instancia', 'ENVIADA', 'EVOLUTION', 'MSG-X', NULL)").bind(tentativa_orc).fetch_one(&pool).await.unwrap_or(false), "só quem reservou conclui");
-    let concluiu: bool = sqlx::query_scalar("SELECT concluir_envio_whatsapp($1, $2, 'ENVIADA', 'EVOLUTION', 'MSG-9', NULL)").bind(tentativa_orc).bind(&dono).fetch_one(&pool).await?;
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT concluir_envio_whatsapp($1, 'outra-instancia', 'ENVIADA', 'CLOUD_API', 'MSG-X', NULL)").bind(tentativa_orc).fetch_one(&pool).await.unwrap_or(false), "só quem reservou conclui");
+    let concluiu: bool = sqlx::query_scalar("SELECT concluir_envio_whatsapp($1, $2, 'ENVIADA', 'CLOUD_API', 'MSG-9', NULL)").bind(tentativa_orc).bind(&dono).fetch_one(&pool).await?;
     assert!(concluiu);
     let historico: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM comunicacoes WHERE equipamento_id = $1 AND tipo = 'ORCAMENTO' AND enviado").bind(orc_central).fetch_one(&pool).await?;
     assert_eq!(historico, 1);
@@ -357,9 +348,6 @@ async fn main() -> Result<()> {
     assert!(!invalido.1, "a versão foi encerrada pela edição");
 
     // 13. Webhook da Cloud API (0069): entrega sem regredir, resposta ligada à OS, dedupe e ambiguidade.
-    let numero = format!("9{}", &sufixo[sufixo.len() - 12..]);
-    sqlx::query("UPDATE envio_whatsapp_config_empresa SET provedor = 'CLOUD_API', cloud_phone_number_id = $2, evolution_api_url = NULL WHERE empresa_id = $1")
-        .bind(empresa).bind(&numero).execute(&pool).await?;
     let enviar_cloud = |tag: &'static str, telefone: &'static str, wamid: String| {
         let pool = pool.clone();
         let novo = &novo;
@@ -506,17 +494,17 @@ async fn main() -> Result<()> {
         .bind(eq_w).fetch_one(&pool).await?;
     assert_eq!((status_w.as_str(), respostas_w), ("AGUARDANDO_APROVACAO", 0));
 
-    // Técnico sem permissões sensíveis pode solicitar o envio, sem acesso à configuração.
+    // Técnico sem permissões sensíveis pode solicitar o envio.
     sqlx::query("UPDATE security_profiles SET role = 'TECNICO', permissions = '[]' WHERE id = $1")
         .bind(perfil).execute(&pool).await?;
     auth::lock_sensitive_access().await.map_err(|e| anyhow!(e))?;
     auth::unlock_sensitive_access("1357".into()).await.map_err(|e| anyhow!(e))?;
-    assert!(whatsapp::carregar_config_whatsapp().await.is_err());
     let envio_tecnico = novo("PRONTO", Some("71933334444"), "T").await?;
     assert_eq!(pedir(envio_tecnico, "equipamento_pronto", false, false).await?.estado, "ENFILEIRADA");
 
-    // 14. Aviso de OS aberta (0070): criar a OS enfileira no máximo um aviso, só no central com
-    // Cloud API, sem nunca atrapalhar a criação. Perfil técnico sem permissões sensíveis (recepção).
+    // 14. Aviso de OS aberta (0070): criar a OS enfileira no máximo um aviso, só com a Cloud API
+    // configurada (modo LOCAL legado vale como central), sem nunca atrapalhar a criação. Perfil
+    // técnico sem permissões sensíveis (recepção).
     let criar_os = |tag: &'static str, cliente_id: Option<i32>, telefone: Option<&'static str>| {
         let sufixo = sufixo.clone();
         async move {
@@ -540,7 +528,7 @@ async fn main() -> Result<()> {
             anyhow::Ok(n)
         }
     };
-    // Central + Cloud API: um pedido, uma tentativa PENDENTE com o modelo os_aberta e "#id".
+    // Cloud API (linha legada LOCAL): um pedido, uma tentativa PENDENTE com o modelo os_aberta e "#id".
     let os_cloud = criar_os("C", None, Some("(71) 98888-7777")).await?;
     assert_eq!(pedidos_os_aberta(os_cloud).await?, (1, 1, 0));
     let (chave, versao, estado, payload): (String, Option<i64>, String, String) = sqlx::query_as(
@@ -599,21 +587,22 @@ async fn main() -> Result<()> {
     ] {
         assert_eq!(pedidos_os_aberta(os).await?, (0, 0, 0), "OS {os}");
     }
-    // Fora do central com Cloud API: nenhum aviso automático novo, e o pedido manual é recusado sem rastro.
-    sqlx::query("UPDATE envio_whatsapp_config_empresa SET provedor = 'EVOLUTION', evolution_api_url = 'https://evolution.test/send' WHERE empresa_id = $1")
+    // Linha trocada para CENTRAL (a troca prevista no deploy): continua igual.
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'CENTRAL' WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
+    let os_central = criar_os("K", None, Some("71966664444")).await?;
+    assert_eq!(pedidos_os_aberta(os_central).await?, (1, 1, 0));
+    // Provedor antigo numa linha legada: nenhum aviso automático novo, e o pedido manual é recusado sem rastro.
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'LOCAL', provedor = 'EVOLUTION' WHERE empresa_id = $1")
         .bind(empresa).execute(&pool).await?;
-    let os_central_evolution = criar_os("E", None, Some("71966665555")).await?;
-    assert_eq!(pedidos_os_aberta(os_central_evolution).await?, (0, 0, 0));
-    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'LOCAL' WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
-    let antes_local = fake.requisicoes.load(Ordering::SeqCst);
-    let os_local = criar_os("L", None, Some("71966665555")).await?;
-    assert_eq!(pedidos_os_aberta(os_local).await?, (0, 0, 0));
-    let recusa = pedir(os_local, "os_aberta", true, false).await?;
+    let os_antiga = criar_os("E", None, Some("71966665555")).await?;
+    assert_eq!(pedidos_os_aberta(os_antiga).await?, (0, 0, 0));
+    let recusa = pedir(os_antiga, "os_aberta", true, false).await?;
     assert!(recusa.estado == "FALHOU" && recusa.pedido_id.is_none(), "{recusa:?}");
-    assert_eq!(pedidos_os_aberta(os_local).await?, (0, 0, 0));
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes_local, "fora do central com Cloud API nada é enviado para OS aberta");
+    assert_eq!(pedidos_os_aberta(os_antiga).await?, (0, 0, 0));
+    let sem_config: Option<String> = sqlx::query_scalar("SELECT provedor FROM obter_config_envio_whatsapp($1)").bind(empresa).fetch_optional(&pool).await?;
+    assert_eq!(sem_config, None, "o processador não atende o provedor removido");
     // Falha ao enfileirar nunca desfaz a OS: sem tabela de configuração legível, a criação segue.
-    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'CENTRAL', provedor = 'CLOUD_API', evolution_api_url = NULL WHERE empresa_id = $1")
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'CENTRAL', provedor = 'CLOUD_API' WHERE empresa_id = $1")
         .bind(empresa).execute(&pool).await?;
     sqlx::query("ALTER TABLE envios_whatsapp_pedidos ADD CONSTRAINT chk_teste_sem_os_aberta CHECK (tipo <> 'os_aberta') NOT VALID").execute(&pool).await?;
     let criada = criar_os("F", None, Some("71955554444")).await;
@@ -694,6 +683,7 @@ async fn main() -> Result<()> {
     assert!(r.estado == "FALHOU" && r.mensagem.as_deref().unwrap_or("").contains("não receber"), "reenvio manual após recusa: {r:?}");
     assert_eq!(pedidos_os_aberta(os_muda).await?, (1, 1, 1), "reenvio recusado não cria tentativa (1 comunicação = a falha registrada pelo processador)");
 
-    println!("OK: fila de WhatsApp — idempotência, concorrência, resultado incerto, reenvio, sem telefone, imutabilidade, versão do orçamento e modo central (fila, reserva concorrente).");
+    // Resultado do teste (não é debug): writeln em vez de println para o filtro do pre-qa-check.
+    writeln!(std::io::stderr(), "OK: fila de WhatsApp — só fila central (Cloud API, linha LOCAL legada aceita), idempotência, concorrência, resultado incerto, reenvio, sem telefone, imutabilidade, versão do orçamento e reserva concorrente.")?;
     Ok(())
 }

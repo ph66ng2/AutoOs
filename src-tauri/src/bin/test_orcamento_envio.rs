@@ -4,12 +4,10 @@
 #[path = "../commands/mod.rs"] mod commands;
 #[path = "../db.rs"] mod db;
 #[path = "../test_support/memory_keyring.rs"] mod memory_keyring;
-use commands::{auth, clientes, contatos, envio_whatsapp, equipamentos, orcamento_decisao, portal_cliente, verificacoes, whatsapp};
+use commands::{auth, clientes, contatos, envio_whatsapp, equipamentos, orcamento_decisao, portal_cliente, verificacoes};
 use commands::types::*;
 use anyhow::{Result, anyhow};
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::io::Write;
 
 const SEM_PERMISSAO: &str = "não possui permissão necessária";
 
@@ -179,7 +177,7 @@ async fn main() -> Result<()> {
         .await.err().unwrap();
     assert!(erro.contains("Este perfil só altera orçamentos ainda não decididos."), "{erro}");
 
-    // ---- I3: acesso ao portal no envio do orçamento, WhatsApp local e responsável da OS ----
+    // ---- I3: acesso ao portal no envio do orçamento, WhatsApp pela fila e responsável da OS ----
     let doc_n = |n: u32| format!("9{}{:02}", &suffix[suffix.len() - 11..], n);
     let novo_cliente = |n: u32, acesso: &'static str, telefone: &'static str| {
         let pool = pool.clone();
@@ -283,62 +281,38 @@ async fn main() -> Result<()> {
         assert_eq!(vazou, 0, "senha em claro na auditoria");
     }
 
-    // 6. WhatsApp local com servidor falso: a senha vai ao provedor, o histórico guarda a máscara.
-    let corpos: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let porta = listener.local_addr()?.port();
-    let corpos_srv = Arc::clone(&corpos);
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let corpos = Arc::clone(&corpos_srv);
-            std::thread::spawn(move || {
-                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                let mut buffer = Vec::new();
-                let mut chunk = [0_u8; 2048];
-                let corpo = loop {
-                    let Ok(lidos) = stream.read(&mut chunk) else { return };
-                    if lidos == 0 { return }
-                    buffer.extend_from_slice(&chunk[..lidos]);
-                    let Some(fim) = buffer.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
-                    let cab = String::from_utf8_lossy(&buffer[..fim]).to_lowercase();
-                    let tam = cab.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
-                    if buffer.len() >= fim + 4 + tam { break String::from_utf8_lossy(&buffer[fim + 4..fim + 4 + tam]).to_string(); }
-                };
-                corpos.lock().unwrap().push(corpo);
-                let json = r#"{"key":{"id":"MSG-I3"}}"#;
-                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json).as_bytes());
-            });
-        }
-    });
-    // Configurar o provedor exige COMMUNICATION_SETTINGS: perfil administrativo à parte, e volta ao técnico.
-    let admin: i32 = sqlx::query_scalar("INSERT INTO security_profiles(nome,role,permissions,empresa_id,ativo,is_default) VALUES ($1,'ADMIN',$2,$3,true,false) RETURNING id")
-        .bind(format!("AdminWa {suffix}")).bind(serde_json::to_string(&[auth::PERMISSION_COMMUNICATION_SETTINGS])?).bind(empresa).fetch_one(&pool).await?;
-    auth::store_profile_pin(admin, "8642").map_err(|e| anyhow!(e))?;
-    auth::set_active_security_profile(admin, "8642".into(), Some("8642".into())).await.map_err(|e| anyhow!(e))?;
-    auth::unlock_sensitive_access("8642".into()).await.map_err(|e| anyhow!(e))?;
-    whatsapp::salvar_config_whatsapp(WhatsappConfigInput { provider: "EVOLUTION".into(), api_url: format!("http://127.0.0.1:{porta}/send"), token: Some("token-i3".into()) })
-        .await.map_err(|e| anyhow!(e))?;
-    auth::set_active_security_profile(profile, "1357".into(), Some("1357".into())).await.map_err(|e| anyhow!(e))?;
-    auth::unlock_sensitive_access("1357".into()).await.map_err(|e| anyhow!(e))?;
+    // 6. WhatsApp pela fila central (Cloud API): a senha nova nunca entra na fila; sem ela, o
+    // orçamento é enfileirado com o endereço do portal e o usuário, e a senha não aparece.
+    sqlx::query("INSERT INTO envio_whatsapp_config_empresa (empresa_id, modo, provedor, cloud_phone_number_id) VALUES ($1, 'CENTRAL', 'CLOUD_API', $2)")
+        .bind(empresa).bind(format!("8{}", &suffix[suffix.len() - 12..])).execute(&pool).await?;
     verificacoes::salvar_verificacao_tecnica(VerificacaoInput {
         equipamento_id: eq_b, empresa_id: Some(empresa), tecnico_nome: "Teste".into(), problema_relatado: "Teste".into(),
         servicos_necessarios: Some(serde_json::json!([{"id":"a","descricao":"Troca","valor":90,"pecas":[]}]).to_string()),
         pecas_necessarias: Some("[]".into()), custo_total: Some(90.0), ..VerificacaoInput::default()
     }).await.map_err(|e| anyhow!("verificacao B: {e}"))?;
     let usuario_b = p4.credenciais.as_ref().unwrap().usuario.clone();
-    let resp = envio_whatsapp::solicitar_envio_whatsapp(envio_whatsapp::SolicitarEnvioInput {
-        equipamento_id: eq_b, tipo: "orcamento_informativo".into(), reenvio_manual: false, confirmar_incerto: false,
-        senha_portal: Some(serde_json::from_str(&serde_json::to_string(&senha_b2)?)?),
-    }).await.map_err(|e| anyhow!("solicitar_envio_whatsapp: {e}"))?;
-    assert_eq!(resp.estado, "ENVIADA", "{resp:?}");
+    let pedir_b = |senha: Option<String>| async move {
+        let senha_portal = match senha {
+            Some(senha) => Some(serde_json::from_str(&serde_json::to_string(&senha)?)?),
+            None => None,
+        };
+        envio_whatsapp::solicitar_envio_whatsapp(envio_whatsapp::SolicitarEnvioInput {
+            equipamento_id: eq_b, tipo: "orcamento_informativo".into(), reenvio_manual: false, confirmar_incerto: false, senha_portal,
+        }).await.map_err(|e| anyhow!("solicitar_envio_whatsapp: {e}"))
+    };
+    let retida = pedir_b(Some(senha_b2.clone())).await?;
+    assert!(retida.senha_retida && retida.estado == "FALHOU" && retida.pedido_id.is_none(), "{retida:?}");
+    let resp = pedir_b(None).await?;
+    assert_eq!(resp.estado, "ENFILEIRADA", "{resp:?}");
     assert!(!resp.senha_retida);
-    let corpo = corpos.lock().unwrap().last().cloned().expect("provedor recebeu o envio");
+    let corpo: String = sqlx::query_scalar("SELECT mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(resp.tentativa_id).fetch_one(&pool).await?;
     assert!(corpo.contains("status.bmitag.com.br") && corpo.contains(&format!("Usuário: {usuario_b}")), "link e usuário: {corpo}");
-    assert!(corpo.contains(&format!("Senha: {senha_b2}")), "senha ao provedor: {corpo}");
-    let hist: String = sqlx::query_scalar("SELECT mensagem FROM comunicacoes WHERE equipamento_id = $1 ORDER BY id DESC LIMIT 1").bind(eq_b).fetch_one(&pool).await?;
-    assert!(!hist.contains(&senha_b2) && hist.contains("Senha: ••••"), "histórico: {hist}");
-    let vazou: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM comunicacoes WHERE mensagem LIKE '%' || $1 || '%'").bind(&senha_b2).fetch_one(&pool).await?;
+    assert!(corpo.contains("orcamento_pronto_v3") && !corpo.contains(&senha_b2), "sem senha na fila: {corpo}");
+    let vazou: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM comunicacoes WHERE mensagem LIKE '%' || $1 || '%') + (SELECT COUNT(*) FROM envios_whatsapp_tentativas WHERE mensagem_payload::TEXT LIKE '%' || $1 || '%')")
+        .bind(&senha_b2).fetch_one(&pool).await?;
     assert_eq!(vazou, 0);
+    // Deixa a fila limpa para os outros testes no mesmo banco.
+    sqlx::query("UPDATE envios_whatsapp_tentativas SET estado = 'FALHOU', finalizado_em = NOW(), erro_resumo = 'teste' WHERE id = $1").bind(resp.tentativa_id).execute(&pool).await?;
 
     // 7. Cliente novo: PJ exige contato inicial; PF com celular válido ganha contato.
     let pj = |contato: Option<ContatoInicialInput>| ClienteInput {
@@ -415,6 +389,6 @@ async fn main() -> Result<()> {
     assert!(erro.contains("Conflito de concorrência"), "{erro}");
 
     // Resultado do teste (não é debug): writeln em vez de eprintln para o filtro do pre-qa-check.
-    writeln!(std::io::stderr(), "OK: perfil TECNICO prepara, envia e publica o orçamento (acesso ao portal, senha só ao provedor, responsável da OS), aprova, reprova, encerra OS só de garantia e define a senha de quem decide; não corrige status nem altera OS decidida.")?;
+    writeln!(std::io::stderr(), "OK: perfil TECNICO prepara, envia e publica o orçamento (acesso ao portal, senha nunca na fila do WhatsApp, responsável da OS), aprova, reprova, encerra OS só de garantia e define a senha de quem decide; não corrige status nem altera OS decidida.")?;
     Ok(())
 }

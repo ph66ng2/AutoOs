@@ -395,9 +395,6 @@ fn senha_aceitavel(senha: &str) -> bool {
 const SENHA_ALFABETO: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz";
 const SENHA_DIGITOS: &[u8] = b"23456789";
 
-/// Valor mostrado no lugar de uma senha que já existe (o banco só guarda o hash).
-pub(crate) const SENHA_MASCARADA: &str = "••••-••••-••••";
-
 /// Senha forte e legível, ex.: `Kp7m-Tx4q-9Wbd` (3 blocos de 4; o 3º caractere de cada bloco é dígito).
 pub(crate) fn gerar_senha_portal() -> String {
     use rand::{rngs::OsRng, Rng};
@@ -422,6 +419,8 @@ pub(crate) fn gerar_senha_portal() -> String {
 pub(crate) struct SenhaPortal(String);
 
 impl SenhaPortal {
+    /// Só os testes leem a senha: a fila de WhatsApp nunca a recebe.
+    #[allow(dead_code)]
     pub(crate) fn expor(&self) -> &str {
         &self.0
     }
