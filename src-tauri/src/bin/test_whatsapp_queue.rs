@@ -599,7 +599,7 @@ async fn main() -> Result<()> {
     ] {
         assert_eq!(pedidos_os_aberta(os).await?, (0, 0, 0), "OS {os}");
     }
-    // Central com Evolution e modo local: nenhum aviso automático novo, e o pedido manual é recusado sem rastro.
+    // Fora do central com Cloud API: nenhum aviso automático novo, e o pedido manual é recusado sem rastro.
     sqlx::query("UPDATE envio_whatsapp_config_empresa SET provedor = 'EVOLUTION', evolution_api_url = 'https://evolution.test/send' WHERE empresa_id = $1")
         .bind(empresa).execute(&pool).await?;
     let os_central_evolution = criar_os("E", None, Some("71966665555")).await?;
@@ -611,7 +611,7 @@ async fn main() -> Result<()> {
     let recusa = pedir(os_local, "os_aberta", true, false).await?;
     assert!(recusa.estado == "FALHOU" && recusa.pedido_id.is_none(), "{recusa:?}");
     assert_eq!(pedidos_os_aberta(os_local).await?, (0, 0, 0));
-    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes_local, "o modo local não chama a Evolution para OS aberta");
+    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes_local, "fora do central com Cloud API nada é enviado para OS aberta");
     // Falha ao enfileirar nunca desfaz a OS: sem tabela de configuração legível, a criação segue.
     sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'CENTRAL', provedor = 'CLOUD_API', evolution_api_url = NULL WHERE empresa_id = $1")
         .bind(empresa).execute(&pool).await?;
@@ -627,6 +627,38 @@ async fn main() -> Result<()> {
         .bind(empresa).bind(os_falha).execute(&pool).await.is_err());
     assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, equipamento_id, tipo, chave_evento, versao_id) SELECT $1, $2, 'os_aberta', 'o:2', id FROM orcamento_versoes WHERE empresa_id = $1 LIMIT 1")
         .bind(empresa).bind(os_falha).execute(&pool).await.map(|r| r.rows_affected() == 0).unwrap_or(true));
+
+    // Opt-in: orçamento e equipamento pronto respeitam clientes.receber_whatsapp, como o os_aberta.
+    let pedidos_do_tipo = |eq: i32, tipo: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_pedidos WHERE equipamento_id = $1 AND tipo = $2")
+                .bind(eq).bind(tipo).fetch_one(&pool).await?;
+            anyhow::Ok(n)
+        }
+    };
+    let os_opt = criar_os("O", Some(cliente_recusa), Some("71977776666")).await?;
+    sqlx::query("UPDATE equipamentos SET status = 'AGUARDANDO_APROVACAO' WHERE id = $1").bind(os_opt).execute(&pool).await?;
+    for manual in [false, true] {
+        let r = pedir(os_opt, "orcamento_informativo", manual, false).await?;
+        assert!(r.estado == "FALHOU" && r.pedido_id.is_none(), "orçamento com cliente sem WhatsApp: {r:?}");
+        assert!(r.mensagem.as_deref().unwrap_or("").contains("não receber"), "{r:?}");
+    }
+    assert_eq!(pedidos_do_tipo(os_opt, "orcamento_informativo").await?, 0);
+    let versoes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orcamento_versoes WHERE equipamento_id = $1").bind(os_opt).fetch_one(&pool).await?;
+    assert_eq!(versoes, 0, "a recusa não cria versão do orçamento");
+    sqlx::query("UPDATE equipamentos SET status = 'PRONTO', status_alterado_em = NOW() WHERE id = $1").bind(os_opt).execute(&pool).await?;
+    let r = pedir(os_opt, "equipamento_pronto", false, false).await?;
+    assert!(r.estado == "FALHOU" && r.pedido_id.is_none(), "pronto com cliente sem WhatsApp: {r:?}");
+    assert_eq!(pedidos_do_tipo(os_opt, "equipamento_pronto").await?, 0);
+    sqlx::query("INSERT INTO verificacoes(equipamento_id,empresa_id,tecnico_nome,problema_relatado,servicos_necessarios,pecas_necessarias,custo_total) VALUES ($1,$2,'Teste','Teste',$3,'[]',90)")
+        .bind(os_opt).bind(empresa).bind(serde_json::json!([{"id":"a","descricao":"Troca cabeça","valor":90,"pecas":[]}]).to_string()).execute(&pool).await?;
+    // Cliente que aceita WhatsApp continua recebendo o orçamento.
+    sqlx::query("UPDATE clientes SET receber_whatsapp = true WHERE id = $1").bind(cliente_recusa).execute(&pool).await?;
+    sqlx::query("UPDATE equipamentos SET status = 'AGUARDANDO_APROVACAO' WHERE id = $1").bind(os_opt).execute(&pool).await?;
+    let r = pedir(os_opt, "orcamento_informativo", false, false).await?;
+    assert_ne!(r.estado, "FALHOU", "cliente que aceita WhatsApp: {r:?}");
+    assert_eq!(pedidos_do_tipo(os_opt, "orcamento_informativo").await?, 1);
 
     println!("OK: fila de WhatsApp — idempotência, concorrência, resultado incerto, reenvio, sem telefone, imutabilidade, versão do orçamento e modo central (fila, reserva concorrente).");
     Ok(())

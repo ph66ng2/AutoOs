@@ -27,7 +27,7 @@
 //! payload da tentativa no momento do pedido. O canal humano é o botão "Fale com a gente" (página /suporte), nunca em
 //! botão direto para wa.me (a Meta recusa); o botão "Fale com a gente" abre https://bmitag.com.br/suporte.
 //!
-//! `os_aberta` só sai pelo envio central com Cloud API: no modo local (Evolution) nenhum aviso
+//! `os_aberta` só sai pelo envio central com Cloud API: fora dessa configuração nenhum aviso
 //! novo é enviado automaticamente.
 
 use crate::commands::auth::{
@@ -229,7 +229,7 @@ fn identificador_da_os(equipamento_id: i32) -> String {
     format!("#{equipamento_id}")
 }
 
-/// Aviso de OS aberta. O `texto` só é usado se o processador central estiver com a Evolution;
+/// Aviso de OS aberta (modelo `os_aberta_v3` da Cloud API);
 /// o envio automático deste aviso exige Cloud API (ver `enfileirar_aviso_os_aberta`).
 pub(crate) fn mensagem_os_aberta(nome: &str, marca: &str, modelo: &str, equipamento_id: i32) -> MensagemWhatsapp {
     let equipamento = nome_do_equipamento(marca, modelo);
@@ -542,6 +542,20 @@ async fn reservar(
     let map = super::operator_errors::mapear_erro_sql;
     let equipamento = carregar_equipamento(tx, empresa_id, input.equipamento_id).await?;
 
+    // Opt-in do cliente, mesma regra do aviso de OS aberta: só a recusa explícita
+    // (clientes.receber_whatsapp = false) bloqueia; sem cliente vinculado vale o padrão (aceita).
+    // Nada é gravado (pedido, versão ou tentativa). Vale também para o reenvio manual.
+    if !matches!(tipo, TipoEnvio::OsAberta) && cliente_recusou_whatsapp(tx, empresa_id, equipamento.cliente_id).await? {
+        return Ok(Reserva::Recusada(ResultadoEnvioWhatsapp {
+            pedido_id: None,
+            tentativa_id: None,
+            estado: "FALHOU".to_string(),
+            ultimo_estado: None,
+            mensagem: Some("O cliente optou por não receber mensagens automáticas por WhatsApp.".to_string()),
+            senha_retida: false,
+        }));
+    }
+
     // Identidade do evento.
     let (chave_evento, versao_id) = match tipo {
         TipoEnvio::OrcamentoInformativo => {
@@ -564,7 +578,7 @@ async fn reservar(
             if !status_permite_aviso_os_aberta(&equipamento.status) {
                 return Err("O aviso de OS aberta só pode ser enviado antes da conclusão da análise técnica.".to_string());
             }
-            // Modo local (Evolution): este aviso não existe. Nada é gravado.
+            // Fora do envio central com Cloud API este aviso não existe. Nada é gravado.
             let (modo, provedor) = modo_envio_da_empresa(tx, empresa_id).await?;
             if !envio_central_cloud(modo.as_deref(), provedor.as_deref()) {
                 return Ok(Reserva::Recusada(ResultadoEnvioWhatsapp {
@@ -1058,8 +1072,7 @@ pub async fn solicitar_envio_whatsapp(input: SolicitarEnvioInput) -> Result<Resu
 /// Best effort: nunca devolve erro, nunca desfaz a OS e não mostra nada na tela. Só enfileira no
 /// envio central com Cloud API, com a OS ainda na recepção, o cliente aceitando WhatsApp
 /// (`clientes.receber_whatsapp`) e um telefone válido; nos outros casos não grava nada. No modo
-/// local (Evolution) nada é enviado: decisão deliberada para não mudar o comportamento de quem
-/// envia pelo próprio computador. A chave `o:<id>` garante no máximo um pedido por OS.
+/// fora do central com Cloud API nada é enviado. A chave `o:<id>` garante no máximo um pedido por OS.
 pub(crate) async fn enfileirar_aviso_os_aberta(pool: &sqlx::PgPool, empresa_id: i32, equipamento_id: i32) {
     match tentar_aviso_os_aberta(pool, empresa_id, equipamento_id).await {
         Ok(Some(estado)) => info!("Aviso de OS aberta do equipamento {}: {}", equipamento_id, estado),
@@ -1122,6 +1135,24 @@ async fn tentar_aviso_os_aberta(
             Err(erro)
         }
     }
+}
+
+/// `true` só quando o cliente da OS recusou WhatsApp explicitamente.
+async fn cliente_recusou_whatsapp(
+    tx: &mut Transaction<'_, Postgres>,
+    empresa_id: i32,
+    cliente_id: Option<i32>,
+) -> Result<bool, String> {
+    let Some(cliente_id) = cliente_id else { return Ok(false) };
+    let receber: Option<Option<bool>> = sqlx::query_scalar(
+        "SELECT receber_whatsapp FROM clientes WHERE id = $1 AND empresa_id = $2",
+    )
+    .bind(cliente_id)
+    .bind(empresa_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(super::operator_errors::mapear_erro_sql)?;
+    Ok(receber == Some(Some(false)))
 }
 
 /// Pré-condições do aviso automático de OS aberta (sem gravar nada quando falham).
@@ -1595,7 +1626,7 @@ mod tests {
         assert!(!ok("RECEBIDO", None, Some(true), c, cloud), "sem telefone");
         assert!(!ok("RECEBIDO", Some("123"), Some(true), c, cloud), "telefone inválido");
         assert!(!ok("PRONTO", Some("71999998888"), Some(true), c, cloud));
-        assert!(!ok("RECEBIDO", Some("71999998888"), Some(true), None, None), "modo local não envia");
+        assert!(!ok("RECEBIDO", Some("71999998888"), Some(true), None, None), "fora do central com Cloud API não envia");
         assert!(!ok("RECEBIDO", Some("71999998888"), Some(true), c, Some("EVOLUTION")));
     }
 

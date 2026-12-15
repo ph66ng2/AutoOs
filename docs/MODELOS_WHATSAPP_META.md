@@ -1,6 +1,6 @@
 # Modelos de WhatsApp para a Meta (Cloud API do BMIBOT)
 
-A fila central (`supabase/functions/envio-whatsapp`) envia pela Cloud API um **modelo aprovado** com o componente `body` e os parâmetros na ordem definida em `src-tauri/src/commands/envio_whatsapp.rs`. O texto livre da Evolution (modo local) é montado no código e não depende destes modelos.
+A fila central (`supabase/functions/envio-whatsapp`) envia pela Cloud API um **modelo aprovado** com o componente `body` e os parâmetros na ordem definida em `src-tauri/src/commands/envio_whatsapp.rs`.
 
 Este arquivo é o contrato: nome do modelo, ordem e quantidade de variáveis. O teste `modelos_do_contrato_batem_com_a_documentacao` (`envio_whatsapp.rs`) lê este arquivo e falha se o número de `{{n}}` de um modelo não bater com o número de parâmetros que o código envia.
 
@@ -10,7 +10,7 @@ Este arquivo é o contrato: nome do modelo, ordem e quantidade de variáveis. O 
 |--------|-------------------------|--------|------------|
 | `os_aberta_v3` | `os_aberta` | OS criada (Nova entrada ou Balcão), só no envio central com Cloud API | 3 |
 | `orcamento_pronto_v3` | `orcamento_informativo` | Orçamento enviado **sem senha nova** do portal (qualquer destinatário: sem portal, Acompanhar ou Decidir) | 4 |
-| `orcamento_portal_v2` | `orcamento_informativo` | Senha nova, contato Decidir (só no envio local; o central retém a senha) | 7 |
+| `orcamento_portal_v2` | `orcamento_informativo` | Senha nova, contato Decidir (o central retém a senha) | 7 |
 | `orcamento_portal_acompanhar_v2` | `orcamento_informativo` | Senha nova, contato Acompanhar (idem) | 7 |
 | `equipamento_pronto_v3` | `equipamento_pronto` | OS mudou para PRONTO | 3 |
 
@@ -134,7 +134,6 @@ Quando não liga: duas ou mais OS aguardando aprovação para o mesmo telefone (
 - `mensagem_informativo`: os dois ramos sem senha nova (Decidir sem senha; Acompanhar sem senha ou sem portal) usam `orcamento_pronto_v3` com os mesmos 4 parâmetros. Os `_v2` não mudaram.
 - `mensagem_pronto`: usa `equipamento_pronto_v3` com os mesmos 3 parâmetros.
 - `mensagem_os_aberta` e o tipo `os_aberta` da fila (migration 0070): ver `docs/FILA_ENVIOS_WHATSAPP.md`.
-- O texto livre da Evolution (modo local) de orçamento e pronto não mudou.
 - A Edge Function `envio-whatsapp` não muda: ela lê o nome do modelo do payload da tentativa.
 
 ## Transição
