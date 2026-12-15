@@ -484,6 +484,10 @@ async fn main() -> Result<()> {
     let sem_os: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM portal_alertas WHERE empresa_id = $1 AND equipamento_id IS NULL AND tipo = 'WHATSAPP_RECEBIDO' AND detalhe LIKE '%mais de uma OS%'")
         .bind(empresa).fetch_one(&pool).await?;
     assert_eq!(sem_os, 1);
+    let detalhe_sem_os: String = sqlx::query_scalar("SELECT detalhe FROM portal_alertas WHERE empresa_id = $1 AND equipamento_id IS NULL AND tipo = 'WHATSAPP_RECEBIDO' AND detalhe LIKE '%mais de uma OS%' ORDER BY id DESC LIMIT 1")
+        .bind(empresa).fetch_one(&pool).await?;
+    assert!(detalhe_sem_os.contains("+5571****0000"), "telefone mascarado: {detalhe_sem_os}");
+    assert!(!detalhe_sem_os.contains("5571955550000"), "telefone completo não pode aparecer: {detalhe_sem_os}");
     // Número desconhecido: nada gravado.
     let m4 = format!("wamid.IN4-{sufixo}");
     assert_eq!(mensagem(m4.clone(), "5571912345678", Some(w1.clone()), "1".into()).await?.0, "NUMERO_DESCONHECIDO");
@@ -848,6 +852,9 @@ async fn main() -> Result<()> {
     assert_eq!((entrega.0.as_str(), entrega.1.as_deref()), ("FALHOU", Some("131047")), "o pendente foi aplicado na conclusão");
     let (status, versao_reaberta4) = venda_db(venda4).await?;
     assert_eq!(status, "RASCUNHO", "não fica ENVIADO com a mensagem recusada");
+    let sent_antes_modelo: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM security_audit_log WHERE event_type = 'INSUMOS_QUOTE_SENT' AND details LIKE $1")
+        .bind(format!("orcamento_id={venda4};%")).fetch_one(&pool).await?;
+    assert_eq!(sent_antes_modelo, 0, "a tentativa recusada não gera SENT antes do modelo");
     let forcadas = |venda: i32| {
         let pool = pool.clone();
         async move {
@@ -882,6 +889,9 @@ async fn main() -> Result<()> {
     concluir_venda(t7, "proc-venda", "ENVIADA").await?;
     assert_eq!(venda_db(venda4).await?.0, "ENVIADO");
     assert_eq!(forcadas(venda4).await?, vec![t7]);
+    let sent_depois_modelo: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM security_audit_log WHERE event_type = 'INSUMOS_QUOTE_SENT' AND details LIKE $1")
+        .bind(format!("orcamento_id={venda4};%")).fetch_one(&pool).await?;
+    assert_eq!(sent_depois_modelo, 1, "só o envio pelo modelo gera SENT na corrida");
 
     // V4. Recusa síncrona (131047 na resposta): o processador prepara de novo, agora pelo modelo.
     let venda2 = nova_venda(91_002).await?;
@@ -925,6 +935,10 @@ async fn main() -> Result<()> {
     assert_eq!(mensagem_recebida(format!("wamid.in3.{sufixo}"), "5571988887777", 0, Some("Pode fechar"), Some(format!("wamid.V{t4}"))).await?, "SEM_OS");
     let aviso: String = sqlx::query_scalar("SELECT titulo FROM portal_alertas WHERE empresa_id = $1 ORDER BY id DESC LIMIT 1").bind(empresa).fetch_one(&pool).await?;
     assert_eq!(aviso, "Resposta no WhatsApp: orçamento OI-91002");
+    let detalhe_aviso: String = sqlx::query_scalar("SELECT detalhe FROM portal_alertas WHERE empresa_id = $1 AND titulo = $2 ORDER BY id DESC LIMIT 1")
+        .bind(empresa).bind(&aviso).fetch_one(&pool).await?;
+    assert!(detalhe_aviso.contains("+5571****7777"), "telefone mascarado: {detalhe_aviso}");
+    assert!(!detalhe_aviso.contains("5571988887777"), "telefone completo não pode aparecer: {detalhe_aviso}");
 
     // V8. O banco exige o alvo certo para cada tipo.
     assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, equipamento_id, orcamento_insumos_id, tipo, chave_evento) VALUES ($1, $2, $3, 'orcamento_venda', 'i:00000000-0000-0000-0000-000000000000')")

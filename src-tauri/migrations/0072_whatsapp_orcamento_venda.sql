@@ -296,7 +296,8 @@ DECLARE
     v_t RECORD;
     v_payload JSONB;
 BEGIN
-    SELECT t.empresa_id, t.mensagem_payload, p.equipamento_id, p.orcamento_insumos_id, t.criado_por_profile_id INTO v_t
+    SELECT t.empresa_id, t.mensagem_payload, p.equipamento_id, p.orcamento_insumos_id, t.criado_por_profile_id,
+           t.finalizado_em INTO v_t
     FROM public.envios_whatsapp_tentativas t
     JOIN public.envios_whatsapp_pedidos p ON p.id = t.pedido_id AND p.empresa_id = t.empresa_id
     WHERE t.id = p_tentativa_id;
@@ -315,10 +316,6 @@ BEGIN
               AND status IN ('RASCUNHO', 'ENVIADO')
               AND atualizado_em = (v_payload->>'versao')::TIMESTAMPTZ;
             IF FOUND THEN
-                INSERT INTO public.security_audit_log (empresa_id, event_type, profile_id, profile_name, details, success)
-                VALUES (v_t.empresa_id, 'INSUMOS_QUOTE_SENT', v_t.criado_por_profile_id,
-                    (SELECT nome FROM public.security_profiles WHERE id = v_t.criado_por_profile_id),
-                    format('orcamento_id=%s; canal=WHATSAPP; tentativa=%s', v_t.orcamento_insumos_id, p_tentativa_id), TRUE);
                 -- O status `failed` 131047 pode ter chegado antes do `wamid` e sido aplicado pelo
                 -- gatilho da 0069 no UPDATE da tentativa, antes desta marcação: a queda para o
                 -- modelo não achou o orçamento ENVIADO. Reconcilia agora, na mesma transação.
@@ -328,6 +325,17 @@ BEGIN
                       AND e.estado = 'FALHOU' AND e.erro_codigo = '131047'
                 ) THEN
                     PERFORM public.autoos_whatsapp_venda_cair_para_modelo(p_tentativa_id, v_t.empresa_id);
+                END IF;
+                -- Registra SENT só se a reconciliação não tiver desfeito a marcação desta tentativa.
+                IF EXISTS (
+                    SELECT 1 FROM public.orcamentos_insumos o
+                    WHERE o.id = v_t.orcamento_insumos_id AND o.empresa_id = v_t.empresa_id
+                      AND o.status = 'ENVIADO' AND o.atualizado_em = v_t.finalizado_em
+                ) THEN
+                    INSERT INTO public.security_audit_log (empresa_id, event_type, profile_id, profile_name, details, success)
+                    VALUES (v_t.empresa_id, 'INSUMOS_QUOTE_SENT', v_t.criado_por_profile_id,
+                        (SELECT nome FROM public.security_profiles WHERE id = v_t.criado_por_profile_id),
+                        format('orcamento_id=%s; canal=WHATSAPP; tentativa=%s', v_t.orcamento_insumos_id, p_tentativa_id), TRUE);
                 END IF;
             END IF;
         END IF;
@@ -613,13 +621,13 @@ BEGIN
         VALUES
             (v_empresa, NULL, 'WHATSAPP_RECEBIDO',
              left('Resposta no WhatsApp: orçamento ' || v_venda, 200),
-             left('De: +' || v_de || COALESCE(' (' || v_nome || ')', '') || ' · ' || v_trecho, 600));
+             left('De: +' || public.autoos_whatsapp_mascarar(v_de) || COALESCE(' (' || v_nome || ')', '') || ' · ' || v_trecho, 600));
     ELSE
         INSERT INTO public.portal_alertas (empresa_id, equipamento_id, tipo, titulo, detalhe)
         VALUES
             (v_empresa, NULL, 'WHATSAPP_RECEBIDO',
              'Mensagem no WhatsApp sem OS identificada',
-             left('De: +' || v_de || COALESCE(' (' || v_nome || ')', '')
+             left('De: +' || public.autoos_whatsapp_mascarar(v_de) || COALESCE(' (' || v_nome || ')', '')
                   || CASE WHEN v_resultado = 'AMBIGUA' THEN ' · mais de uma OS aguardando aprovação para este número' ELSE '' END
                   || ' · ' || v_trecho, 600));
     END IF;
