@@ -545,7 +545,7 @@ async fn reservar(
     // Opt-in do cliente, mesma regra do aviso de OS aberta: só a recusa explícita
     // (clientes.receber_whatsapp = false) bloqueia; sem cliente vinculado vale o padrão (aceita).
     // Nada é gravado (pedido, versão ou tentativa). Vale também para o reenvio manual.
-    if !matches!(tipo, TipoEnvio::OsAberta) && cliente_recusou_whatsapp(tx, empresa_id, equipamento.cliente_id).await? {
+    if cliente_recusou_whatsapp(tx, empresa_id, equipamento.cliente_id).await? {
         return Ok(Reserva::Recusada(ResultadoEnvioWhatsapp {
             pedido_id: None,
             tentativa_id: None,

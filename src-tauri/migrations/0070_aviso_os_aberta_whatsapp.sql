@@ -79,6 +79,13 @@ BEGIN
                      AND e.status = 'AGUARDANDO_APROVACAO')
                ELSE FALSE
            END
+           -- Opt-in reconferido no envio: se o cliente recusou WhatsApp depois de o pedido entrar
+           -- na fila, a tentativa é inválida e não é enviada. Sem cliente vinculado vale o padrão.
+           AND NOT EXISTS (
+               SELECT 1 FROM public.equipamentos e
+               JOIN public.clientes c ON c.id = e.cliente_id AND c.empresa_id = e.empresa_id
+               WHERE e.id = p.equipamento_id AND e.empresa_id = p.empresa_id
+                 AND c.receber_whatsapp = FALSE)
     FROM reservadas r
     JOIN public.envios_whatsapp_pedidos p ON p.id = r.pedido_id
     ORDER BY r.id;

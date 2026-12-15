@@ -660,6 +660,40 @@ async fn main() -> Result<()> {
     assert_ne!(r.estado, "FALHOU", "cliente que aceita WhatsApp: {r:?}");
     assert_eq!(pedidos_do_tipo(os_opt, "orcamento_informativo").await?, 1);
 
+    // os_aberta: pedido direto/manual e reenvio também respeitam a recusa do cliente (não só o gatilho automático).
+    let cliente_recusa2: i32 = sqlx::query_scalar("INSERT INTO clientes(nome,tipo_pessoa,documento,empresa_id,ativo,telefone,receber_whatsapp) VALUES ('Recusa OS','PF',$1,$2,true,'71977775555',false) RETURNING id")
+        .bind(format!("Q{}", &sufixo[sufixo.len() - 10..])).bind(empresa).fetch_one(&pool).await?;
+    let os_recusa = criar_os("Q", Some(cliente_recusa2), Some("71977775555")).await?;
+    assert_eq!(pedidos_os_aberta(os_recusa).await?, (0, 0, 0));
+    for manual in [false, true] {
+        let r = pedir(os_recusa, "os_aberta", manual, false).await?;
+        assert!(r.estado == "FALHOU" && r.pedido_id.is_none(), "os_aberta direto com cliente sem WhatsApp: {r:?}");
+        assert!(r.mensagem.as_deref().unwrap_or("").contains("não receber"), "{r:?}");
+    }
+    assert_eq!(pedidos_os_aberta(os_recusa).await?, (0, 0, 0), "nada gravado para cliente que recusou");
+
+    // Reenvio manual de um os_aberta já enviado, depois que o cliente passou a recusar.
+    let cliente_muda: i32 = sqlx::query_scalar("INSERT INTO clientes(nome,tipo_pessoa,documento,empresa_id,ativo,telefone,receber_whatsapp) VALUES ('Muda ideia','PF',$1,$2,true,'71977774444',true) RETURNING id")
+        .bind(format!("M{}", &sufixo[sufixo.len() - 10..])).bind(empresa).fetch_one(&pool).await?;
+    let os_muda = criar_os("M", Some(cliente_muda), Some("71977774444")).await?;
+    assert_eq!(pedidos_os_aberta(os_muda).await?, (1, 1, 0));
+    let tentativa_muda: i64 = sqlx::query_scalar("SELECT t.id FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE p.equipamento_id = $1")
+        .bind(os_muda).fetch_one(&pool).await?;
+    // Processador: cliente recusa depois de o pedido entrar na fila -> valido = false.
+    sqlx::query("UPDATE clientes SET receber_whatsapp = false WHERE id = $1").bind(cliente_muda).execute(&pool).await?;
+    let mut valido_recusa = None;
+    while valido_recusa.is_none() {
+        let lote: Vec<(i64, bool)> = sqlx::query_as("SELECT tentativa_id, valido FROM reservar_envios_whatsapp('proc-optin', 50)").fetch_all(&pool).await?;
+        assert!(!lote.is_empty(), "a tentativa precisa ser reservada");
+        valido_recusa = lote.iter().find(|(id, _)| *id == tentativa_muda).map(|(_, v)| *v);
+    }
+    assert_eq!(valido_recusa, Some(false), "recusa posterior invalida o envio na fila");
+    assert!(sqlx::query_scalar::<_, bool>("SELECT concluir_envio_whatsapp($1, 'proc-optin', 'FALHOU', 'CLOUD_API', NULL, 'inválido')")
+        .bind(tentativa_muda).fetch_one(&pool).await?);
+    let r = pedir(os_muda, "os_aberta", true, false).await?;
+    assert!(r.estado == "FALHOU" && r.mensagem.as_deref().unwrap_or("").contains("não receber"), "reenvio manual após recusa: {r:?}");
+    assert_eq!(pedidos_os_aberta(os_muda).await?, (1, 1, 1), "reenvio recusado não cria tentativa (1 comunicação = a falha registrada pelo processador)");
+
     println!("OK: fila de WhatsApp — idempotência, concorrência, resultado incerto, reenvio, sem telefone, imutabilidade, versão do orçamento e modo central (fila, reserva concorrente).");
     Ok(())
 }
