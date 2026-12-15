@@ -29,7 +29,6 @@ import { TabsContent, Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { db } from "@/lib/db";
 import { SmtpConfigService } from "@/lib/smtp-config";
 import { atualizarSmtpAposConflito } from "@/lib/smtp-conflito";
-import { WhatsappConfigService } from "@/lib/whatsapp-config";
 import { PhotoTunnelConfigService } from "@/lib/photo-tunnel-config";
 import { SensitiveAccessService } from "@/lib/sensitive-access";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
@@ -39,7 +38,7 @@ import { ConfiguracoesTabIntegracoes } from "@/pages/configuracoes/Configuracoes
 import { ConfiguracoesTabObservabilidade } from "@/pages/configuracoes/ConfiguracoesTabObservabilidade";
 import { ConfiguracoesTabPortal } from "@/pages/configuracoes/ConfiguracoesTabPortal";
 import { ConfiguracoesTabSeguranca } from "@/pages/configuracoes/ConfiguracoesTabSeguranca";
-import { SMTP_DEFAULTS, type DestinoSmtp, type SmtpFormValues, type WhatsappFormValues } from "@/pages/configuracoes/configuracoes-shared";
+import { SMTP_DEFAULTS, type DestinoSmtp, type SmtpFormValues } from "@/pages/configuracoes/configuracoes-shared";
 import { detectRestoreMode } from "@/pages/configuracoes/detect-restore-mode";
 import { ABAS_CONFIGURACOES, abasConfiguracoes, type AbaConfiguracoesId } from "@/pages/configuracoes/abas";
 import { PageHeader } from "@/components/PageHeader";
@@ -58,7 +57,6 @@ import {
   type SmtpConfig,
   type SmtpConfigCompleta,
   type SmtpConfigInput,
-  type WhatsappConfigInput,
 } from "@/types";
 
 export default function Configuracoes() {
@@ -73,10 +71,6 @@ export default function Configuracoes() {
   const [smtpOcupado, setSmtpOcupado] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [smtpEditUnlocked, setSmtpEditUnlocked] = useState(false);
-  const [whatsappLoading, setWhatsappLoading] = useState(true);
-  const [savingWhatsapp, setSavingWhatsapp] = useState(false);
-  const [whatsappHasToken, setWhatsappHasToken] = useState(false);
-  const [whatsappStatus, setWhatsappStatus] = useState<string | null>(null);
   const [photoTunnelLoading, setPhotoTunnelLoading] = useState(true);
   const [savingPhotoTunnel, setSavingPhotoTunnel] = useState(false);
   const [photoTunnelHasToken, setPhotoTunnelHasToken] = useState(false);
@@ -91,13 +85,11 @@ export default function Configuracoes() {
   }, []);
   const [securityAdminUnlocked, setSecurityAdminUnlocked] = useState(false);
   const canConfigureSmtp = hasPermission(SENSITIVE_PERMISSIONS.COMMUNICATION_SETTINGS);
-  const canConfigureWhatsapp = hasPermission(SENSITIVE_PERMISSIONS.COMMUNICATION_SETTINGS);
   const canManagePortal = hasPermission(SENSITIVE_PERMISSIONS.MANAGE_STATUS_LINKS) || canConfigureSmtp;
   const canManageProfiles = hasPermission(SENSITIVE_PERMISSIONS.MANAGE_PROFILES);
   const canConfigurePhotoTunnel = canConfigureSmtp;
   const abas = abasConfiguracoes({
     smtp: canConfigureSmtp,
-    whatsapp: canConfigureWhatsapp,
     portal: canManagePortal,
     admin: canManageProfiles,
   });
@@ -168,23 +160,8 @@ export default function Configuracoes() {
     },
   });
 
-  const {
-    register: registerWhatsapp,
-    handleSubmit: handleSubmitWhatsapp,
-    setValue: setWhatsappValue,
-    watch: watchWhatsapp,
-    reset: resetWhatsapp,
-  } = useForm<WhatsappFormValues>({
-    defaultValues: {
-      provider: "EVOLUTION",
-      api_url: "",
-      token: "",
-    },
-  });
-  const [whatsappSalvo, setWhatsappSalvo] = useState({ provider: "EVOLUTION", api_url: "" });
-
   // O que foi digitado nos cartões de Integrações e ainda não foi salvo. SMTP só conta com a
-  // edição liberada (Editar recarrega o salvo); WhatsApp e túnel ficam guardados até salvar.
+  // edição liberada (Editar recarrega o salvo); o túnel fica guardado até salvar.
   const smtpAtual = useWatch({ control });
   const smtpSujo = smtpEditUnlocked && (
     (["host", "username", "from_name", "from_email"] as const).some((campo) => (smtpAtual[campo] ?? "").trim() !== smtpSalvo[campo].trim())
@@ -192,12 +169,10 @@ export default function Configuracoes() {
     || Boolean(smtpAtual.use_tls) !== smtpSalvo.use_tls
     || (smtpAtual.password ?? "").trim() !== ""
   );
-  const whatsappSujo = (watchWhatsapp("api_url") ?? "").trim() !== whatsappSalvo.api_url.trim()
-    || (watchWhatsapp("token") ?? "").trim() !== "";
   const fotosSujo = photoTunnelToken.trim() !== "";
   // Um só aviso para a página: os cartões com "Salvar" próprio (mensagens prontas, Slack, contato
   // do portal, garantia) informam o seu pelo escopo. Menu, Ctrl+K, voltar e trocar de aba perguntam.
-  const avisoAoSair = useAvisoAoSair(smtpSujo || whatsappSujo || fotosSujo);
+  const avisoAoSair = useAvisoAoSair(smtpSujo || fotosSujo);
   // Sair da aba descarta o que não foi salvo nas Integrações (os cartões de dentro desmontam e
   // perdem o seu; a aba recomeça com as edições fechadas): ao voltar, tudo mostra o que está salvo.
   const [integracoesDescartadas, setIntegracoesDescartadas] = useState(0);
@@ -207,7 +182,6 @@ export default function Configuracoes() {
       setIntegracoesDescartadas((vezes) => vezes + 1);
       resetSmtp({ ...smtpSalvo, password: "" });
       setSmtpEditUnlocked(false);
-      resetWhatsapp({ ...whatsappSalvo, token: "" });
       setPhotoTunnelToken("");
       setTab(proxima);
       setSecurityMessage(null);
@@ -335,38 +309,6 @@ export default function Configuracoes() {
     void loadConfig();
     return () => { vigente = false; };
   }, [tab, canConfigureSmtp, resetSmtp, accessStatus?.active_profile_id]);
-
-  useEffect(() => {
-    if (tab !== "smtp") return;
-    let vigente = true;
-    async function loadWhatsappConfig() {
-      if (!canConfigureWhatsapp) {
-        setWhatsappLoading(false);
-        return;
-      }
-
-      setWhatsappLoading(true);
-
-      try {
-        const config = await WhatsappConfigService.buscar();
-        if (!vigente) return;
-        if (config) {
-          setWhatsappValue("provider", config.provider);
-          setWhatsappValue("api_url", config.api_url);
-          setWhatsappSalvo({ provider: config.provider, api_url: config.api_url });
-          setWhatsappHasToken(!!config.has_token);
-        }
-      } catch (error) {
-        if (!vigente) return;
-        console.error("Erro ao carregar config WhatsApp:", error);
-      } finally {
-        if (vigente) setWhatsappLoading(false);
-      }
-    }
-
-    void loadWhatsappConfig();
-    return () => { vigente = false; };
-  }, [tab, canConfigureWhatsapp, setWhatsappValue, accessStatus?.active_profile_id]);
 
   useEffect(() => {
     if (tab !== "smtp") return;
@@ -597,40 +539,6 @@ export default function Configuracoes() {
     return true;
   }
 
-  async function onSubmitWhatsapp(values: WhatsappFormValues) {
-    const liberado = await ensureSensitiveAccess({
-      title: "Salvar configuração do WhatsApp",
-      description: "Informe o PIN para salvar credenciais e parâmetros do WhatsApp.",
-      permission: SENSITIVE_PERMISSIONS.COMMUNICATION_SETTINGS,
-    });
-    if (!liberado) {
-      setWhatsappStatus("Salvamento do WhatsApp não autorizado. PIN/permissão necessários.");
-      return;
-    }
-
-    setSavingWhatsapp(true);
-    setWhatsappStatus(null);
-
-    try {
-      const payload: WhatsappConfigInput = {
-        provider: "EVOLUTION",
-        api_url: values.api_url.trim(),
-        token: values.token.trim() || undefined,
-      };
-
-      await WhatsappConfigService.salvar(payload);
-      setWhatsappHasToken(!!payload.token || whatsappHasToken);
-      setWhatsappSalvo({ provider: payload.provider, api_url: payload.api_url });
-      resetWhatsapp({ provider: payload.provider, api_url: payload.api_url, token: "" });
-      setWhatsappStatus("Configuração do WhatsApp salva com sucesso.");
-    } catch (error: any) {
-      const msg = typeof error === "string" ? error : (error?.message || "Falha ao salvar configuração do WhatsApp.");
-      setWhatsappStatus(msg);
-    } finally {
-      setSavingWhatsapp(false);
-    }
-  }
-
   async function onSubmitPhotoTunnel() {
     const liberado = await ensureSensitiveAccess({
       title: "Salvar túnel de fotos",
@@ -845,8 +753,7 @@ export default function Configuracoes() {
     await atualizarEstadoSeguranca();
   }
 
-  const integracoesCarregando = (canConfigureSmtp && loading) ||
-    (canConfigureWhatsapp && whatsappLoading) || (canConfigurePhotoTunnel && photoTunnelLoading);
+  const integracoesCarregando = (canConfigureSmtp && loading) || (canConfigurePhotoTunnel && photoTunnelLoading);
 
   return (
     <EscopoAvisoAoSair aviso={avisoAoSair}>
@@ -908,7 +815,6 @@ export default function Configuracoes() {
         ) : tab === "smtp" && <ConfiguracoesTabIntegracoes
           key={integracoesDescartadas}
           canConfigureSmtp={canConfigureSmtp}
-          canConfigureWhatsapp={canConfigureWhatsapp}
           register={register}
           handleSubmit={handleSubmit}
           control={control}
@@ -923,12 +829,6 @@ export default function Configuracoes() {
           senhaNoDestino={senhaNoDestino}
           smtpOcupado={smtpOcupado}
           onPromoverSmtp={onPromoverSmtp}
-          registerWhatsapp={registerWhatsapp}
-          handleSubmitWhatsapp={handleSubmitWhatsapp}
-          onSubmitWhatsapp={onSubmitWhatsapp}
-          savingWhatsapp={savingWhatsapp}
-          whatsappStatus={whatsappStatus}
-          whatsappHasToken={whatsappHasToken}
           canConfigurePhotoTunnel={canConfigurePhotoTunnel}
           photoTunnelToken={photoTunnelToken}
           onPhotoTunnelTokenChange={setPhotoTunnelToken}
@@ -939,7 +839,6 @@ export default function Configuracoes() {
           photoTunnelEnvOverride={photoTunnelEnvOverride}
           photoTunnelPublicHost={photoTunnelPublicHost}
           resumoSmtp={smtpEmUso}
-          whatsappUrl={watchWhatsapp("api_url")}
         />}
 
         {abas.portal && <ConfiguracoesTabPortal />}

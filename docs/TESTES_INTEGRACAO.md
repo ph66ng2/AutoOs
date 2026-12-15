@@ -7,13 +7,13 @@
 | Teste | Caminho | Status |
 |-------|---------|--------|
 | Comunicação SMTP | `src-tauri/src/bin/p1_communication_integration.rs` | ✅ Verde esperado (`DATABASE_URL` válido) |
-| Integração WhatsApp (HTTP fake) | `src-tauri/src/bin/p1_communication_integration.rs` | ✅ Idem |
+| Fila de WhatsApp (Cloud API, processador simulado em SQL) | `src-tauri/src/bin/test_whatsapp_queue.rs` | ✅ Requer `AUTOOS_STOCK_TEST_DATABASE_URL` (`autoos_stock_test*`) |
 | CRUD crítico (cliente/equipamento/estoque + permissões) | `src-tauri/src/bin/p1_critical_integration.rs` | ✅ Idem |
 | Concorrência | `src-tauri/src/bin/p1_concurrency_integration.rs` | ✅ Idem |
 
 ### Frontend: Vitest (`npm run test:run`)
 
-Os testes below **mock** `@tauri-apps/api/core` (`invoke`): validam payloads, branching e chamadas aos serviços **sem** falar com Rust nem rede. Integração SMTP/WhatsApp ponta-a-ponta continua sendo responsabilidade dos bins `p1_*` acima.
+Os testes below **mock** `@tauri-apps/api/core` (`invoke`): validam payloads, branching e chamadas aos serviços **sem** falar com Rust nem rede. Integração SMTP ponta-a-ponta continua sendo responsabilidade dos bins `p1_*` acima, e a fila de WhatsApp do `test_whatsapp_queue`.
 
 | Área | Ficheiros | Notas |
 |------|-----------|--------|

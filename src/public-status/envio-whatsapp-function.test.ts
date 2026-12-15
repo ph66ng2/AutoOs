@@ -39,7 +39,7 @@ const item = (overrides: Partial<Item> = {}, payload: Record<string, unknown> = 
     template: "equipamento_pronto_v3",
     parametros: ["Maria", "Zebra ZT230", ""],
     usaLink: false,
-    texto: "Seu equipamento está PRONTO",
+    historico: "Seu equipamento está PRONTO",
     contato: "5571999998888",
     ...payload,
   },
@@ -66,8 +66,9 @@ beforeEach(() => {
   calls = [];
   providerCalls = [];
   concludeOk = true;
-  config = { provedor: "EVOLUTION", evolution_api_url: "https://evolution.example/send", cloud_phone_number_id: null, cloud_idioma: null };
-  providerReply = () => json({ key: { id: "MSG-1" } });
+  // Mesmas colunas de obter_config_envio_whatsapp (a terceira, antiga, volta nula desde a 0071).
+  config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1234567890", cloud_idioma: "pt_BR" };
+  providerReply = () => json({ messages: [{ id: "wamid.1" }] });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -106,7 +107,7 @@ describe("envio-whatsapp processor", () => {
     expect(calls).toEqual([]);
   });
 
-  it("varre, reserva uma tentativa por vez e envia pela Evolution", async () => {
+  it("varre, reserva uma tentativa por vez e envia pela Cloud API", async () => {
     queue = [item(), item({ tentativa_id: 12 })];
     const { response, body } = await run();
 
@@ -114,20 +115,19 @@ describe("envio-whatsapp processor", () => {
     expect(body).toMatchObject({ reservadas: 2, enviadas: 2, varridasIncertas: 1, expiradas: 2 });
     expect(calls[0].name).toBe("varrer_envios_whatsapp");
     expect(calls.filter((call) => call.name === "reservar_envios_whatsapp").every((call) => call.args.p_limite === 1)).toBe(true);
-    expect(providerCalls[0].url).toBe("https://evolution.example/send");
-    expect(providerCalls[0].body).toMatchObject({ number: "5571999998888", text: "Seu equipamento está PRONTO" });
-    expect(providerCalls[0].headers.get("apikey")).toBe(PROVIDER_TOKEN);
-    expect(concluded()[0]).toMatchObject({ p_tentativa_id: 11, p_estado: "ENVIADA", p_provedor: "EVOLUTION", p_mensagem_externa_id: "MSG-1", p_erro: null });
+    expect(providerCalls).toHaveLength(2);
+    expect(providerCalls.every((call) => call.url === "https://graph.facebook.com/v21.0/1234567890/messages")).toBe(true);
+    expect(providerCalls[0].headers.get("apikey")).toBeNull();
+    expect(concluded()[0]).toMatchObject({ p_tentativa_id: 11, p_estado: "ENVIADA", p_provedor: "CLOUD_API", p_mensagem_externa_id: "wamid.1", p_erro: null });
     expect(new Set(concluded().map((args) => args.p_instancia)).size).toBe(1);
   });
 
   it("envia modelo pela Cloud API só com os parâmetros do corpo", async () => {
-    config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1234567890", cloud_idioma: "pt_BR" };
     providerReply = () => json({ messages: [{ id: "wamid.ABC" }] });
     queue = [item({ tipo: "orcamento_informativo" }, {
       template: "orcamento_pronto_v3",
       parametros: ["Maria", "Zebra ZT230", "R$ 250,00", "30/10/2026"],
-      texto: "Orçamento pronto",
+      historico: "Orçamento pronto",
     })];
     const { body } = await run();
 
@@ -151,12 +151,11 @@ describe("envio-whatsapp processor", () => {
   });
 
   it("envia o aviso de OS aberta pelo modelo os_aberta_v3, sem componente de botão", async () => {
-    config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1234567890", cloud_idioma: "pt_BR" };
     providerReply = () => json({ messages: [{ id: "wamid.OS" }] });
     queue = [item({ tipo: "os_aberta" }, {
       template: "os_aberta_v3",
       parametros: ["Maria", "", "#28"],
-      texto: "Recebemos o seu equipamento",
+      historico: "Recebemos o seu equipamento",
       tipoComunicacao: "OS_ABERTA",
     })];
     const { body } = await run();
@@ -178,7 +177,7 @@ describe("envio-whatsapp processor", () => {
   });
 
   it("pedido antigo do link de decisão (descontinuado) falha sem chamar o provedor", async () => {
-    queue = [item({ tipo: "orcamento_decisao" }, { usaLink: true, texto: "Link: https://status.bmitag.com.br/#/o/{{TOKEN}}" })];
+    queue = [item({ tipo: "orcamento_decisao" }, { usaLink: true, historico: "Link: https://status.bmitag.com.br/#/o/{{TOKEN}}" })];
     await run();
 
     expect(providerCalls).toEqual([]);
@@ -188,7 +187,6 @@ describe("envio-whatsapp processor", () => {
   });
 
   it("preenche parâmetros vazios do modelo, que a Cloud API recusa", async () => {
-    config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1", cloud_idioma: "pt_BR" };
     queue = [item()];
     await run();
     expect(providerCalls[0].body.template.components[0].parameters.at(-1)).toEqual({ type: "text", text: "-" });
@@ -198,7 +196,7 @@ describe("envio-whatsapp processor", () => {
     queue = [item({ tentativa_id: 21 }), item({ tentativa_id: 22 })];
     let count = 0;
     providerReply = () => (count++ === 0
-      ? new Response(`bad gateway for ${PROVIDER_TOKEN} at https://evolution.example/send`, { status: 502 })
+      ? new Response(`bad gateway for ${PROVIDER_TOKEN} at https://graph.facebook.com/v21.0/1234567890/messages`, { status: 502 })
       : new Response("invalid number", { status: 400 }));
     const { body } = await run();
 
@@ -207,7 +205,7 @@ describe("envio-whatsapp processor", () => {
     expect(first).toMatchObject({ p_tentativa_id: 21, p_estado: "INCERTA" });
     expect(first.p_erro).toContain("502");
     expect(first.p_erro).not.toContain(PROVIDER_TOKEN);
-    expect(first.p_erro).not.toContain("evolution.example");
+    expect(first.p_erro).not.toContain("graph.facebook.com");
     expect(second).toMatchObject({ p_tentativa_id: 22, p_estado: "FALHOU" });
   });
 
@@ -223,16 +221,25 @@ describe("envio-whatsapp processor", () => {
     expect(concluded().map((args) => args.p_estado)).toEqual(["INCERTA", "FALHOU"]);
   });
 
-  it("não envia quando o evento mudou, a empresa não é central ou falta o token", async () => {
+  it("não envia quando o evento mudou, a empresa não tem Cloud API ou falta o token", async () => {
     queue = [item({ tentativa_id: 41, valido: false }), item({ tentativa_id: 42 }), item({ tentativa_id: 43, empresa_id: 9 })];
     config = null;
     await run();
     expect(providerCalls).toEqual([]);
     expect(concluded().map((args) => args.p_estado)).toEqual(["FALHOU", "FALHOU", "FALHOU"]);
 
-    config = { provedor: "EVOLUTION", evolution_api_url: "https://evolution.example/send", cloud_phone_number_id: null, cloud_idioma: null };
+    // Banco ainda sem a 0071 devolvendo o provedor removido: falha sem chamar ninguém.
+    config = { provedor: "EVOLUTION", evolution_api_url: "https://provedor-antigo.example/send", cloud_phone_number_id: null, cloud_idioma: null };
     calls = [];
-    queue = [item({ tentativa_id: 44, empresa_id: 9 })];
+    queue = [item({ tentativa_id: 44 })];
+    await run();
+    expect(concluded()[0]).toMatchObject({ p_estado: "FALHOU", p_provedor: "CENTRAL" });
+    expect(concluded()[0].p_erro).toMatch(/API oficial do WhatsApp/);
+    expect(providerCalls).toEqual([]);
+
+    config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1234567890", cloud_idioma: "pt_BR" };
+    calls = [];
+    queue = [item({ tentativa_id: 45, empresa_id: 9 })];
     await run();
     expect(concluded()[0].p_erro).toMatch(/Token do provedor/);
     expect(providerCalls).toEqual([]);

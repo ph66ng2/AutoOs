@@ -8,10 +8,8 @@ Este arquivo é o contrato: nome do modelo, ordem e quantidade de variáveis. O 
 
 | Modelo | Evento (`tipo` na fila) | Quando | Parâmetros |
 |--------|-------------------------|--------|------------|
-| `os_aberta_v3` | `os_aberta` | OS criada (Nova entrada ou Balcão), só no envio central com Cloud API | 3 |
+| `os_aberta_v3` | `os_aberta` | OS criada (Nova entrada ou Balcão), com a Cloud API configurada | 3 |
 | `orcamento_pronto_v3` | `orcamento_informativo` | Orçamento enviado **sem senha nova** do portal (qualquer destinatário: sem portal, Acompanhar ou Decidir) | 4 |
-| `orcamento_portal_v2` | `orcamento_informativo` | Senha nova, contato Decidir (o central retém a senha) | 7 |
-| `orcamento_portal_acompanhar_v2` | `orcamento_informativo` | Senha nova, contato Acompanhar (idem) | 7 |
 | `equipamento_pronto_v3` | `equipamento_pronto` | OS mudou para PRONTO | 3 |
 
 O `tipo` do evento na fila (`orcamento_informativo`, `equipamento_pronto`, `os_aberta`) é separado do nome do modelo: o evento não mudou, só o modelo que o código escolhe.
@@ -94,9 +92,9 @@ Agradecemos a confiança.
 | 2 | Equipamento | Zebra GC420t |
 | 3 | Valor a pagar (sem valor conhecido vai `-`) | R$ 350,00 |
 
-## 4. `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` (sem mudança)
+## 4. `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` (fora de uso)
 
-Só para transmitir **senha nova** do portal. Na fila central a senha nova é retida e o pedido **não é enfileirado** (o técnico usa **Enviar manualmente**), então na prática estes modelos só seriam usados por um envio Cloud API direto com senha. Corpo e parâmetros continuam como foram submetidos:
+Eram para transmitir **senha nova** do portal. A fila nunca leva a senha (o pedido com senha nova **não é enfileirado** e o técnico usa **Enviar manualmente**) e o envio direto do computador foi removido em 15/12/2026, então o código não monta mais estes modelos. Ficam aqui só como registro do que foi submetido; podem ser apagados na Meta:
 
 <!-- modelo:orcamento_portal_v2 -->
 ```
@@ -118,7 +116,6 @@ Olá, {{1}}! O orçamento da empresa {{2}} para o equipamento {{3}} está pronto
 | 6 | CPF ou CNPJ do cadastro | 12.345.678/0001-90 |
 | 7 | Senha do portal | K7mQ-9xRt-4wPz |
 
-Se a Meta recusar modelo com senha: tirar `e a senha {{7}}` e a frase sobre guardar a senha, e no código tirar o sétimo parâmetro.
 
 ## Resposta do cliente ("responda esta mensagem")
 
@@ -131,7 +128,7 @@ Quando não liga: duas ou mais OS aguardando aprovação para o mesmo telefone (
 
 ## O que mudou no código
 
-- `mensagem_informativo`: os dois ramos sem senha nova (Decidir sem senha; Acompanhar sem senha ou sem portal) usam `orcamento_pronto_v3` com os mesmos 4 parâmetros. Os `_v2` não mudaram.
+- `mensagem_informativo`: todo destinatário (sem portal, Acompanhar ou Decidir) usa `orcamento_pronto_v3` com os mesmos 4 parâmetros. Os `_v2` com senha nova saíram do código junto com o envio direto (Evolution).
 - `mensagem_pronto`: usa `equipamento_pronto_v3` com os mesmos 3 parâmetros.
 - `mensagem_os_aberta` e o tipo `os_aberta` da fila (migration 0070): ver `docs/FILA_ENVIOS_WHATSAPP.md`.
 - A Edge Function `envio-whatsapp` não muda: ela lê o nome do modelo do payload da tentativa.

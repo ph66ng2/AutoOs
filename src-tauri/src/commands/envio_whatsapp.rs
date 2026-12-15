@@ -6,6 +6,11 @@
 //! (`envios_whatsapp_pedidos`), e uma tentativa em andamento por pedido impede envio duplicado
 //! por clique repetido ou por duas instâncias do AutoOS no mesmo banco.
 //!
+//! O desktop só enfileira (`PENDENTE`): quem envia é o processador central
+//! (`supabase/functions/envio-whatsapp`) pela Cloud API oficial da Meta. Uma linha antiga de
+//! `envio_whatsapp_config_empresa` com `modo = 'LOCAL'` é tratada como central; o que decide é
+//! o provedor `CLOUD_API`.
+//!
 //! Resultado `INCERTA` (tempo esgotado, erro 5xx, instância interrompida) nunca é repetido sem
 //! confirmação explícita: a mensagem pode já ter saído.
 //!
@@ -18,8 +23,6 @@
 //! |-------------------------|----------------------------------|---------------------------------------------------|
 //! | `os_aberta`             | `os_aberta_v3`                   | contato, equipamento, OS (`#123`)                 |
 //! | `orcamento_informativo` | `orcamento_pronto_v3`               | contato, equipamento, total, prazo                |
-//! | `orcamento_informativo` | `orcamento_portal_v2`            | contato, empresa, equip., total, prazo, usuário, senha (só com senha nova, envio local) |
-//! | `orcamento_informativo` | `orcamento_portal_acompanhar_v2` | idem, contato com acesso Acompanhar               |
 //! | `equipamento_pronto`    | `equipamento_pronto_v3`          | contato, equipamento, valor                       |
 //!
 //! `orcamento_informativo`, `orcamento_portal` e `equipamento_pronto` (modelos) continuam
@@ -27,30 +30,26 @@
 //! payload da tentativa no momento do pedido. O canal humano é o botão "Fale com a gente" (página /suporte), nunca em
 //! botão direto para wa.me (a Meta recusa); o botão "Fale com a gente" abre https://bmitag.com.br/suporte.
 //!
-//! `os_aberta` só sai pelo envio central com Cloud API: fora dessa configuração nenhum aviso
-//! novo é enviado automaticamente.
+//! A senha nova do portal nunca entra na fila: o pedido com senha nova é recusado com
+//! `senhaRetida` e o técnico usa o envio manual.
 
 use crate::commands::auth::{
     record_security_event, require_active_session_company_id, require_sensitive_access,
 };
 use crate::commands::orcamento_decisao::obter_ou_criar_versao;
-use crate::commands::portal_cliente::{resolver_destinatario_orcamento, SenhaPortal, SENHA_MASCARADA};
-use crate::commands::types::WhatsappConfigStored;
-use crate::commands::whatsapp::{
-    carregar_config_armazenada, despachar_evolution, normalizar_telefone_br, redact_long_hex_values,
-    ErroProvedor,
-};
+use crate::commands::portal_cliente::{resolver_destinatario_orcamento, SenhaPortal};
+use crate::commands::whatsapp::normalizar_telefone_br;
 use crate::db::get_pool;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tracing::{info, instrument};
 
-const PROVEDOR_EVOLUTION: &str = "EVOLUTION";
 /// Provedor registrado na tentativa enquanto o processador central ainda não escolheu o transporte.
 const PROVEDOR_CENTRAL: &str = "CENTRAL";
+/// Único provedor aceito em `envio_whatsapp_config_empresa`: a Cloud API oficial da Meta.
+const PROVEDOR_CLOUD_API: &str = "CLOUD_API";
 /// Uma tentativa `PREPARANDO` mais antiga que isto é de uma instância que parou; vira `INCERTA`.
 const TENTATIVA_ABANDONADA_MINUTOS: i32 = 2;
-const ERRO_MAX_CHARS: usize = 300;
 const VALOR_EQUIPAMENTO_PARA_ENVIO: &str = "COALESCE(
     valor_final,
     valor_orcamento,
@@ -63,7 +62,7 @@ const VALOR_EQUIPAMENTO_PARA_ENVIO: &str = "COALESCE(
 pub enum TipoEnvio {
     OrcamentoInformativo,
     EquipamentoPronto,
-    /// Aviso de abertura da OS. Só pelo envio central com Cloud API.
+    /// Aviso de abertura da OS.
     OsAberta,
 }
 
@@ -109,9 +108,10 @@ fn chave_evento_os_aberta(equipamento_id: i32) -> String {
     format!("o:{equipamento_id}")
 }
 
-/// O aviso de OS aberta só é enviado pelo processador central com a Cloud API.
-fn envio_central_cloud(modo: Option<&str>, provedor: Option<&str>) -> bool {
-    modo == Some("CENTRAL") && provedor == Some("CLOUD_API")
+/// A empresa tem a Cloud API configurada. O `modo` da linha não importa: `LOCAL` é legado e vale
+/// como central, porque o desktop não envia mais nada sozinho.
+fn cloud_api_configurada(provedor: Option<&str>) -> bool {
+    provedor == Some(PROVEDOR_CLOUD_API)
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +124,8 @@ pub struct SolicitarEnvioInput {
     /// Confirma que uma tentativa de resultado incerto pode ser repetida.
     #[serde(default)]
     pub confirmar_incerto: bool,
-    /// Senha nova do portal, em claro, só para o envio direto deste pedido. Nunca é gravada.
+    /// Senha nova do portal gerada nesta sessão. Nunca é gravada nem enviada pela fila: a sua
+    /// presença só faz o pedido ser recusado com `senha_retida` (o técnico usa o envio manual).
     #[serde(default)]
     pub(crate) senha_portal: Option<SenhaPortal>,
 }
@@ -134,7 +135,7 @@ pub struct SolicitarEnvioInput {
 pub struct ResultadoEnvioWhatsapp {
     pub pedido_id: Option<i64>,
     pub tentativa_id: Option<i64>,
-    /// `ENVIADA`, `FALHOU`, `INCERTA`, `EM_ANDAMENTO`, `JA_SOLICITADO` ou `REQUER_CONFIRMACAO`.
+    /// `ENFILEIRADA`, `FALHOU`, `EM_ANDAMENTO`, `JA_SOLICITADO` ou `REQUER_CONFIRMACAO`.
     pub estado: String,
     /// Estado da última tentativa quando o pedido já existia (`JA_SOLICITADO`).
     pub ultimo_estado: Option<String>,
@@ -146,17 +147,13 @@ pub struct ResultadoEnvioWhatsapp {
 
 // ─── Mensagens ──────────────────────────────────────────────────────────────
 
-/// Mensagem pronta para o provedor. A Evolution usa `texto`; os campos `template`, `parametros`
-/// e `url_botao` descrevem o mesmo conteúdo como modelo aprovado para a Cloud API.
+/// Mensagem pronta para a fila central: modelo aprovado da Cloud API com os seus parâmetros e o
+/// texto equivalente gravado no histórico de comunicações.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)]
 pub(crate) struct MensagemWhatsapp {
     pub template: &'static str,
     pub parametros: Vec<String>,
-    /// Parte variável da URL do botão (o token), nunca registrada em log nem em histórico.
-    pub url_botao: Option<String>,
-    pub texto: String,
-    /// Texto gravado no histórico de comunicações, sem token nem URL de decisão.
+    /// Texto gravado no histórico de comunicações.
     pub historico: String,
 }
 
@@ -210,9 +207,7 @@ pub(crate) fn mensagem_pronto(
     MensagemWhatsapp {
         template: TEMPLATE_EQUIPAMENTO_PRONTO,
         parametros: vec![nome.to_string(), equipamento, valor_texto.unwrap_or_default()],
-        url_botao: None,
-        historico: texto.clone(),
-        texto,
+        historico: texto,
     }
 }
 
@@ -229,8 +224,7 @@ fn identificador_da_os(equipamento_id: i32) -> String {
     format!("#{equipamento_id}")
 }
 
-/// Aviso de OS aberta (modelo `os_aberta_v3` da Cloud API);
-/// o envio automático deste aviso exige Cloud API (ver `enfileirar_aviso_os_aberta`).
+/// Aviso de OS aberta (modelo `os_aberta_v3` da Cloud API; ver `enfileirar_aviso_os_aberta`).
 pub(crate) fn mensagem_os_aberta(nome: &str, marca: &str, modelo: &str, equipamento_id: i32) -> MensagemWhatsapp {
     let equipamento = nome_do_equipamento(marca, modelo);
     let os = identificador_da_os(equipamento_id);
@@ -241,9 +235,7 @@ pub(crate) fn mensagem_os_aberta(nome: &str, marca: &str, modelo: &str, equipame
     MensagemWhatsapp {
         template: TEMPLATE_OS_ABERTA,
         parametros: vec![nome.to_string(), equipamento, os],
-        url_botao: None,
-        historico: texto.clone(),
-        texto,
+        historico: texto,
     }
 }
 
@@ -259,13 +251,13 @@ pub(crate) enum NivelPortal {
 pub(crate) enum AcessoMensagem {
     /// Sem acesso ao portal: responde "APROVADO" no WhatsApp.
     Nenhum,
-    /// `senha`: `None` quando o contato já tem uma senha cadastrada.
-    Portal { nivel: NivelPortal, usuario: String, senha: Option<String> },
+    /// O contato já tem senha cadastrada (a senha nunca vai na mensagem).
+    Portal { nivel: NivelPortal, usuario: String },
 }
 
 const SENHA_JA_CADASTRADA: &str = "a que você já tem (esqueceu? fale com a nossa equipe)";
 
-/// `empresa`: (nome, documento já formatado). O `historico` nunca leva a senha nova.
+/// `empresa`: (nome, documento já formatado).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mensagem_informativo(
     contato: &str,
@@ -339,87 +331,50 @@ pub(crate) fn mensagem_informativo(
         })
         .unwrap_or_default();
 
-    // `senha_exibida` é o que aparece no texto: a senha real no envio direto, a máscara no histórico.
-    let montar_texto = |senha_exibida: Option<&str>| {
-        let como_responder = match acesso {
-            AcessoMensagem::Nenhum => "Para aprovar, responda *APROVADO*.".to_string(),
-            AcessoMensagem::Portal { nivel, usuario, senha } => {
-                let senha_linha = match (senha, senha_exibida) {
-                    (Some(_), Some(exibida)) => exibida.to_string(),
-                    _ => SENHA_JA_CADASTRADA.to_string(),
-                };
-                let credenciais = format!("Usuário: {usuario}\nSenha: {senha_linha}");
-                match nivel {
-                    NivelPortal::Decidir => {
-                        let guarde = if senha.is_some() { " Guarde a senha e não a compartilhe." } else { "" };
-                        format!(
-                            "Para aceitar ou recusar, entre no *Portal das Impressoras*: {PORTAL_URL}\n{credenciais}\nQualquer dúvida, entre em contato conosco.{guarde}"
-                        )
-                    }
-                    NivelPortal::Acompanhar => format!(
-                        "Você pode acompanhar o orçamento no *Portal das Impressoras*: {PORTAL_URL}\n{credenciais}\nPara aprovar, responda *APROVADO*."
-                    ),
-                }
-            }
-        };
-        format!(
-            "🔧 *Olá, {contato}!*\n{linha_empresa}\nSeu equipamento foi verificado e elaboramos o orçamento:\n\n*EQUIPAMENTO:*\n{equipamento}\nSN: {serial}\n{bloco_servicos}{bloco_pecas}\n\n*ORÇAMENTO:*\n{bloco_subtotais}*TOTAL: {total}*\n\n{linha_prazo}\n{como_responder}\nPara dúvidas, estamos à disposição! 😊",
-            total = formatar_brl(valor_total),
-        )
-    };
-    let senha_nova = match acesso {
-        AcessoMensagem::Portal { senha: Some(senha), .. } => Some(senha.as_str()),
-        _ => None,
-    };
-    let texto = montar_texto(senha_nova);
-    let historico = montar_texto(senha_nova.map(|_| SENHA_MASCARADA));
-
-    // Cloud API: cada texto é um modelo aprovado pela Meta (contrato em docs/MODELOS_WHATSAPP_META.md).
-    let total = formatar_brl(valor_total);
-    let prazo_param = prazo_texto.unwrap_or_default();
-    // Os modelos `_v2` (7 parâmetros) só existem para transmitir senha nova; sem ela valem os aprovados.
-    let (template, parametros) = match acesso {
-        AcessoMensagem::Portal { nivel, usuario, senha: Some(senha) } => (
+    let como_responder = match acesso {
+        AcessoMensagem::Nenhum => "Para aprovar, responda *APROVADO*.".to_string(),
+        AcessoMensagem::Portal { nivel, usuario } => {
+            let credenciais = format!("Usuário: {usuario}\nSenha: {SENHA_JA_CADASTRADA}");
             match nivel {
-                NivelPortal::Decidir => "orcamento_portal_v2",
-                NivelPortal::Acompanhar => "orcamento_portal_acompanhar_v2",
-            },
-            vec![
-                contato.to_string(),
-                empresa.map(|(nome_empresa, _)| nome_empresa.to_string()).unwrap_or_default(),
-                equipamento,
-                total,
-                prazo_param,
-                usuario.clone(),
-                senha.clone(),
-            ],
-        ),
-        // Sem senha nova, todo destinatário recebe o mesmo modelo: ver detalhes no site e
-        // responder a mensagem (a equipe registra) ou, com acesso Decidir, decidir pelo portal.
-        // `orcamento_portal` e `orcamento_informativo` seguem aprovados na Meta só para os
-        // pedidos antigos que ainda estejam na fila com o nome gravado no payload.
-        AcessoMensagem::Portal { senha: None, .. } | AcessoMensagem::Nenhum => (
-            TEMPLATE_ORCAMENTO_PRONTO,
-            vec![contato.to_string(), equipamento, total, prazo_param],
-        ),
+                NivelPortal::Decidir => format!(
+                    "Para aceitar ou recusar, entre no *Portal das Impressoras*: {PORTAL_URL}\n{credenciais}\nQualquer dúvida, entre em contato conosco."
+                ),
+                NivelPortal::Acompanhar => format!(
+                    "Você pode acompanhar o orçamento no *Portal das Impressoras*: {PORTAL_URL}\n{credenciais}\nPara aprovar, responda *APROVADO*."
+                ),
+            }
+        }
     };
-    MensagemWhatsapp { template, parametros, url_botao: None, texto, historico }
+    let total = formatar_brl(valor_total);
+    let historico = format!(
+        "🔧 *Olá, {contato}!*\n{linha_empresa}\nSeu equipamento foi verificado e elaboramos o orçamento:\n\n*EQUIPAMENTO:*\n{equipamento}\nSN: {serial}\n{bloco_servicos}{bloco_pecas}\n\n*ORÇAMENTO:*\n{bloco_subtotais}*TOTAL: {total}*\n\n{linha_prazo}\n{como_responder}\nPara dúvidas, estamos à disposição! 😊",
+    );
+
+    // Cloud API: modelo aprovado pela Meta (contrato em docs/MODELOS_WHATSAPP_META.md). Todo
+    // destinatário recebe o mesmo modelo: ver detalhes no site e responder a mensagem (a equipe
+    // registra) ou, com acesso Decidir, decidir pelo portal. `orcamento_portal` e
+    // `orcamento_informativo` seguem aprovados na Meta só para pedidos antigos ainda na fila com
+    // o nome gravado no payload.
+    MensagemWhatsapp {
+        template: TEMPLATE_ORCAMENTO_PRONTO,
+        parametros: vec![contato.to_string(), equipamento, total, prazo_texto.unwrap_or_default()],
+        historico,
+    }
 }
 
-/// Fila central: a senha nova não pode ser gravada, então o envio não é enfileirado.
-fn central_retem_senha(central: bool, acesso: &AcessoMensagem) -> bool {
-    central && matches!(acesso, AcessoMensagem::Portal { senha: Some(_), .. })
+/// A senha nova do portal não pode ser gravada na fila: o pedido não é enfileirado e o técnico
+/// usa o envio manual. Só vale quando ela seria usada (contato com acesso e portal ligado).
+fn fila_retem_senha(senha_nova: bool, nivel: Option<NivelPortal>, tem_contato: bool, portal_ativo: bool) -> bool {
+    senha_nova && nivel.is_some() && tem_contato && portal_ativo
 }
 
 // ─── Apoio ──────────────────────────────────────────────────────────────────
 
-/// Conteúdo que o processador central usa para enviar: parâmetros do modelo e o texto da Evolution.
+/// Conteúdo que o processador central usa para enviar: modelo, parâmetros e o texto do histórico.
 fn montar_payload(mensagem: &MensagemWhatsapp, nome: &str, telefone: &str, tipo: TipoEnvio) -> serde_json::Value {
     serde_json::json!({
         "template": mensagem.template,
         "parametros": mensagem.parametros,
-        "usaLink": mensagem.url_botao.is_some(),
-        "texto": mensagem.texto,
         "historico": mensagem.historico,
         "destinatario": nome,
         "contato": telefone,
@@ -434,19 +389,8 @@ fn mascarar_telefone(telefone: &str) -> String {
     format!("{}****{}", &telefone[..4], &telefone[telefone.len() - 4..])
 }
 
-/// Limita o texto de erro e remove segredos (token da decisão, hex longo, URL de decisão).
-fn sanear_erro(texto: &str, segredos: &[&str]) -> String {
-    let mut limpo = texto.to_string();
-    for segredo in segredos.iter().filter(|s| !s.is_empty()) {
-        limpo = limpo.replace(segredo, "[REDACTED]");
-    }
-    let limpo = redact_long_hex_values(&limpo);
-    limpo.chars().take(ERRO_MAX_CHARS).collect()
-}
-
 struct DadosEquipamento {
     cliente_id: Option<i32>,
-    atualizado_em: Option<String>,
     status: String,
     marca: String,
     modelo: String,
@@ -467,7 +411,7 @@ async fn carregar_equipamento(
 ) -> Result<DadosEquipamento, String> {
     let map = super::operator_errors::mapear_erro_sql;
     let query = format!(
-        "SELECT cliente_id, atualizado_em::TEXT AS atualizado_em, COALESCE(status, '') AS status, COALESCE(marca, '') AS marca, COALESCE(modelo, '') AS modelo,
+        "SELECT cliente_id, COALESCE(status, '') AS status, COALESCE(marca, '') AS marca, COALESCE(modelo, '') AS modelo,
                 COALESCE(serial_number, '') AS serial,
                 -- Nome e telefone vêm da mesma pessoa: sem telefone do responsável, a mensagem vai
                 -- para o cliente e o cumprimenta, não ao responsável.
@@ -493,7 +437,6 @@ async fn carregar_equipamento(
         .ok_or_else(|| "Equipamento não encontrado na empresa do perfil ativo.".to_string())?;
     Ok(DadosEquipamento {
         cliente_id: row.try_get("cliente_id").map_err(map)?,
-        atualizado_em: row.try_get("atualizado_em").map_err(map)?,
         status: row.try_get("status").map_err(map)?,
         marca: row.try_get("marca").map_err(map)?,
         modelo: row.try_get("modelo").map_err(map)?,
@@ -507,16 +450,6 @@ async fn carregar_equipamento(
     })
 }
 
-/// Tudo o que a fase de envio precisa depois que a reserva foi confirmada.
-struct EnvioPreparado {
-    pedido_id: i64,
-    tentativa_id: i64,
-    config: WhatsappConfigStored,
-    telefone: String,
-    nome_destinatario: String,
-    mensagem: MensagemWhatsapp,
-}
-
 enum Reserva {
     Resposta(ResultadoEnvioWhatsapp),
     /// Recusado sem rastro: a transação é desfeita (nenhum pedido, versão ou tentativa fica gravado).
@@ -528,7 +461,6 @@ enum Reserva {
         telefone_ou_vazio: String,
         erro: String,
     },
-    Enviar(Box<EnvioPreparado>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -578,15 +510,14 @@ async fn reservar(
             if !status_permite_aviso_os_aberta(&equipamento.status) {
                 return Err("O aviso de OS aberta só pode ser enviado antes da conclusão da análise técnica.".to_string());
             }
-            // Fora do envio central com Cloud API este aviso não existe. Nada é gravado.
-            let (modo, provedor) = modo_envio_da_empresa(tx, empresa_id).await?;
-            if !envio_central_cloud(modo.as_deref(), provedor.as_deref()) {
+            // Sem a Cloud API configurada este aviso não existe. Nada é gravado.
+            if !cloud_api_configurada(provedor_da_empresa(tx, empresa_id).await?.as_deref()) {
                 return Ok(Reserva::Recusada(ResultadoEnvioWhatsapp {
                     pedido_id: None,
                     tentativa_id: None,
                     estado: "FALHOU".to_string(),
                     ultimo_estado: None,
-                    mensagem: Some("O aviso de OS aberta só é enviado pelo envio central (Cloud API).".to_string()),
+                    mensagem: Some("O aviso de OS aberta só é enviado com a API oficial do WhatsApp configurada.".to_string()),
                     senha_retida: false,
                 }));
             }
@@ -729,31 +660,14 @@ async fn reservar(
             .await;
         }
     };
-    // Modo da empresa: sem linha de configuração o envio segue local (computador que clicou).
-    let central = modo_envio_da_empresa(tx, empresa_id).await?.0.as_deref() == Some("CENTRAL");
-
-    // No modo central a configuração e o token ficam no processador, não neste computador.
-    let config = if central {
-        None
-    } else {
-        Some(match carregar_config_armazenada()? {
-            Some(config) if config.provider.trim().eq_ignore_ascii_case(PROVEDOR_EVOLUTION) => config,
-            Some(_) => {
-                return registrar_falha_imediata(
-                    tx, empresa_id, profile_id, pedido_id, numero, origem, nome, telefone,
-                    "Provider de WhatsApp não suportado.",
-                )
-                .await;
-            }
-            None => {
-                return registrar_falha_imediata(
-                    tx, empresa_id, profile_id, pedido_id, numero, origem, nome, telefone,
-                    "Configure o WhatsApp primeiro",
-                )
-                .await;
-            }
-        })
-    };
+    // Sem a Cloud API configurada para a empresa não há quem envie: a tentativa nasce FALHOU.
+    if !cloud_api_configurada(provedor_da_empresa(tx, empresa_id).await?.as_deref()) {
+        return registrar_falha_imediata(
+            tx, empresa_id, profile_id, pedido_id, numero, origem, nome, telefone,
+            "O WhatsApp da empresa não está configurado (API oficial da Meta).",
+        )
+        .await;
+    }
 
     // Texto a partir dos dados atuais e, no orçamento, da versão congelada.
     let mensagem = match tipo {
@@ -783,32 +697,24 @@ async fn reservar(
                 Some("ACOMPANHAR") => Some(NivelPortal::Acompanhar),
                 _ => None,
             };
-            let acesso = match (&input.senha_portal, nivel) {
-                (Some(senha), Some(nivel)) if d.contato_id.is_some() && equipamento.portal_ativo => {
-                    AcessoMensagem::Portal {
-                        nivel,
-                        usuario: d.cliente_documento.clone(),
-                        senha: Some(senha.expor().to_string()),
-                    }
-                }
-                (_, Some(nivel)) if equipamento.portal_ativo && d.tem_senha => AcessoMensagem::Portal {
-                    nivel,
-                    usuario: d.cliente_documento.clone(),
-                    senha: None,
-                },
-                _ => AcessoMensagem::Nenhum,
-            };
-            // Fila central: a senha em claro não pode ser gravada; o técnico faz o envio manual.
-            if central_retem_senha(central, &acesso) {
+            // A senha em claro não pode ser gravada na fila; o técnico faz o envio manual.
+            if fila_retem_senha(input.senha_portal.is_some(), nivel, d.contato_id.is_some(), equipamento.portal_ativo) {
                 return Ok(Reserva::Recusada(ResultadoEnvioWhatsapp {
                     pedido_id: None,
                     tentativa_id: None,
                     estado: "FALHOU".to_string(),
                     ultimo_estado: None,
-                    mensagem: Some("O envio central não leva a senha do portal. Use o envio manual.".to_string()),
+                    mensagem: Some("O envio pelo WhatsApp não leva a senha do portal. Use o envio manual.".to_string()),
                     senha_retida: true,
                 }));
             }
+            let acesso = match nivel {
+                Some(nivel) if equipamento.portal_ativo && d.tem_senha => AcessoMensagem::Portal {
+                    nivel,
+                    usuario: d.cliente_documento.clone(),
+                },
+                _ => AcessoMensagem::Nenhum,
+            };
             mensagem_informativo(
                 &nome,
                 Some((&d.cliente_nome, &d.cliente_documento)),
@@ -823,24 +729,21 @@ async fn reservar(
         }
     };
 
-    // O conteúdo só é gravado na fila central; no envio local o texto não vai para o banco.
-    let payload = central.then(|| montar_payload(&mensagem, &nome, &telefone, tipo).to_string());
+    // A tentativa entra na fila com o conteúdo que o processador central precisa.
+    let payload = montar_payload(&mensagem, &nome, &telefone, tipo).to_string();
     let tentativa_id: i64 = match sqlx::query_scalar(
         "INSERT INTO envios_whatsapp_tentativas
             (pedido_id, empresa_id, numero, origem, estado, provedor, destino_final,
-             link_decisao_id, criado_por_profile_id, reservado_em, mensagem_payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-                 CASE WHEN $5 = 'PREPARANDO' THEN NOW() END, $10::TEXT::JSONB)
+             criado_por_profile_id, mensagem_payload)
+         VALUES ($1, $2, $3, $4, 'PENDENTE', $5, $6, $7, $8::TEXT::JSONB)
          RETURNING id",
     )
     .bind(pedido_id)
     .bind(empresa_id)
     .bind(numero)
     .bind(origem)
-    .bind(if central { "PENDENTE" } else { "PREPARANDO" })
-    .bind(if central { PROVEDOR_CENTRAL } else { PROVEDOR_EVOLUTION })
+    .bind(PROVEDOR_CENTRAL)
     .bind(mascarar_telefone(&telefone))
-    .bind(None::<i64>)
     .bind(profile_id)
     .bind(payload)
     .fetch_one(&mut **tx)
@@ -852,7 +755,7 @@ async fn reservar(
                 pedido_id: Some(pedido_id),
                 tentativa_id: None,
                 estado: "EM_ANDAMENTO".to_string(),
-                ultimo_estado: Some("PREPARANDO".to_string()),
+                ultimo_estado: Some("PENDENTE".to_string()),
                 mensagem: Some("Já existe um envio em andamento para este evento.".to_string()),
                 senha_retida: false,
             }));
@@ -860,41 +763,28 @@ async fn reservar(
         Err(erro) => return Err(map(erro)),
     };
 
-    let Some(config) = config else {
-        // Modo central: a tentativa fica na fila e o processador faz o resto.
-        return Ok(Reserva::Resposta(ResultadoEnvioWhatsapp {
-            pedido_id: Some(pedido_id),
-            tentativa_id: Some(tentativa_id),
-            estado: "ENFILEIRADA".to_string(),
-            ultimo_estado: None,
-            mensagem: Some("Mensagem na fila; será enviada em instantes.".to_string()),
-            senha_retida: false,
-        }));
-    };
-
-    Ok(Reserva::Enviar(Box::new(EnvioPreparado {
-        pedido_id,
-        tentativa_id,
-        config,
-        telefone,
-        nome_destinatario: nome,
-        mensagem,
-    })))
+    // A tentativa fica na fila e o processador central faz o resto.
+    Ok(Reserva::Resposta(ResultadoEnvioWhatsapp {
+        pedido_id: Some(pedido_id),
+        tentativa_id: Some(tentativa_id),
+        estado: "ENFILEIRADA".to_string(),
+        ultimo_estado: None,
+        mensagem: Some("Mensagem na fila; será enviada em instantes.".to_string()),
+        senha_retida: false,
+    }))
 }
 
-/// (modo, provedor) da empresa em `envio_whatsapp_config_empresa`; `(None, None)` sem configuração.
-async fn modo_envio_da_empresa(
+/// Provedor da empresa em `envio_whatsapp_config_empresa`; `None` sem configuração. O `modo`
+/// (`LOCAL` legado ou `CENTRAL`) é ignorado.
+async fn provedor_da_empresa(
     tx: &mut Transaction<'_, Postgres>,
     empresa_id: i32,
-) -> Result<(Option<String>, Option<String>), String> {
-    let linha: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT modo, provedor FROM envio_whatsapp_config_empresa WHERE empresa_id = $1",
-    )
-    .bind(empresa_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(super::operator_errors::mapear_erro_sql)?;
-    Ok(linha.map_or((None, None), |(modo, provedor)| (Some(modo), provedor)))
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar("SELECT provedor FROM envio_whatsapp_config_empresa WHERE empresa_id = $1")
+        .bind(empresa_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -920,7 +810,7 @@ async fn registrar_falha_imediata(
     .bind(empresa_id)
     .bind(numero)
     .bind(origem)
-    .bind(PROVEDOR_EVOLUTION)
+    .bind(PROVEDOR_CENTRAL)
     .bind(if telefone.is_empty() { None } else { Some(mascarar_telefone(&telefone)) })
     .bind(erro)
     .bind(profile_id)
@@ -1004,9 +894,8 @@ pub async fn solicitar_envio_whatsapp(input: SolicitarEnvioInput) -> Result<Resu
         }
     };
 
-    let preparado = match reserva {
-        Reserva::Resposta(resposta) => return Ok(resposta),
-        Reserva::Recusada(resposta) => return Ok(resposta),
+    match reserva {
+        Reserva::Resposta(resposta) | Reserva::Recusada(resposta) => Ok(resposta),
         Reserva::FalhaImediata { resposta, nome_destinatario, telefone_ou_vazio, erro } => {
             registrar_historico(
                 &pool, empresa_id, input.equipamento_id, tipo, &nome_destinatario,
@@ -1014,65 +903,17 @@ pub async fn solicitar_envio_whatsapp(input: SolicitarEnvioInput) -> Result<Resu
             )
             .await;
             auditar(&actor, tipo, &resposta, input.equipamento_id).await;
-            return Ok(resposta);
+            Ok(resposta)
         }
-        Reserva::Enviar(preparado) => *preparado,
-    };
-
-    // A chamada ao provedor acontece fora de qualquer transação.
-    let segredos: [&str; 1] = [input.senha_portal.as_ref().map(SenhaPortal::expor).unwrap_or_default()];
-    let resultado = despachar_evolution(&preparado.config, &preparado.telefone, &preparado.mensagem.texto).await;
-    let (estado, mensagem_externa, erro) = match resultado {
-        Ok(id_externo) => ("ENVIADA", id_externo, None),
-        Err(ErroProvedor::Falhou(texto)) => ("FALHOU", None, Some(sanear_erro(&texto, &segredos))),
-        Err(ErroProvedor::Incerto(texto)) => ("INCERTA", None, Some(sanear_erro(&texto, &segredos))),
-    };
-
-    sqlx::query(
-        "UPDATE envios_whatsapp_tentativas
-         SET estado = $2, finalizado_em = NOW(), mensagem_externa_id = $3, erro_resumo = $4
-         WHERE id = $1 AND estado = 'PREPARANDO'",
-    )
-    .bind(preparado.tentativa_id)
-    .bind(estado)
-    .bind(&mensagem_externa)
-    .bind(&erro)
-    .execute(&pool)
-    .await
-    .map_err(super::operator_errors::mapear_erro_sql)?;
-
-    registrar_historico(
-        &pool,
-        empresa_id,
-        input.equipamento_id,
-        tipo,
-        &preparado.nome_destinatario,
-        &preparado.telefone,
-        &preparado.mensagem.historico,
-        estado == "ENVIADA",
-        erro.as_deref(),
-    )
-    .await;
-
-    let resposta = ResultadoEnvioWhatsapp {
-        pedido_id: Some(preparado.pedido_id),
-        tentativa_id: Some(preparado.tentativa_id),
-        estado: estado.to_string(),
-        ultimo_estado: None,
-        mensagem: erro,
-        senha_retida: false,
-    };
-    auditar(&actor, tipo, &resposta, input.equipamento_id).await;
-    info!("Envio de WhatsApp {} concluído: {}", tipo.como_texto(), estado);
-    Ok(resposta)
+    }
 }
 
 /// Aviso automático de OS aberta, chamado por `criar_equipamento` depois que a OS já foi gravada.
 ///
-/// Best effort: nunca devolve erro, nunca desfaz a OS e não mostra nada na tela. Só enfileira no
-/// envio central com Cloud API, com a OS ainda na recepção, o cliente aceitando WhatsApp
-/// (`clientes.receber_whatsapp`) e um telefone válido; nos outros casos não grava nada. No modo
-/// fora do central com Cloud API nada é enviado. A chave `o:<id>` garante no máximo um pedido por OS.
+/// Best effort: nunca devolve erro, nunca desfaz a OS e não mostra nada na tela. Só enfileira com
+/// a Cloud API configurada para a empresa, com a OS ainda na recepção, o cliente aceitando
+/// WhatsApp (`clientes.receber_whatsapp`) e um telefone válido; nos outros casos não grava nada.
+/// A chave `o:<id>` garante no máximo um pedido por OS.
 pub(crate) async fn enfileirar_aviso_os_aberta(pool: &sqlx::PgPool, empresa_id: i32, equipamento_id: i32) {
     match tentar_aviso_os_aberta(pool, empresa_id, equipamento_id).await {
         Ok(Some(estado)) => info!("Aviso de OS aberta do equipamento {}: {}", equipamento_id, estado),
@@ -1089,12 +930,12 @@ async fn tentar_aviso_os_aberta(
     let actor = crate::commands::auth::require_sensitive_access_without_touch()?;
     let map = super::operator_errors::mapear_erro_sql;
     // Mesmas regras de telefone que `carregar_equipamento` usa na reserva.
-    // (status, telefone, receber_whatsapp, modo, provedor)
-    type Previa = (String, Option<String>, Option<bool>, Option<String>, Option<String>);
+    // (status, telefone, receber_whatsapp, provedor)
+    type Previa = (String, Option<String>, Option<bool>, Option<String>);
     let previa: Option<Previa> = sqlx::query_as(
         "SELECT COALESCE(e.status, ''),
                 COALESCE(NULLIF(BTRIM(e.responsavel_telefone), ''), NULLIF(BTRIM(e.cliente_telefone), '')),
-                c.receber_whatsapp, cfg.modo, cfg.provedor
+                c.receber_whatsapp, cfg.provedor
          FROM equipamentos e
          LEFT JOIN clientes c ON c.id = e.cliente_id AND c.empresa_id = e.empresa_id
          LEFT JOIN envio_whatsapp_config_empresa cfg ON cfg.empresa_id = e.empresa_id
@@ -1105,10 +946,10 @@ async fn tentar_aviso_os_aberta(
     .fetch_optional(pool)
     .await
     .map_err(map)?;
-    let Some((status, telefone, receber_whatsapp, modo, provedor)) = previa else {
+    let Some((status, telefone, receber_whatsapp, provedor)) = previa else {
         return Ok(None);
     };
-    if !aviso_os_aberta_aplicavel(&status, telefone.as_deref(), receber_whatsapp, modo.as_deref(), provedor.as_deref()) {
+    if !aviso_os_aberta_aplicavel(&status, telefone.as_deref(), receber_whatsapp, provedor.as_deref()) {
         return Ok(None);
     }
 
@@ -1125,7 +966,7 @@ async fn tentar_aviso_os_aberta(
             tx.commit().await.map_err(map)?;
             Ok(Some(resposta.estado))
         }
-        // Recusa, falha imediata ou envio local: nada fica gravado e nada aparece na tela.
+        // Recusa ou falha imediata: nada fica gravado e nada aparece na tela.
         Ok(_) => {
             let _ = tx.rollback().await;
             Ok(None)
@@ -1160,203 +1001,13 @@ fn aviso_os_aberta_aplicavel(
     status: &str,
     telefone: Option<&str>,
     receber_whatsapp: Option<bool>,
-    modo: Option<&str>,
     provedor: Option<&str>,
 ) -> bool {
-    envio_central_cloud(modo, provedor)
+    cloud_api_configurada(provedor)
         && status_permite_aviso_os_aberta(status)
         // Sem cliente vinculado vale o padrão da coluna (aceita); só a recusa explícita bloqueia.
         && receber_whatsapp != Some(false)
         && telefone.is_some_and(|t| normalizar_telefone_br(t).is_ok())
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SolicitarAvisoProntoGrupo {
-    pub equipamentos: Vec<VersaoAvisoPronto>,
-    pub cliente_id: i32,
-    pub telefone: String,
-    /// "Tentar novamente" depois de uma falha definitiva do lote inteiro.
-    #[serde(default)]
-    pub retentar: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct VersaoAvisoPronto {
-    pub id: i32,
-    pub atualizado_em: Option<String>,
-}
-
-fn linha_aviso_pronto(id: i32, equipamento: &DadosEquipamento) -> String {
-    let nome = nome_do_equipamento(&equipamento.marca, &equipamento.modelo);
-    let serie = equipamento.serial.trim();
-    let valor = equipamento.valor_final_ou_orcamento.filter(|v| *v > 0.0);
-    let serie = if serie.is_empty() { String::new() } else { format!(" · SN {serie}") };
-    let valor = valor.map(|v| format!(" · {}", formatar_brl(v))).unwrap_or_default();
-    format!("• {nome}{serie} (OS #{id}){valor}")
-}
-
-fn ids_aviso_pronto(mut ids: Vec<i32>) -> Result<Vec<i32>, String> {
-    if ids.is_empty() || ids.len() > 30 || ids.iter().any(|id| *id <= 0) {
-        return Err("Selecione de 1 a 30 OS válidas por aviso.".to_string());
-    }
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
-}
-
-/// Decide a retentativa de um lote a partir da última tentativa de cada OS (`None` = OS sem pedido).
-/// Retentar só vale quando TODAS as OS têm a última tentativa FALHOU; todas novas é um envio normal.
-/// ENVIADA, INCERTA, PREPARANDO, PENDENTE ou um conjunto misto nunca são reenviados por aqui.
-/// Devolve `true` quando o lote deve ser reservado como reenvio manual.
-fn decidir_retentativa(retentar: bool, ultimas: &[Option<String>]) -> Result<bool, String> {
-    if !retentar || ultimas.iter().all(|u| u.is_none()) {
-        return Ok(false);
-    }
-    if ultimas.iter().all(|u| u.as_deref() == Some("FALHOU")) {
-        return Ok(true);
-    }
-    Err("Só dá para tentar de novo quando todas as OS do aviso falharam. Reabra os avisos e confira o WhatsApp.".to_string())
-}
-
-async fn ultima_tentativa_do_evento(
-    tx: &mut Transaction<'_, Postgres>,
-    empresa_id: i32,
-    equipamento_id: i32,
-    tipo: TipoEnvio,
-    chave_evento: &str,
-) -> Result<Option<String>, String> {
-    // Trava o pedido (se existir) na mesma ordem e com o mesmo lock que `reservar` usa.
-    let linha: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT t.estado FROM envios_whatsapp_pedidos p
-         LEFT JOIN envios_whatsapp_tentativas t ON t.pedido_id = p.id
-         WHERE p.empresa_id = $1 AND p.equipamento_id = $2 AND p.tipo = $3 AND p.chave_evento = $4
-         ORDER BY t.numero DESC NULLS LAST
-         LIMIT 1
-         FOR UPDATE OF p",
-    )
-    .bind(empresa_id)
-    .bind(equipamento_id)
-    .bind(tipo.como_texto())
-    .bind(chave_evento)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(super::operator_errors::mapear_erro_sql)?;
-    Ok(linha.flatten())
-}
-
-/// Um aviso local via Evolution, com uma reserva auditável por OS no mesmo envio.
-#[tauri::command]
-#[instrument(skip_all)]
-pub async fn solicitar_aviso_pronto_grupo(
-    input: SolicitarAvisoProntoGrupo,
-) -> Result<ResultadoEnvioWhatsapp, String> {
-    let actor = require_sensitive_access()?;
-    let ids = ids_aviso_pronto(input.equipamentos.iter().map(|eq| eq.id).collect())?;
-    let telefone = normalizar_telefone_br(&input.telefone)?;
-    let pool = get_pool().await.map_err(|error| error.to_string())?;
-    let empresa_id = require_active_session_company_id(&pool).await?;
-    let map = super::operator_errors::mapear_erro_sql;
-    let mut tx = pool.begin().await.map_err(map)?;
-    let tipo = TipoEnvio::EquipamentoPronto;
-
-    // Retentativa: com as OS travadas em ordem crescente, todas precisam ter falhado de vez.
-    let mut reenvio = false;
-    if input.retentar {
-        let mut ultimas = Vec::with_capacity(ids.len());
-        for id in &ids {
-            let equipamento = carregar_equipamento(&mut tx, empresa_id, *id).await?;
-            let chave = equipamento.status_alterado_micros.map(|micros| format!("s:{micros}"));
-            ultimas.push(match chave {
-                Some(chave) => ultima_tentativa_do_evento(&mut tx, empresa_id, *id, tipo, &chave).await?,
-                None => None,
-            });
-        }
-        reenvio = decidir_retentativa(true, &ultimas)?;
-    }
-
-    // Ordem estável de locks: lotes concorrentes podem compartilhar algumas OS.
-    let mut linhas = Vec::with_capacity(ids.len());
-    let mut reservas = Vec::with_capacity(ids.len());
-    for id in ids {
-        let equipamento = carregar_equipamento(&mut tx, empresa_id, id).await?;
-        let telefone_atual = equipamento.telefone.as_deref().and_then(|t| normalizar_telefone_br(t).ok());
-        let revisao_confere = input.equipamentos.iter()
-            .any(|eq| eq.id == id && eq.atualizado_em == equipamento.atualizado_em);
-        if equipamento.cliente_id != Some(input.cliente_id)
-            || telefone_atual.as_deref() != Some(telefone.as_str())
-            || !revisao_confere
-        {
-            return Err("O atendimento mudou. Reabra os avisos para conferir os dados atualizados.".to_string());
-        }
-        let pedido = SolicitarEnvioInput {
-            equipamento_id: id,
-            tipo: tipo.como_texto().to_owned(),
-            reenvio_manual: reenvio,
-            confirmar_incerto: false,
-            senha_portal: None,
-        };
-        let pronto = match reservar(&mut tx, empresa_id, actor.id, tipo, &pedido).await? {
-            Reserva::Enviar(pronto) => pronto,
-            Reserva::Resposta(resposta) | Reserva::Recusada(resposta) | Reserva::FalhaImediata { resposta, .. } => {
-                let mensagem = if resposta.estado == "ENFILEIRADA" {
-                    "O provedor central precisa de um modelo de aviso em grupo. Use Abrir no WhatsApp.".to_string()
-                } else {
-                    resposta.mensagem.unwrap_or_else(|| "Uma das OS não pode ser avisada por este lote.".to_string())
-                };
-                return Ok(ResultadoEnvioWhatsapp {
-                    pedido_id: None, tentativa_id: None, estado: "FALHOU".to_owned(),
-                    ultimo_estado: resposta.ultimo_estado,
-                    mensagem: Some(format!("OS #{id}: {mensagem}")), senha_retida: false,
-                });
-            }
-        };
-        linhas.push(linha_aviso_pronto(id, &equipamento));
-        reservas.push((id, pronto));
-    }
-
-    let primeiro = &reservas[0].1;
-    let nome = &primeiro.nome_destinatario;
-    let abertura = if linhas.len() == 1 {
-        "Seu equipamento está *PRONTO* para retirada:".to_string()
-    } else {
-        format!("Seus {} equipamentos estão *PRONTOS* para retirada:", linhas.len())
-    };
-    let texto = format!("Olá, {nome}!\n\n{abertura}\n{}\n\nTraga documento com foto para retirada.", linhas.join("\n"));
-    tx.commit().await.map_err(map)?;
-    let (estado, id_externo, erro) = match despachar_evolution(&primeiro.config, &telefone, &texto).await {
-        Ok(id) => ("ENVIADA", id, None),
-        Err(ErroProvedor::Falhou(erro)) => ("FALHOU", None, Some(sanear_erro(&erro, &[]))),
-        Err(ErroProvedor::Incerto(erro)) => ("INCERTA", None, Some(sanear_erro(&erro, &[]))),
-    };
-    let tentativas: Vec<i64> = reservas.iter().map(|(_, preparo)| preparo.tentativa_id).collect();
-    let atualizado = sqlx::query(
-        "UPDATE envios_whatsapp_tentativas
-         SET estado = $2, finalizado_em = NOW(), mensagem_externa_id = $3, erro_resumo = $4
-         WHERE id = ANY($1) AND empresa_id = $5 AND estado = 'PREPARANDO'",
-    )
-    .bind(&tentativas)
-    .bind(estado)
-    .bind(&id_externo)
-    .bind(&erro)
-    .bind(empresa_id)
-    .execute(&pool)
-    .await;
-    if !matches!(atualizado, Ok(ref contagem) if contagem.rows_affected() == tentativas.len() as u64) {
-        return Err("Não foi possível confirmar o envio do lote. Confira o WhatsApp antes de reenviar.".to_string());
-    }
-    for (id, preparo) in &reservas {
-        registrar_historico(
-            &pool, empresa_id, *id, tipo, nome, &telefone, &texto, estado == "ENVIADA", erro.as_deref(),
-        ).await;
-        auditar(&actor, tipo, &ResultadoEnvioWhatsapp {
-            pedido_id: Some(preparo.pedido_id), tentativa_id: Some(preparo.tentativa_id),
-            estado: estado.to_owned(), ultimo_estado: None, mensagem: None, senha_retida: false,
-        }, *id).await;
-    }
-    Ok(ResultadoEnvioWhatsapp {
-        pedido_id: None, tentativa_id: None, estado: estado.to_owned(),
-        ultimo_estado: None, mensagem: erro, senha_retida: false,
-    })
 }
 
 async fn auditar(
@@ -1395,26 +1046,6 @@ mod tests {
     }
 
     #[test]
-    fn retentativa_so_quando_todas_falharam() {
-        let f = || Some("FALHOU".to_string());
-        let e = || Some("ENVIADA".to_string());
-        assert_eq!(decidir_retentativa(true, &[f(), f()]), Ok(true));
-        assert_eq!(decidir_retentativa(false, &[f(), f()]), Ok(false));
-        assert_eq!(decidir_retentativa(true, &[None, None]), Ok(false));
-        for ruim in [vec![f(), e()], vec![f(), None], vec![f(), Some("INCERTA".into())], vec![f(), Some("PREPARANDO".into())], vec![f(), Some("PENDENTE".into())]] {
-            assert!(decidir_retentativa(true, &ruim).is_err(), "{ruim:?}");
-        }
-    }
-
-    #[test]
-    fn ids_do_lote_sao_ordenados_e_sem_repeticoes() {
-        assert_eq!(ids_aviso_pronto(vec![3, 1, 3, 2]).unwrap(), vec![1, 2, 3]);
-        assert!(ids_aviso_pronto(vec![]).is_err());
-        assert!(ids_aviso_pronto(vec![0]).is_err());
-        assert!(ids_aviso_pronto((1..=31).collect()).is_err());
-    }
-
-    #[test]
     fn money_uses_brazilian_format() {
         assert_eq!(formatar_brl(250.0), "R$ 250,00");
         assert_eq!(formatar_brl(1234.5), "R$ 1.234,50");
@@ -1440,12 +1071,8 @@ mod tests {
         assert!(TipoEnvio::parse("").is_err());
     }
 
-    fn portal(nivel: NivelPortal, senha: Option<&str>) -> AcessoMensagem {
-        AcessoMensagem::Portal {
-            nivel,
-            usuario: "12.345.678/0001-90".to_string(),
-            senha: senha.map(str::to_string),
-        }
+    fn portal(nivel: NivelPortal) -> AcessoMensagem {
+        AcessoMensagem::Portal { nivel, usuario: "12.345.678/0001-90".to_string() }
     }
 
     fn vazio() -> serde_json::Value {
@@ -1464,11 +1091,11 @@ mod tests {
         let mensagem = mensagem_informativo(
             "Maria", None, "Zebra", "ZT230", "SN1", &snapshot, 40.0, Some("2026-10-30"), &AcessoMensagem::Nenhum,
         );
-        assert!(mensagem.texto.contains("Olá, Maria!"));
-        assert!(mensagem.texto.contains("• Troca da cabeça: R$ 20,00"));
-        assert!(mensagem.texto.contains("• Cabeça (x2): R$ 20,00"));
-        assert!(mensagem.texto.contains("*TOTAL: R$ 40,00*"));
-        assert!(mensagem.texto.contains("Prazo para aprovação: 30/10/2026"));
+        assert!(mensagem.historico.contains("Olá, Maria!"));
+        assert!(mensagem.historico.contains("• Troca da cabeça: R$ 20,00"));
+        assert!(mensagem.historico.contains("• Cabeça (x2): R$ 20,00"));
+        assert!(mensagem.historico.contains("*TOTAL: R$ 40,00*"));
+        assert!(mensagem.historico.contains("Prazo para aprovação: 30/10/2026"));
         assert_eq!(mensagem.parametros[3], "30/10/2026");
     }
 
@@ -1478,42 +1105,22 @@ mod tests {
             "Ana", Some(("Gráfica X", "12.345.678/0001-90")), "Zebra", "ZT230", "SN1", &vazio(), 40.0, None,
             &AcessoMensagem::Nenhum,
         );
-        assert!(m.texto.contains("Empresa: Gráfica X — CNPJ/CPF 12.345.678/0001-90"));
-        assert!(m.texto.contains("Para aprovar, responda *APROVADO*."));
-        assert!(!m.texto.contains("status.bmitag.com.br"));
+        assert!(m.historico.contains("Empresa: Gráfica X — CNPJ/CPF 12.345.678/0001-90"));
+        assert!(m.historico.contains("Para aprovar, responda *APROVADO*."));
+        assert!(!m.historico.contains("status.bmitag.com.br"));
         assert_eq!(m.template, "orcamento_pronto_v3");
         assert_eq!(m.parametros.len(), 4);
-    }
-
-    #[test]
-    fn decision_portal_message_has_new_password_in_text_but_not_in_history() {
-        let senha = "Kp7m-Tx4q-9Wbd";
-        let m = mensagem_informativo(
-            "Ana", Some(("Gráfica X", "12.345.678/0001-90")), "Zebra", "ZT230", "SN1", &vazio(), 40.0,
-            Some("2026-10-29"), &portal(NivelPortal::Decidir, Some(senha)),
-        );
-        assert!(m.texto.contains("https://status.bmitag.com.br"));
-        assert!(m.texto.contains("Usuário: 12.345.678/0001-90"));
-        assert!(m.texto.contains(&format!("Senha: {senha}")));
-        assert!(m.texto.contains("Para aceitar ou recusar"));
-        assert!(m.texto.contains("Guarde a senha e não a compartilhe."));
-        assert!(!m.historico.contains(senha));
-        assert!(m.historico.contains(&format!("Senha: {SENHA_MASCARADA}")));
-        assert_eq!(m.template, "orcamento_portal_v2");
-        assert_eq!(
-            m.parametros,
-            vec!["Ana", "Gráfica X", "Zebra ZT230", "R$ 40,00", "29/10/2026", "12.345.678/0001-90", senha]
-        );
     }
 
     #[test]
     fn existing_password_is_never_shown_and_uses_the_approved_template() {
         let m = mensagem_informativo(
             "Ana", Some(("Gráfica X", "12.345.678/0001-90")), "Zebra", "ZT230", "SN1", &vazio(), 40.0, None,
-            &portal(NivelPortal::Decidir, None),
+            &portal(NivelPortal::Decidir),
         );
-        assert!(m.texto.contains("Senha: a que você já tem (esqueceu? fale com a nossa equipe)"));
-        assert!(!m.texto.contains("Guarde a senha"));
+        assert!(m.historico.contains("Senha: a que você já tem (esqueceu? fale com a nossa equipe)"));
+        assert!(m.historico.contains("Para aceitar ou recusar"));
+        assert!(m.historico.contains("https://status.bmitag.com.br"));
         assert_eq!(m.template, "orcamento_pronto_v3");
         assert_eq!(m.parametros, vec!["Ana", "Zebra ZT230", "R$ 40,00", ""]);
         assert!(m.historico.contains("a que você já tem"));
@@ -1523,43 +1130,32 @@ mod tests {
     fn follow_only_variant_still_asks_for_aprovado() {
         let m = mensagem_informativo(
             "Ana", Some(("Gráfica X", "12.345.678/0001-90")), "Zebra", "ZT230", "SN1", &vazio(), 40.0, None,
-            &portal(NivelPortal::Acompanhar, Some("Kp7m-Tx4q-9Wbd")),
+            &portal(NivelPortal::Acompanhar),
         );
-        let sem_senha_nova = mensagem_informativo(
-            "Ana", Some(("Gráfica X", "12.345.678/0001-90")), "Zebra", "ZT230", "SN1", &vazio(), 40.0, None,
-            &portal(NivelPortal::Acompanhar, None),
-        );
-        assert_eq!(sem_senha_nova.template, "orcamento_pronto_v3");
-        assert_eq!(sem_senha_nova.parametros, vec!["Ana", "Zebra ZT230", "R$ 40,00", ""]);
-        assert!(m.texto.contains("Você pode acompanhar o orçamento no *Portal das Impressoras*"));
-        assert!(m.texto.contains("Para aprovar, responda *APROVADO*."));
-        assert!(!m.texto.contains("Para aceitar ou recusar"));
-        assert!(!m.historico.contains("Kp7m-Tx4q-9Wbd"));
-        assert_eq!(m.template, "orcamento_portal_acompanhar_v2");
-        assert_eq!(m.parametros.len(), 7);
+        assert_eq!(m.template, "orcamento_pronto_v3");
+        assert_eq!(m.parametros, vec!["Ana", "Zebra ZT230", "R$ 40,00", ""]);
+        assert!(m.historico.contains("Você pode acompanhar o orçamento no *Portal das Impressoras*"));
+        assert!(m.historico.contains("Para aprovar, responda *APROVADO*."));
+        assert!(!m.historico.contains("Para aceitar ou recusar"));
     }
 
     #[test]
-    fn central_mode_withholds_only_a_new_password() {
-        assert!(central_retem_senha(true, &portal(NivelPortal::Decidir, Some("x"))));
-        assert!(!central_retem_senha(true, &portal(NivelPortal::Decidir, None)));
-        assert!(!central_retem_senha(true, &AcessoMensagem::Nenhum));
-        assert!(!central_retem_senha(false, &portal(NivelPortal::Decidir, Some("x"))));
-    }
-
-    #[test]
-    fn password_is_scrubbed_from_provider_errors() {
-        let erro = sanear_erro("rejeitado: Senha: Kp7m-Tx4q-9Wbd", &["Kp7m-Tx4q-9Wbd"]);
-        assert!(!erro.contains("Kp7m-Tx4q-9Wbd"));
+    fn queue_withholds_only_a_new_password_that_would_be_used() {
+        assert!(fila_retem_senha(true, Some(NivelPortal::Decidir), true, true));
+        assert!(fila_retem_senha(true, Some(NivelPortal::Acompanhar), true, true));
+        assert!(!fila_retem_senha(false, Some(NivelPortal::Decidir), true, true));
+        assert!(!fila_retem_senha(true, None, true, true), "contato sem acesso ao portal");
+        assert!(!fila_retem_senha(true, Some(NivelPortal::Decidir), false, true), "sem contato");
+        assert!(!fila_retem_senha(true, Some(NivelPortal::Decidir), true, false), "portal desligado");
         assert_eq!(format!("{:?}", serde_json::from_str::<SenhaPortal>("\"segredo\"").unwrap()), "***");
     }
 
     #[test]
     fn ready_message_omits_the_value_when_unknown() {
         let sem_valor = mensagem_pronto("Maria", "Zebra", "ZT230", "SN1", None);
-        assert!(!sem_valor.texto.contains("Valor a pagar"));
+        assert!(!sem_valor.historico.contains("Valor a pagar"));
         let com_valor = mensagem_pronto("Maria", "Zebra", "ZT230", "SN1", Some(99.9));
-        assert!(com_valor.texto.contains("Valor a pagar: R$ 99,90"));
+        assert!(com_valor.historico.contains("Valor a pagar: R$ 99,90"));
         assert_eq!(com_valor.template, "equipamento_pronto_v3");
         assert_eq!(com_valor.parametros, vec!["Maria", "Zebra ZT230", "R$ 99,90"]);
         assert_eq!(sem_valor.parametros, vec!["Maria", "Zebra ZT230", ""]);
@@ -1574,16 +1170,13 @@ mod tests {
         };
         for acesso in [
             AcessoMensagem::Nenhum,
-            portal(NivelPortal::Decidir, None),
-            portal(NivelPortal::Acompanhar, None),
+            portal(NivelPortal::Decidir),
+            portal(NivelPortal::Acompanhar),
         ] {
             let m = total(&acesso);
             assert_eq!(m.template, TEMPLATE_ORCAMENTO_PRONTO, "{acesso:?}");
             assert_eq!(m.parametros, vec!["Ana", "Zebra ZT230", "R$ 1.250,00", "29/10/2026"], "{acesso:?}");
         }
-        // Os modelos com senha nova não mudam.
-        assert_eq!(total(&portal(NivelPortal::Decidir, Some("x"))).template, "orcamento_portal_v2");
-        assert_eq!(total(&portal(NivelPortal::Acompanhar, Some("x"))).template, "orcamento_portal_acompanhar_v2");
     }
 
     #[test]
@@ -1591,43 +1184,40 @@ mod tests {
         let m = mensagem_os_aberta("Maria", "Zebra", "GC420t", 1234);
         assert_eq!(m.template, "os_aberta_v3");
         assert_eq!(m.parametros, vec!["Maria", "Zebra GC420t", "#1234"]);
-        assert!(m.url_botao.is_none());
-        assert!(m.texto.contains("ordem de serviço #1234"));
-        assert!(m.texto.contains(PORTAL_URL));
-        assert_eq!(m.texto, m.historico);
+        assert!(m.historico.contains("ordem de serviço #1234"));
+        assert!(m.historico.contains(PORTAL_URL));
         // Sem emoji nem marcação de negrito no texto novo.
-        assert!(m.texto.chars().all(|c| (c as u32) < 0x2000 || c == '\u{2013}'), "{}", m.texto);
-        assert!(!m.texto.contains('*'));
+        assert!(m.historico.chars().all(|c| (c as u32) < 0x2000 || c == '\u{2013}'), "{}", m.historico);
+        assert!(!m.historico.contains('*'));
         let sem_nome = mensagem_os_aberta("Maria", " ", "", 7);
         assert_eq!(sem_nome.parametros[1], "");
-        assert!(sem_nome.texto.contains("Recebemos o seu equipamento e abrimos"));
+        assert!(sem_nome.historico.contains("Recebemos o seu equipamento e abrimos"));
         assert_eq!(TipoEnvio::OsAberta.tipo_comunicacao(), "OS_ABERTA");
     }
 
     #[test]
-    fn os_aberta_only_before_the_technical_analysis_and_only_central_cloud() {
+    fn os_aberta_only_before_the_technical_analysis_and_only_with_cloud_api() {
         assert!(status_permite_aviso_os_aberta("RECEBIDO"));
         assert!(status_permite_aviso_os_aberta("EM_VERIFICACAO"));
         for status in ["VERIFICADO", "AGUARDANDO_APROVACAO", "APROVADO", "PRONTO", "ENTREGUE", ""] {
             assert!(!status_permite_aviso_os_aberta(status), "{status}");
         }
         assert_eq!(chave_evento_os_aberta(42), "o:42");
-        assert!(envio_central_cloud(Some("CENTRAL"), Some("CLOUD_API")));
-        assert!(!envio_central_cloud(Some("CENTRAL"), Some("EVOLUTION")));
-        assert!(!envio_central_cloud(Some("LOCAL"), Some("CLOUD_API")));
-        assert!(!envio_central_cloud(None, None));
+        assert!(cloud_api_configurada(Some("CLOUD_API")));
+        // Provedor legado ou empresa sem configuração: ninguém envia.
+        assert!(!cloud_api_configurada(Some("EVOLUTION")));
+        assert!(!cloud_api_configurada(None));
 
-        let ok = |status, tel, receber, modo, provedor| aviso_os_aberta_aplicavel(status, tel, receber, modo, provedor);
-        let c = Some("CENTRAL");
+        let ok = |status, tel, receber, provedor| aviso_os_aberta_aplicavel(status, tel, receber, provedor);
         let cloud = Some("CLOUD_API");
-        assert!(ok("RECEBIDO", Some("(71) 99999-8888"), Some(true), c, cloud));
-        assert!(ok("RECEBIDO", Some("71999998888"), None, c, cloud), "sem cliente vale o padrão da coluna");
-        assert!(!ok("RECEBIDO", Some("71999998888"), Some(false), c, cloud), "cliente recusou WhatsApp");
-        assert!(!ok("RECEBIDO", None, Some(true), c, cloud), "sem telefone");
-        assert!(!ok("RECEBIDO", Some("123"), Some(true), c, cloud), "telefone inválido");
-        assert!(!ok("PRONTO", Some("71999998888"), Some(true), c, cloud));
-        assert!(!ok("RECEBIDO", Some("71999998888"), Some(true), None, None), "fora do central com Cloud API não envia");
-        assert!(!ok("RECEBIDO", Some("71999998888"), Some(true), c, Some("EVOLUTION")));
+        assert!(ok("RECEBIDO", Some("(71) 99999-8888"), Some(true), cloud));
+        assert!(ok("RECEBIDO", Some("71999998888"), None, cloud), "sem cliente vale o padrão da coluna");
+        assert!(!ok("RECEBIDO", Some("71999998888"), Some(false), cloud), "cliente recusou WhatsApp");
+        assert!(!ok("RECEBIDO", None, Some(true), cloud), "sem telefone");
+        assert!(!ok("RECEBIDO", Some("123"), Some(true), cloud), "telefone inválido");
+        assert!(!ok("PRONTO", Some("71999998888"), Some(true), cloud));
+        assert!(!ok("RECEBIDO", Some("71999998888"), Some(true), None), "sem configuração não envia");
+        assert!(!ok("RECEBIDO", Some("71999998888"), Some(true), Some("EVOLUTION")));
     }
 
     /// Lê os corpos dos modelos em docs/MODELOS_WHATSAPP_META.md (bloco após `<!-- modelo:x -->`).
@@ -1659,8 +1249,6 @@ mod tests {
             mensagem_os_aberta("Ana", "Zebra", "ZT230", 1),
             mensagem_pronto("Ana", "Zebra", "ZT230", "SN", Some(1.0)),
             mensagem_informativo("Ana", empresa, "Zebra", "ZT230", "SN", &snapshot, 1.0, None, &AcessoMensagem::Nenhum),
-            mensagem_informativo("Ana", empresa, "Zebra", "ZT230", "SN", &snapshot, 1.0, None, &portal(NivelPortal::Decidir, Some("s"))),
-            mensagem_informativo("Ana", empresa, "Zebra", "ZT230", "SN", &snapshot, 1.0, None, &portal(NivelPortal::Acompanhar, Some("s"))),
         ];
         for m in &casos {
             let corpo = corpo_do_modelo(DOC_MODELOS, m.template);
@@ -1700,15 +1288,20 @@ mod tests {
     }
 
     #[test]
-    fn phone_is_masked_and_errors_are_scrubbed() {
+    fn phone_is_masked() {
         assert_eq!(mascarar_telefone("5571999998888"), "5571****8888");
         assert_eq!(mascarar_telefone("1234"), "****");
+    }
 
-        let token = "cd".repeat(32);
-        let url = format!("https://status.bmitag.com.br/#/o/{token}");
-        let erro = sanear_erro(&format!("falhou ao entregar {url} e {token}"), &[&token, &url]);
-        assert!(!erro.contains(&token));
-        assert!(erro.contains("[REDACTED]"));
-        assert!(sanear_erro(&"x".repeat(1000), &[]).chars().count() <= ERRO_MAX_CHARS);
+    #[test]
+    fn payload_carries_template_parameters_and_history_only() {
+        let m = mensagem_pronto("Ana", "Zebra", "ZT230", "SN", Some(10.0));
+        let payload = montar_payload(&m, "Ana", "5571999998888", TipoEnvio::EquipamentoPronto);
+        assert_eq!(payload["template"], "equipamento_pronto_v3");
+        assert_eq!(payload["parametros"], serde_json::json!(["Ana", "Zebra ZT230", "R$ 10,00"]));
+        assert_eq!(payload["contato"], "5571999998888");
+        assert_eq!(payload["tipoComunicacao"], "PRONTO");
+        assert!(payload.get("texto").is_none());
+        assert!(payload.get("usaLink").is_none());
     }
 }

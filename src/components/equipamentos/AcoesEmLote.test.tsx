@@ -4,13 +4,13 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Equipamento } from "@/types";
 
-const m = vi.hoisted(() => ({ baixarOrdens: vi.fn(), success: vi.fn(), marcarPronto: vi.fn(), avisarPronto: vi.fn(), ensure: vi.fn(), abrirUrl: vi.fn(), buscarEquipamento: vi.fn(), solicitarAvisoProntoGrupo: vi.fn() }));
+const m = vi.hoisted(() => ({ baixarOrdens: vi.fn(), success: vi.fn(), marcarPronto: vi.fn(), avisarPronto: vi.fn(), ensure: vi.fn(), abrirUrl: vi.fn(), buscarEquipamento: vi.fn() }));
 vi.mock("@/hooks/useAcoesEmLote", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useAcoesEmLote")>()),
   useAcoesEmLote: () => ({ exportar: vi.fn(), baixarOrdens: m.baixarOrdens, avisarPronto: m.avisarPronto, moverEtapa: vi.fn(), marcarPronto: m.marcarPronto }),
 }));
 vi.mock("@/hooks/useSensitiveAccess", () => ({ useSensitiveAccess: () => ({ ensureSensitiveAccess: m.ensure }) }));
-vi.mock("@/lib/db", () => ({ db: { buscarEquipamento: m.buscarEquipamento, solicitarAvisoProntoGrupo: m.solicitarAvisoProntoGrupo, abrirUrl: (url: string) => { m.abrirUrl(url); return Promise.resolve(); } } }));
+vi.mock("@/lib/db", () => ({ db: { buscarEquipamento: m.buscarEquipamento, abrirUrl: (url: string) => { m.abrirUrl(url); return Promise.resolve(); } } }));
 vi.mock("@/hooks/useNotification", () => ({ useNotification: () => ({ success: m.success, warning: vi.fn(), error: vi.fn() }) }));
 
 import { AcoesEmLote, type RelatorioLote } from "./AcoesEmLote";
@@ -81,7 +81,7 @@ describe("AcoesEmLote", () => {
     expect(onConcluido).toHaveBeenCalledWith([], true);
   });
 
-  it("avisos por cliente: empresas X e Y em mensagens separadas, sem envio pela integração", async () => {
+  it("avisos por cliente: empresas X e Y em mensagens separadas, abertas no WhatsApp pela pessoa", async () => {
     const user = userEvent.setup();
     const itens = [ordemPronta(1, 10, "Empresa X", "71991111111"), ordemPronta(2, 10, "Empresa X", "71991111111"), ordemPronta(3, 20, "Empresa Y", "71991111111")];
     m.buscarEquipamento.mockImplementation(async (id: number) => itens.find((eq) => eq.id === id));
@@ -99,44 +99,11 @@ describe("AcoesEmLote", () => {
     await user.click(within(avisos[1]).getByRole("button", { name: /Abrir no WhatsApp/ }));
     await waitFor(() => expect(m.abrirUrl).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/wa\.me\/5571991111111\?text=.*OS%20%233/)));
     expect(m.avisarPronto).not.toHaveBeenCalled();
-    expect(m.solicitarAvisoProntoGrupo).not.toHaveBeenCalled();
     expect(m.ensure).not.toHaveBeenCalled();
-  });
-
-  it("envia uma única solicitação para as duas OS do mesmo cliente", async () => {
-    const user = userEvent.setup();
-    const itens = [ordemPronta(1, 10, "Empresa X", "71991111111"), ordemPronta(2, 10, "Empresa X", "71991111111")];
-    m.buscarEquipamento.mockImplementation(async (id: number) => itens.find((eq) => eq.id === id));
-    m.ensure.mockResolvedValue(true);
-    m.solicitarAvisoProntoGrupo.mockResolvedValue({ estado: "ENVIADA" });
-    render(<Pagina onConcluido={vi.fn()} itens={itens} />);
-    await user.click(screen.getByRole("button", { name: /Avisos por cliente/ }));
-    await user.click(await screen.findByRole("button", { name: "Enviar pelo AutoOS" }));
-    expect(await screen.findByText("Aviso aceito pelo WhatsApp.")).toBeInTheDocument();
-    expect(m.solicitarAvisoProntoGrupo).toHaveBeenCalledExactlyOnceWith({
-      equipamentos: [{ id: 1 }, { id: 2 }], cliente_id: 10, telefone: "(71) 99111-1111",
-    });
-    expect(screen.getByRole("button", { name: "Enviar pelo AutoOS" })).toBeDisabled();
-  });
-
-  it("após falha definitiva oferece Tentar novamente e pede retentativa explícita", async () => {
-    const user = userEvent.setup();
-    const itens = [ordemPronta(1, 10, "Empresa X", "71991111111")];
-    m.buscarEquipamento.mockImplementation(async (id: number) => itens.find((eq) => eq.id === id));
-    m.ensure.mockResolvedValue(true);
-    m.solicitarAvisoProntoGrupo
-      .mockResolvedValueOnce({ estado: "FALHOU", mensagem: "Evolution recusou" })
-      .mockResolvedValueOnce({ estado: "ENVIADA" });
-    render(<Pagina onConcluido={vi.fn()} itens={itens} />);
-    await user.click(screen.getByRole("button", { name: /Avisos por cliente/ }));
-    await user.click(await screen.findByRole("button", { name: "Enviar pelo AutoOS" }));
-    expect(await screen.findByText("Evolution recusou")).toBeInTheDocument();
-    expect(m.solicitarAvisoProntoGrupo.mock.calls[0][0]).not.toHaveProperty("retentar");
-    await user.click(screen.getByRole("button", { name: "Copiar texto" }));
-    expect(await screen.findByText("Texto copiado.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Tentar novamente" }));
-    expect(await screen.findByText("Aviso aceito pelo WhatsApp.")).toBeInTheDocument();
-    expect(m.solicitarAvisoProntoGrupo.mock.calls[1][0]).toMatchObject({ retentar: true });
+    // Sem envio pela API: só copiar o texto ou abrir o wa.me.
+    expect(within(avisos[0]).queryByRole("button", { name: "Enviar pelo AutoOS" })).not.toBeInTheDocument();
+    await user.click(within(avisos[0]).getByRole("button", { name: "Copiar texto" }));
+    expect(await within(avisos[0]).findByText("Texto copiado.")).toBeInTheDocument();
   });
 
   it("atualiza a seleção antes da prévia e exclui OS já entregues", async () => {
@@ -146,6 +113,6 @@ describe("AcoesEmLote", () => {
     render(<Pagina onConcluido={vi.fn()} itens={itens} />);
     await user.click(screen.getByRole("button", { name: /Avisos por cliente/ }));
     await screen.findByText(/Nenhuma OS selecionada/);
-    expect(screen.queryByRole("button", { name: "Enviar pelo AutoOS" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Abrir no WhatsApp/ })).not.toBeInTheDocument();
   });
 });

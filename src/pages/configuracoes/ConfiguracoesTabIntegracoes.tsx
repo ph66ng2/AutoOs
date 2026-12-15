@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Controller, type Control, type SubmitHandler, type UseFormHandleSubmit, type UseFormRegister } from "react-hook-form";
+import { Controller, type Control, type UseFormHandleSubmit, type UseFormRegister } from "react-hook-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
@@ -10,11 +10,10 @@ import { MensagensProntasCard } from "@/components/configuracoes/MensagensPronta
 import { SuporteSlackCard } from "@/components/configuracoes/SuporteSlackCard";
 import { OrigemIntegracao } from "@/components/configuracoes/OrigemIntegracao";
 import type { DetalhesOrigem } from "@/types";
-import type { DestinoSmtp, SmtpFormValues, WhatsappFormValues } from "./configuracoes-shared";
+import type { DestinoSmtp, SmtpFormValues } from "./configuracoes-shared";
 
 export type ConfiguracoesTabIntegracoesProps = {
   canConfigureSmtp: boolean;
-  canConfigureWhatsapp: boolean;
   register: UseFormRegister<SmtpFormValues>;
   handleSubmit: UseFormHandleSubmit<SmtpFormValues>;
   control: Control<SmtpFormValues>;
@@ -32,12 +31,6 @@ export type ConfiguracoesTabIntegracoesProps = {
   senhaNoDestino?: boolean;
   smtpOcupado?: boolean;
   onPromoverSmtp?: () => void | Promise<void>;
-  registerWhatsapp: UseFormRegister<WhatsappFormValues>;
-  handleSubmitWhatsapp: UseFormHandleSubmit<WhatsappFormValues>;
-  onSubmitWhatsapp: SubmitHandler<WhatsappFormValues>;
-  savingWhatsapp: boolean;
-  whatsappStatus: string | null;
-  whatsappHasToken: boolean;
   canConfigurePhotoTunnel: boolean;
   photoTunnelToken: string;
   onPhotoTunnelTokenChange: (value: string) => void;
@@ -49,7 +42,6 @@ export type ConfiguracoesTabIntegracoesProps = {
   photoTunnelPublicHost: string;
   /** Valores salvos do SMTP, para o resumo do cartão. */
   resumoSmtp: { host: string; port: number; use_tls: boolean; from_email: string };
-  whatsappUrl: string;
 };
 
 /** Selo de situação do cartão: configurado ou não (não há registro de envio para dizer "conectado"). */
@@ -86,17 +78,8 @@ function TopoIntegracao({ titulo, descricao, situacao }: { titulo: string; descr
   );
 }
 
-function hostDe(url: string) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-}
-
 export function ConfiguracoesTabIntegracoes({
   canConfigureSmtp,
-  canConfigureWhatsapp,
   register,
   handleSubmit,
   control,
@@ -111,12 +94,6 @@ export function ConfiguracoesTabIntegracoes({
   senhaNoDestino = hasPassword,
   smtpOcupado = false,
   onPromoverSmtp,
-  registerWhatsapp,
-  handleSubmitWhatsapp,
-  onSubmitWhatsapp,
-  savingWhatsapp,
-  whatsappStatus,
-  whatsappHasToken,
   canConfigurePhotoTunnel,
   photoTunnelToken,
   onPhotoTunnelTokenChange,
@@ -127,10 +104,8 @@ export function ConfiguracoesTabIntegracoes({
   photoTunnelEnvOverride,
   photoTunnelPublicHost,
   resumoSmtp,
-  whatsappUrl,
 }: ConfiguracoesTabIntegracoesProps) {
   const [editandoSmtp, setEditandoSmtp] = useState(false);
-  const [editandoWhatsapp, setEditandoWhatsapp] = useState(false);
   const [editandoFotos, setEditandoFotos] = useState(false);
   const fecharSmtp = () => { setEditandoSmtp(false); void handleSmtpEditToggle(false); };
   // A configuração da empresa é a padrão quando este computador consegue gravá-la.
@@ -246,73 +221,6 @@ export function ConfiguracoesTabIntegracoes({
           ) : !canConfigureSmtp && (
             <div className="rounded-lg border border-status-wait/30 bg-status-wait-bg p-4 text-sm text-status-wait">
               O perfil ativo não possui permissão para configurar SMTP. Troque para um perfil com essa permissão para editar este bloco.
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <TopoIntegracao
-          titulo="WhatsApp"
-          descricao="Envio pela API configurada. O token fica no cofre do sistema."
-          situacao={<Situacao ok={whatsappHasToken && Boolean(whatsappUrl)} />}
-        />
-        <CardContent>
-          {canConfigureWhatsapp && !editandoWhatsapp && (
-            <>
-              <LinhaResumo rotulo="Endereço da API" detalhe="Evolution" valor={whatsappUrl ? hostDe(whatsappUrl) : "—"} />
-              {whatsappStatus && <p className="pb-2 text-sm text-muted-foreground">{whatsappStatus}</p>}
-              <Button variant="outline" size="sm" onClick={() => setEditandoWhatsapp(true)}>Editar</Button>
-            </>
-          )}
-          {canConfigureWhatsapp && editandoWhatsapp ? (
-            <form onSubmit={handleSubmitWhatsapp(onSubmitWhatsapp)} className="space-y-4">
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="whatsapp-provider">Provider</Label>
-                  <Input id="whatsapp-provider" readOnly {...registerWhatsapp("provider")} />
-                </div>
-
-                <div className="space-y-2 md:col-span-2">
-                  <Label htmlFor="whatsapp-api-url">API URL</Label>
-                  <Input
-                    id="whatsapp-api-url"
-                    placeholder="http://localhost:8080/message/sendText/minha-instancia"
-                    {...registerWhatsapp("api_url")}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Informe a URL final do endpoint sendText da sua instância Evolution.
-                  </p>
-                </div>
-
-                <div className="space-y-2 md:col-span-2">
-                  <Label htmlFor="whatsapp-token">Token da API</Label>
-                  <Input
-                    id="whatsapp-token"
-                    type="password"
-                    placeholder={whatsappHasToken ? "Token já configurado" : "Digite o token da API"}
-                    {...registerWhatsapp("token")}
-                  />
-                  {whatsappHasToken && (
-                    <p className="text-xs text-muted-foreground">Deixe em branco para manter o token atual.</p>
-                  )}
-                </div>
-              </div>
-
-              {whatsappStatus && (
-                <p className="text-sm text-muted-foreground">{whatsappStatus}</p>
-              )}
-
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setEditandoWhatsapp(false)} disabled={savingWhatsapp}>Fechar</Button>
-                <Button type="submit" disabled={savingWhatsapp}>
-                  {savingWhatsapp ? "Salvando..." : "Salvar configuração"}
-                </Button>
-              </div>
-            </form>
-          ) : !canConfigureWhatsapp && (
-            <div className="rounded-lg border border-status-wait/30 bg-status-wait-bg p-4 text-sm text-status-wait">
-              O perfil ativo não possui permissão para configurar a API de WhatsApp. Troque para um perfil com essa permissão para editar este bloco.
             </div>
           )}
         </CardContent>

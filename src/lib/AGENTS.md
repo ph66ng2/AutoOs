@@ -14,11 +14,10 @@ lib/
 ├── db.ts                   # Tauri invoke wrappers (11k)
 ├── email-service.ts        # SMTP email (15k)
 ├── pdf-service.ts       # jsPDF generation (23k)
-├── whatsapp-service.ts # WhatsApp API (7.6k)
+├── whatsapp-service.ts # Pedidos à fila de WhatsApp
 ├── validations.ts      # Zod schemas (11k)
 ├── sensitive-access.ts # PIN/auth UI (2.6k)
 ├── smtp-config.ts   # SMTP settings (1.8k)
-├── whatsapp-config.ts # WhatsApp config (413 bytes)
 ├── utils.ts         # General utils (2.4k)
 └── utils.test.ts    # Unit tests
 ```
@@ -30,7 +29,7 @@ lib/
 | DB calls | `db.ts` | `invoke()` wrappers |
 | PDF generation | `pdf-service.ts` | jsPDF + autotable |
 | Email sending | `email-service.ts` | SMTP via Rust backend |
-| WhatsApp | `whatsapp-service.ts` | External WhatsApp API |
+| WhatsApp | `whatsapp-service.ts` | Pedidos à fila central (Cloud API da Meta, via `solicitar_envio_whatsapp`) |
 | Form validation | `validations.ts` | Zod schemas for all entities |
 | Sensitive dialog | `sensitive-access.tsx` | PIN entry modal |
 

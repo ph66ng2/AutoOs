@@ -225,7 +225,6 @@ fn main() {
             commands::orcamento_correcao::analisar_correcao_decisao,
             commands::orcamento_correcao::corrigir_decisao_orcamento,
             commands::envio_whatsapp::solicitar_envio_whatsapp,
-            commands::envio_whatsapp::solicitar_aviso_pronto_grupo,
             commands::public_status::obter_link_status_publico,
             commands::public_status::criar_link_status_publico,
             commands::public_status::revogar_link_status_publico,
@@ -319,10 +318,6 @@ fn main() {
             commands::smtp::promover_config_smtp_local,
             commands::smtp::enviar_email,
             commands::smtp::copia_gerencia_da_empresa,
-            // WhatsApp
-            commands::whatsapp::salvar_config_whatsapp,
-            commands::whatsapp::carregar_config_whatsapp,
-            commands::whatsapp::enviar_whatsapp,
             // Storage Config (Supabase)
             commands::storage_config::salvar_config_storage,
             commands::storage_config::carregar_config_storage,

@@ -94,7 +94,6 @@ export function invokeLote(command: string, args?: Record<string, unknown>): { t
       return { tratado: true, valor: structuredClone(eq) };
     }
     case "solicitar_envio_whatsapp":
-    case "enviar_whatsapp":
       registrar(command, args);
       return { tratado: true, valor: { estado: "FALHOU", mensagem: "WhatsApp não configurado (QA)" } };
     case "abrir_url":

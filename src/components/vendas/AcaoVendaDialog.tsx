@@ -295,7 +295,7 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
   const recusaEmail = detalhe?.cliente_receber_email === false;
   const recusaWhatsapp = detalhe?.cliente_receber_whatsapp === false;
   const canal = fase.tipo === "enviar" ? fase.canal : "EMAIL";
-  const rotuloEnvio = canal === "EMAIL" ? "Enviar por e-mail" : canal === "WHATSAPP" ? "Enviar por WhatsApp" : "Gerar e salvar PDF";
+  const rotuloEnvio = canal === "EMAIL" ? "Enviar por e-mail" : canal === "WHATSAPP" ? "Abrir no WhatsApp" : "Gerar e salvar PDF";
   const validadeTexto = detalhe?.validade ? ` · vence ${detalhe.validade.slice(8, 10)}/${detalhe.validade.slice(5, 7)}` : "";
 
   return (
@@ -333,7 +333,7 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
                   marcada={canal === "WHATSAPP"}
                   desabilitada={!telefone}
                   titulo={`WhatsApp para ${destinatario}`}
-                  detalhe={telefone ? `${formatarTelefone(telefone)} · texto do orçamento` : "Sem telefone cadastrado no cliente nem no contato"}
+                  detalhe={telefone ? `${formatarTelefone(telefone)} · abre o WhatsApp com o texto pronto` : "Sem telefone cadastrado no cliente nem no contato"}
                   onEscolher={() => setFase({ tipo: "enviar", canal: "WHATSAPP" })}
                 />
                 {recusaWhatsapp && <p className="rounded-xl bg-status-wait-bg px-4 py-2.5 text-sm text-status-wait">Este cliente pediu para não receber WhatsApp.</p>}

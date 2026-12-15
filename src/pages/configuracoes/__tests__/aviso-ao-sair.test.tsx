@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   podeGerenciarPerfis: false,
   smtpBuscar: vi.fn(),
-  whatsappBuscar: vi.fn(),
   fotosBuscar: vi.fn(),
   obterConfigSuporte: vi.fn(),
   salvarConfigSuporte: vi.fn(),
@@ -23,7 +22,6 @@ vi.mock("@/hooks/useSensitiveAccess", () => ({
   }),
 }));
 vi.mock("@/lib/smtp-config", () => ({ SmtpConfigService: { buscar: m.smtpBuscar, salvar: vi.fn() } }));
-vi.mock("@/lib/whatsapp-config", () => ({ WhatsappConfigService: { buscar: m.whatsappBuscar, salvar: vi.fn() } }));
 vi.mock("@/lib/photo-tunnel-config", () => ({ PhotoTunnelConfigService: { buscar: m.fotosBuscar, salvar: vi.fn() } }));
 vi.mock("@/lib/sensitive-access", () => ({ SensitiveAccessService: { listAuditEvents: m.listarEventosAuditoria, listProfiles: vi.fn(async () => []) } }));
 vi.mock("@/lib/db", () => ({
@@ -70,7 +68,6 @@ describe("Configurações: sair com texto não salvo", () => {
     vi.clearAllMocks();
     m.podeGerenciarPerfis = false;
     m.smtpBuscar.mockResolvedValue({ host: "smtp.empresa.com", port: 465, username: "u", from_name: "Empresa", from_email: "os@empresa.com", use_tls: true, has_password: true });
-    m.whatsappBuscar.mockResolvedValue({ provider: "EVOLUTION", api_url: "https://wa.empresa.com/send", has_token: true });
     m.fotosBuscar.mockResolvedValue({ has_token: false, env_override: false, public_host: "fotos.empresa.com" });
     m.obterConfigSuporte.mockResolvedValue({ canal: "C123", token_neste_computador: true });
   });
@@ -82,7 +79,6 @@ describe("Configurações: sair com texto não salvo", () => {
 
     expect(await screen.findByText("Preferências deste computador")).toBeInTheDocument();
     expect(m.smtpBuscar).not.toHaveBeenCalled();
-    expect(m.whatsappBuscar).not.toHaveBeenCalled();
     expect(m.fotosBuscar).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("tab", { name: "Integrações" }));
@@ -172,23 +168,29 @@ describe("Configurações: sair com texto não salvo", () => {
     await waitFor(() => expect(screen.getByLabelText("ID do canal")).toHaveValue("C123"));
   });
 
-  it("endereço do WhatsApp alterado: trocar de aba pergunta e, confirmado, volta ao salvo", async () => {
+  it("token do túnel de fotos digitado: trocar de aba pergunta e, confirmado, descarta", async () => {
     const user = userEvent.setup();
     montar();
     await abrirIntegracoes(user);
     await user.click(screen.getAllByRole("button", { name: "Editar" })[1]!);
-    const url = screen.getByLabelText("API URL");
-    await user.clear(url);
-    await user.type(url, "https://outro.exemplo/send");
+    await user.type(screen.getByLabelText("Token do túnel Cloudflare"), "token-novo");
 
     await user.click(screen.getByRole("tab", { name: "Geral" }));
     expect(await screen.findByRole("alertdialog")).toHaveTextContent("Sair sem salvar?");
     await user.click(screen.getByRole("button", { name: "Sair sem salvar" }));
     expect(await screen.findByText("Preferências deste computador")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("tab", { name: "Integrações" }));
-    expect(await screen.findByText("wa.empresa.com")).toBeInTheDocument();
+    await abrirIntegracoes(user);
+    expect(screen.queryByLabelText("Token do túnel Cloudflare")).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Geral" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("Integrações não mostra mais configuração de WhatsApp por API local", async () => {
+    const user = userEvent.setup();
+    montar();
+    await abrirIntegracoes(user);
+    expect(screen.queryByLabelText("API URL")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Evolution/)).not.toBeInTheDocument();
   });
 });

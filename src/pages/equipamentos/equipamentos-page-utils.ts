@@ -65,8 +65,9 @@ export function statusExigeAcessoSensivel(
   );
 }
 
+/** A empresa não tem a API oficial do WhatsApp configurada (mensagem de `solicitar_envio_whatsapp`). */
 export function whatsappNaoConfigurado(erro?: string) {
-  return (erro || "").toLowerCase().includes("configure o whatsapp primeiro");
+  return (erro || "").toLowerCase().includes("whatsapp da empresa não está configurado");
 }
 
 export function traduzirErroSalvarEquipamento(erro?: string) {

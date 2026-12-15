@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Ban, Copy, Link2, Loader2, Mail, MessageCircle, QrCode, RefreshCw } from "lucide-react";
+import { Ban, Copy, Link2, Loader2, Mail, QrCode, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { db } from "@/lib/db";
 import { EmailService } from "@/lib/email-service";
 import { resolveRecipient } from "@/lib/recipient-resolver";
-import { WhatsAppService } from "@/lib/whatsapp-service";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { SENSITIVE_PERMISSIONS, type Equipamento, type PublicStatusLinkInfo } from "@/types";
-import { WHATSAPP_AUTOMATICO_DISPONIVEL } from "@/lib/whatsapp-automatico";
 
 type Props = {
   equipamento: Equipamento | null;
@@ -46,10 +44,6 @@ export function PublicStatusLinkDialog({ equipamento, open, onOpenChange }: Prop
   const [error, setError] = useState<string | null>(null);
   const recipientEmail = useMemo(
     () => equipamento ? resolveRecipient(equipamento, "email") : null,
-    [equipamento],
-  );
-  const recipientPhone = useMemo(
-    () => equipamento ? resolveRecipient(equipamento, "telefone") : null,
     [equipamento],
   );
 
@@ -165,26 +159,6 @@ export function PublicStatusLinkDialog({ equipamento, open, onOpenChange }: Prop
     }
   }
 
-  async function sendWhatsApp() {
-    if (!equipamento || !linkUrl) return;
-    const allowed = await ensureSensitiveAccess({
-      title: "Enviar acompanhamento por WhatsApp",
-      description: "Confirme o acesso para enviar o link de consulta ao contato cadastrado.",
-    });
-    if (!allowed) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await WhatsAppService.enviarLinkStatusPublico(equipamento, linkUrl);
-      if (result.sucesso) toast.success("Link enviado por WhatsApp.");
-      else setError(result.erro || "Falha ao enviar o WhatsApp.");
-    } catch (cause) {
-      setError(typeof cause === "string" ? cause : "Falha ao enviar o WhatsApp.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const hasActiveLink = linkInfo?.status === "ativo";
   const needsRotationConfirmation = pendingAction === "rotacionar";
   const needsRevocationConfirmation = pendingAction === "revogar";
@@ -258,27 +232,12 @@ export function PublicStatusLinkDialog({ equipamento, open, onOpenChange }: Prop
                   </div>
                 )}
 
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <Button variant="outline" disabled={busy || !recipientEmail?.endereco} onClick={() => void sendEmail()}>
-                    <Mail className="mr-2 h-4 w-4" /> Enviar por email
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={busy || !recipientPhone?.endereco || !WHATSAPP_AUTOMATICO_DISPONIVEL}
-                    title={WHATSAPP_AUTOMATICO_DISPONIVEL ? undefined : "O envio automático por WhatsApp ainda não está disponível."}
-                    onClick={() => void sendWhatsApp()}
-                  >
-                    <MessageCircle className="mr-2 h-4 w-4" /> Enviar por WhatsApp
-                  </Button>
-                </div>
+                <Button className="w-full" variant="outline" disabled={busy || !recipientEmail?.endereco} onClick={() => void sendEmail()}>
+                  <Mail className="mr-2 h-4 w-4" /> Enviar por email
+                </Button>
                 <p className="text-xs text-muted-foreground">
-                  {recipientEmail?.endereco ? `Email: ${recipientEmail.endereco}` : "Sem email cadastrado."} {recipientPhone?.endereco ? `· WhatsApp: ${recipientPhone.endereco}` : "· Sem telefone cadastrado."}
+                  {recipientEmail?.endereco ? `Email: ${recipientEmail.endereco}` : "Sem email cadastrado."} Para o WhatsApp, copie o link acima.
                 </p>
-                {!WHATSAPP_AUTOMATICO_DISPONIVEL && (
-                  <p className="text-xs text-muted-foreground">
-                    O envio automático por WhatsApp ainda não está disponível. Copie o link acima para enviar à mão.
-                  </p>
-                )}
                 <p className="text-xs text-muted-foreground">Os históricos registram o canal e o resultado, sem guardar o token do link.</p>
               </div>
             )}

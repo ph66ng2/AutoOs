@@ -873,22 +873,6 @@ export interface SmtpConfigCompleta extends SmtpConfig {
   computador?: SmtpConfig | null;
 }
 
-export const WHATSAPP_PROVIDERS = {
-  EVOLUTION: "EVOLUTION",
-} as const;
-
-export type WhatsappProvider = (typeof WHATSAPP_PROVIDERS)[keyof typeof WHATSAPP_PROVIDERS];
-
-export interface WhatsappConfig {
-  provider: WhatsappProvider;
-  api_url: string;
-  has_token?: boolean;
-}
-
-export interface WhatsappConfigInput extends WhatsappConfig {
-  token?: string;
-}
-
 export interface PhotoTunnelConfig {
   has_token?: boolean;
   env_override?: boolean;

@@ -12,14 +12,11 @@ use chrono::Utc;
 use commands::auth;
 use commands::smtp;
 use commands::suporte::{self, ConfigSuporteInput};
-use commands::types::{
-    EmailAttachmentInput, EmailSendInput, SmtpConfigInput, WhatsappConfigInput, WhatsappSendInput,
-};
+use commands::types::{EmailAttachmentInput, EmailSendInput, SmtpConfigInput};
 use commands::util;
-use commands::whatsapp;
 use keyring::Entry;
 use sqlx::PgPool;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -27,7 +24,6 @@ use std::time::Duration;
 
 const KEYRING_SERVICE: &str = "autoos";
 const SMTP_KEYRING_USER: &str = "smtp_config";
-const WHATSAPP_KEYRING_USER: &str = "whatsapp_config";
 const SLACK_KEYRING_USER: &str = "suporte_slack_token";
 const PROFILE_KEYRING_PREFIX: &str = "sensitive_access_profile_";
 const PIN: &str = "2468";
@@ -35,7 +31,6 @@ const PIN: &str = "2468";
 #[derive(Clone, Default)]
 struct KeyringBackup {
     smtp: Option<String>,
-    whatsapp: Option<String>,
     slack: Option<String>,
 }
 
@@ -45,12 +40,6 @@ struct CleanupState {
     profile_id: Option<i32>,
     empresa_id: Option<i32>,
     keyring_backup: KeyringBackup,
-}
-
-#[derive(Clone, Debug, Default)]
-struct HttpCapture {
-    headers: String,
-    body: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,7 +75,6 @@ async fn main() -> Result<()> {
             .map_err(|error| anyhow!("failed to authenticate temp profile: {}", error))?;
 
         let (smtp_port, _smtp_capture, smtp_handle) = start_fake_smtp_server()?;
-        let (http_url, http_capture, http_handle) = start_fake_whatsapp_server()?;
 
         smtp::salvar_config_smtp(SmtpConfigInput {
             host: "127.0.0.1".to_string(),
@@ -101,16 +89,8 @@ async fn main() -> Result<()> {
         .await
         .map_err(|error| anyhow!("failed to save smtp config: {}", error))?;
 
-        whatsapp::salvar_config_whatsapp(WhatsappConfigInput {
-            provider: "EVOLUTION".to_string(),
-            api_url: http_url.clone(),
-            token: Some("token-123".to_string()),
-        })
-        .await
-        .map_err(|error| anyhow!("failed to save whatsapp config: {}", error))?;
-
-        // Um perfil operacional sem permissões sensíveis pode enviar pelos
-        // canais configurados, mas não pode consultar suas configurações.
+        // Um perfil operacional sem permissões sensíveis pode enviar pelo
+        // SMTP configurado, mas não pode consultar a configuração.
         sqlx::query("UPDATE security_profiles SET permissions = $1, atualizado_em = NOW() WHERE id = $2")
             .bind("[]")
             .bind(profile_id)
@@ -125,16 +105,6 @@ async fn main() -> Result<()> {
         if smtp::carregar_config_smtp().await.is_ok() {
             return Err(anyhow!("operator unexpectedly accessed smtp configuration"));
         }
-        if whatsapp::carregar_config_whatsapp().await.is_ok() {
-            return Err(anyhow!("operator unexpectedly accessed whatsapp configuration"));
-        }
-
-        whatsapp::enviar_whatsapp(WhatsappSendInput {
-            contato: "5511999999999".to_string(),
-            mensagem: "P1 communication integration over controlled HTTP".to_string(),
-        })
-        .await
-        .map_err(|error| anyhow!("failed to send whatsapp message: {}", error))?;
 
         let source_name = format!("p1-order-source-{}.pdf", profile_id);
         let attachment_name = format!("p1-order-attachment-{}.pdf", profile_id);
@@ -179,30 +149,12 @@ async fn main() -> Result<()> {
         let smtp_result = smtp_handle
             .join()
             .map_err(|_| anyhow!("fake smtp thread panicked"))??;
-        let http_result = http_handle
-            .join()
-            .map_err(|_| anyhow!("fake whatsapp thread panicked"))??;
-
-        let http_snapshot = http_capture
-            .lock()
-            .map_err(|_| anyhow!("failed to read whatsapp capture"))?
-            .clone();
 
         if !smtp_result.raw_message.contains("Subject: P1 Communication Integration")
             || !smtp_result.raw_message.contains("Body from controlled SMTP integration")
             || !smtp_result.raw_message.contains(&attachment_name)
         {
             return Err(anyhow!("smtp capture missing expected subject/body/PDF attachment"));
-        }
-
-        if !http_result.body.contains("\"number\":\"5511999999999\"")
-            || !http_result.body.contains("P1 communication integration over controlled HTTP")
-        {
-            return Err(anyhow!("whatsapp capture missing expected payload"));
-        }
-
-        if !http_snapshot.headers.to_ascii_lowercase().contains("apikey: token-123") {
-            return Err(anyhow!("whatsapp request missing apikey header"));
         }
 
         let events: Vec<String> = sqlx::query_scalar(
@@ -217,12 +169,7 @@ async fn main() -> Result<()> {
         .await
         .context("failed to fetch communication audit events")?;
 
-        for expected in [
-            "SMTP_CONFIG_SAVED",
-            "WHATSAPP_CONFIG_SAVED",
-            "EMAIL_SENT",
-            "WHATSAPP_SENT",
-        ] {
+        for expected in ["SMTP_CONFIG_SAVED", "EMAIL_SENT"] {
             if !events.iter().any(|event| event == expected) {
                 return Err(anyhow!("missing audit event {}", expected));
             }
@@ -231,7 +178,6 @@ async fn main() -> Result<()> {
         cenario_smtp_da_empresa(&pool, empresa_id, profile_id).await?;
 
         println!("P1_COMM_SMTP_MESSAGE_OK=ok");
-        println!("P1_COMM_WHATSAPP_REQUEST_OK=ok");
         println!("P1_COMM_AUDIT_OK=ok");
         println!("P1_COMM_OK");
 
@@ -730,14 +676,12 @@ async fn cleanup_state(pool: &PgPool, cleanup: CleanupState) -> Result<()> {
 fn backup_channel_keyring() -> Result<KeyringBackup> {
     Ok(KeyringBackup {
         smtp: read_keyring_password(SMTP_KEYRING_USER)?,
-        whatsapp: read_keyring_password(WHATSAPP_KEYRING_USER)?,
         slack: read_keyring_password(SLACK_KEYRING_USER)?,
     })
 }
 
 fn restore_channel_keyring(backup: &KeyringBackup) -> Result<()> {
     restore_keyring_password(SMTP_KEYRING_USER, backup.smtp.as_deref())?;
-    restore_keyring_password(WHATSAPP_KEYRING_USER, backup.whatsapp.as_deref())?;
     restore_keyring_password(SLACK_KEYRING_USER, backup.slack.as_deref())?;
     Ok(())
 }
@@ -855,83 +799,4 @@ fn write_smtp_line(stream: &mut TcpStream, line: &str) -> Result<()> {
         .write_all(format!("{}\r\n", line).as_bytes())
         .context("failed to write fake smtp line")?;
     Ok(())
-}
-
-fn start_fake_whatsapp_server() -> Result<(String, Arc<Mutex<HttpCapture>>, JoinHandle<Result<HttpCapture>>)> {
-    let listener = TcpListener::bind("127.0.0.1:0").context("failed to bind fake whatsapp server")?;
-    let port = listener.local_addr().context("failed to read fake whatsapp addr")?.port();
-    let capture = Arc::new(Mutex::new(HttpCapture::default()));
-    let capture_for_thread = Arc::clone(&capture);
-
-    let handle = thread::spawn(move || -> Result<HttpCapture> {
-        let (mut stream, _) = listener.accept().context("failed to accept fake whatsapp connection")?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(15)))
-            .context("failed to set fake whatsapp read timeout")?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(15)))
-            .context("failed to set fake whatsapp write timeout")?;
-
-        let mut buffer = Vec::new();
-        let mut chunk = [0_u8; 1024];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => {
-                    buffer.extend_from_slice(&chunk[..read]);
-                    if let Some((header_end, content_length)) = parse_http_header(&buffer) {
-                        let total = header_end + content_length;
-                        if buffer.len() >= total {
-                            break;
-                        }
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Err(anyhow!("failed to read fake whatsapp request: {}", error)),
-            }
-        }
-
-        let request = String::from_utf8_lossy(&buffer).to_string();
-        let (header_end, content_length) = parse_http_header(&buffer)
-            .ok_or_else(|| anyhow!("failed to parse fake whatsapp request headers"))?;
-        let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-        let body_bytes = &buffer[header_end..header_end + content_length];
-        let body = String::from_utf8_lossy(body_bytes).to_string();
-
-        stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}",
-            )
-            .context("failed to write fake whatsapp response")?;
-
-        let snapshot = HttpCapture { headers, body };
-        if let Ok(mut guard) = capture_for_thread.lock() {
-            *guard = snapshot.clone();
-        }
-        let _ = request;
-        Ok(snapshot)
-    });
-
-    Ok((format!("http://127.0.0.1:{}/send", port), capture, handle))
-}
-
-fn parse_http_header(buffer: &[u8]) -> Option<(usize, usize)> {
-    let marker = b"\r\n\r\n";
-    let header_pos = buffer.windows(marker.len()).position(|window| window == marker)?;
-    let header_end = header_pos + marker.len();
-    let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-    let content_length = headers
-        .lines()
-        .find_map(|line| {
-            let mut parts = line.splitn(2, ':');
-            let key = parts.next()?.trim();
-            let value = parts.next()?.trim();
-            if key.eq_ignore_ascii_case("content-length") {
-                value.parse::<usize>().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0);
-    Some((header_end, content_length))
 }

@@ -113,7 +113,7 @@ export function useAcoesOrcamentoInsumos({
     }
     const falha = await executar(
       () => db.marcarOrcamentoInsumosEnviado(detalhe.id, detalhe.atualizado_em, canal),
-      canal === "EMAIL" ? "Orçamento enviado por e-mail." : "Orçamento enviado por WhatsApp.",
+      canal === "EMAIL" ? "Orçamento enviado por e-mail." : "WhatsApp aberto com o orçamento. Marcado como enviado.",
       "Marcar como enviado",
     );
     if (falha) {

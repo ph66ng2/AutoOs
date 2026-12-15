@@ -430,31 +430,6 @@ pub struct EmailSendInput {
     pub anexos: Option<Vec<EmailAttachmentInput>>,
 }
 
-/// Input para configurar o provider de WhatsApp.
-#[derive(Debug, Deserialize, Default)]
-#[serde(default)]
-pub struct WhatsappConfigInput {
-    pub provider: String,
-    pub api_url: String,
-    pub token: Option<String>,
-}
-
-/// Configuração de WhatsApp retornada ao frontend (sem token).
-#[derive(Debug, Serialize)]
-pub struct WhatsappConfigResponse {
-    pub provider: String,
-    pub api_url: String,
-    pub has_token: bool,
-}
-
-/// Configuração de WhatsApp armazenada no keyring.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct WhatsappConfigStored {
-    pub provider: String,
-    pub api_url: String,
-    pub token: String,
-}
-
 /// Configuração do Supabase armazenada no keyring.
 /// Espelha `SupabaseStorageConfig` do frontend (types/index.ts:666).
 #[derive(Debug, Serialize, Deserialize)]
@@ -463,13 +438,6 @@ pub struct SupabaseStorageConfig {
     pub supabase_service_key: String,
     #[serde(default)]
     pub empresa_id: Option<String>,
-}
-
-/// Input para envio de mensagem de WhatsApp via provider HTTP.
-#[derive(Debug, Deserialize)]
-pub struct WhatsappSendInput {
-    pub contato: String,
-    pub mensagem: String,
 }
 
 // ═══════════════════════════════════════════════════════════
