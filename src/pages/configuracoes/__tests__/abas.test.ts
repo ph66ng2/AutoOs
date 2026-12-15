@@ -3,7 +3,7 @@ import { abasConfiguracoes } from "../abas";
 
 describe("abasConfiguracoes", () => {
   it("só portal: mostra a aba Portal do Cliente, esconde Integrações e admin e abre em Geral", () => {
-    const abas = abasConfiguracoes({ smtp: false, whatsapp: false, portal: true, admin: false });
+    const abas = abasConfiguracoes({ smtp: false, portal: true, admin: false });
 
     expect(abas.portal).toBe(true);
     expect(abas.integracoes).toBe(false);
@@ -12,7 +12,7 @@ describe("abasConfiguracoes", () => {
   });
 
   it("comunicação + portal + admin: mostra as três e abre em Geral", () => {
-    const abas = abasConfiguracoes({ smtp: true, whatsapp: true, portal: true, admin: true });
+    const abas = abasConfiguracoes({ smtp: true, portal: true, admin: true });
 
     expect(abas.integracoes).toBe(true);
     expect(abas.portal).toBe(true);
@@ -21,7 +21,7 @@ describe("abasConfiguracoes", () => {
   });
 
   it("só admin: esconde Integrações e abre em Geral", () => {
-    const abas = abasConfiguracoes({ smtp: false, whatsapp: false, portal: false, admin: true });
+    const abas = abasConfiguracoes({ smtp: false, portal: false, admin: true });
 
     expect(abas.integracoes).toBe(false);
     expect(abas.admin).toBe(true);
@@ -29,7 +29,7 @@ describe("abasConfiguracoes", () => {
   });
 
   it("sem permissão nenhuma: só a Geral", () => {
-    const abas = abasConfiguracoes({ smtp: false, whatsapp: false, portal: false, admin: false });
+    const abas = abasConfiguracoes({ smtp: false, portal: false, admin: false });
 
     expect(abas.integracoes).toBe(false);
     expect(abas.portal).toBe(false);
@@ -38,7 +38,7 @@ describe("abasConfiguracoes", () => {
   });
 
   it("smtp + admin: mostra Integrações e admin", () => {
-    const abas = abasConfiguracoes({ smtp: true, whatsapp: false, portal: false, admin: true });
+    const abas = abasConfiguracoes({ smtp: true, portal: false, admin: true });
 
     expect(abas.integracoes).toBe(true);
     expect(abas.admin).toBe(true);

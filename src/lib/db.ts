@@ -563,10 +563,6 @@ export const db = {
     return resultado;
   },
 
-  async solicitarAvisoProntoGrupo(input: { equipamentos: { id: number; atualizado_em?: string }[]; cliente_id: number; telefone: string; retentar?: boolean }): Promise<ResultadoEnvioWhatsapp> {
-    return invoke<ResultadoEnvioWhatsapp>("solicitar_aviso_pronto_grupo", { input });
-  },
-
   async marcarSolicitacaoOrcamentoTratada(solicitacaoId: number): Promise<boolean> {
     return invoke<boolean>("marcar_solicitacao_orcamento_tratada", { solicitacaoId });
   },
@@ -825,11 +821,6 @@ export const db = {
   /** Envio direto de e-mail (SMTP configurado) → Rust: enviar_email */
   async enviarEmail(input: EmailSendRequest): Promise<void> {
     return invoke<void>("enviar_email", { input });
-  },
-
-  /** Envio direto de WhatsApp (API configurada) → Rust: enviar_whatsapp */
-  async enviarWhatsapp(contato: string, mensagem: string): Promise<void> {
-    return invoke<void>("enviar_whatsapp", { input: { contato, mensagem } });
   },
 
   // ─── Serviços de Catálogo ─────────────────────────────

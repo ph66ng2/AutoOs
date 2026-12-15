@@ -265,12 +265,12 @@ describe("AcaoVendaDialog: casos da antiga janela do orçamento", () => {
     expect(PdfService.construirOrcamentoInsumos).toHaveBeenCalledWith(expect.objectContaining({ numero_exibicao: "OI-34" }));
   });
 
-  it("WhatsApp enviado marca pelo canal WHATSAPP", async () => {
+  it("WhatsApp aberto marca pelo canal WHATSAPP", async () => {
     mocks.enviarWhatsapp.mockResolvedValue({ sucesso: true });
     mocks.db.marcarOrcamentoInsumosEnviado.mockResolvedValue(venda("ENVIADO"));
     abrir("whatsapp", "RASCUNHO");
     expect(await screen.findByRole("radio", { name: /WhatsApp para Lúcia Costa/ })).toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: "Enviar por WhatsApp" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir no WhatsApp" }));
     await waitFor(() => expect(mocks.db.marcarOrcamentoInsumosEnviado).toHaveBeenCalledWith(34, "token-RASCUNHO", "WHATSAPP"));
   });
 

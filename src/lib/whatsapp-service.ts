@@ -1,14 +1,14 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
- * ║  lib/whatsapp-service.ts — Serviço de WhatsApp por API      ║
+ * ║  lib/whatsapp-service.ts — Pedidos de envio de WhatsApp      ║
  * ╠══════════════════════════════════════════════════════════════╣
  * ║  Orçamento, decisão e "pronto" pedem o envio ao backend por  ║
- * ║  `solicitar_envio_whatsapp` (fila com tentativas e histórico);║
- * ║  o texto é montado lá. O link de acompanhamento ainda usa o  ║
- * ║  envio direto, porque o token só existe na tela.             ║
+ * ║  `solicitar_envio_whatsapp` (fila central com tentativas e   ║
+ * ║  histórico); o texto é montado lá e quem envia é o           ║
+ * ║  processador central, pela API oficial da Meta.              ║
  * ║                                                              ║
  * ║  DEPENDE DE:                                                 ║
- * ║  - lib/db.ts (solicitarEnvioWhatsapp, registrarComunicacao)  ║
+ * ║  - lib/db.ts (solicitarEnvioWhatsapp)                        ║
  * ║  - types/index.ts (Equipamento, Verificacao)                 ║
  * ║                                                              ║
  * ║  USADO POR:                                                  ║
@@ -17,82 +17,16 @@
  * ╚══════════════════════════════════════════════════════════════╝
  */
 
-import { invoke } from "@tauri-apps/api/core";
 import { db } from "@/lib/db";
 import type {
-  Comunicacao,
   Equipamento,
   EstadoEnvioWhatsapp,
   ResultadoEnvioWhatsapp,
   TipoEnvioWhatsapp,
   Verificacao,
 } from "@/types";
-import { resolveRecipient } from "@/lib/recipient-resolver";
-
-async function registrarComunicacaoSegura(comunicacao: Omit<Comunicacao, "id">) {
-  try {
-    await db.registrarComunicacao(comunicacao);
-  } catch (error) {
-    console.error("[WhatsAppService] Falha ao registrar comunicação:", error);
-  }
-}
-
-/** Adiciona DDI 55 (Brasil) se não presente. Remove caracteres não-numéricos */
-export function formatarTelefone(telefone: string): string {
-  const numeros = telefone.replace(/\D/g, "");
-  // Pelo tamanho, não pelo prefixo: DDD 55 (RS) com 10/11 dígitos ainda precisa do DDI.
-  const normalizado = numeros.startsWith("55") && numeros.length >= 12 ? numeros : "55" + numeros;
-  if (normalizado.length < 12) {
-    throw new Error("Telefone do cliente inválido para envio de WhatsApp");
-  }
-
-  return normalizado;
-}
 
 export const WhatsAppService = {
-  /** Envia o link de acompanhamento e registra apenas o resultado, nunca o token. */
-  async enviarLinkStatusPublico(equipamento: Equipamento, url: string) {
-    const recipient = resolveRecipient(equipamento, "telefone");
-    if (!recipient.endereco) {
-      return { sucesso: false, erro: "Não há telefone cadastrado para este atendimento." };
-    }
-
-    const mensagem = `Olá, ${recipient.nome}! Acompanhe a etapa atual do atendimento do seu equipamento ${equipamento.marca} ${equipamento.modelo} pelo link seguro: ${url}\n\nEste link permite apenas consultar o andamento e não aprova orçamento nem altera dados.\n\nBMI TAG`;
-    const logMessage = "Link público de acompanhamento enviado. O token foi omitido do histórico interno.";
-    let telefone = recipient.endereco;
-
-    try {
-      telefone = formatarTelefone(recipient.endereco);
-      await invoke<void>("enviar_whatsapp", {
-        input: { contato: telefone, mensagem },
-      });
-      await registrarComunicacaoSegura({
-        equipamento_id: equipamento.id!,
-        tipo: "STATUS_PUBLICO",
-        canal: "WHATSAPP",
-        destinatario: recipient.nome,
-        contato: telefone,
-        mensagem: logMessage,
-        enviado: true,
-        data_envio: new Date().toISOString(),
-      });
-      return { sucesso: true };
-    } catch (error: any) {
-      const erroMsg = typeof error === "string" ? error : (error?.message || "Falha ao enviar o link por WhatsApp.");
-      await registrarComunicacaoSegura({
-        equipamento_id: equipamento.id!,
-        tipo: "STATUS_PUBLICO",
-        canal: "WHATSAPP",
-        destinatario: recipient.nome,
-        contato: telefone,
-        mensagem: logMessage,
-        enviado: false,
-        erro: erroMsg,
-      });
-      return { sucesso: false, erro: erroMsg };
-    }
-  },
-
   /**
    * Pede ao backend o envio de um evento. A tela não monta nem transmite o texto: o backend
    * busca os dados atualizados, congela o orçamento, escolhe a mensagem, evita duplicidade e

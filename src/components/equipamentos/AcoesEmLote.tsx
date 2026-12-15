@@ -208,10 +208,6 @@ export function AcoesEmLote({
         onAbertoChange={(aberto) => { if (!aberto) setAvisosSelecionados(null); }}
         selecionados={avisosSelecionados ?? []}
         onErro={(erro) => showError("Equipamentos", "Abrir o WhatsApp", erro)}
-        onAutorizar={() => ensureSensitiveAccess({
-          title: "Enviar aviso por cliente",
-          description: "Informe o PIN para enviar uma mensagem com as OS selecionadas deste cliente.",
-        })}
       />
     </div>
     )}

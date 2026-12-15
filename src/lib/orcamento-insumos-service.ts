@@ -1,8 +1,8 @@
 /**
  * Envio do orçamento de insumos (OI-<n>) por e-mail e WhatsApp.
  *
- * Reaproveita o SMTP e a API de WhatsApp já configurados (`enviar_email` / `enviar_whatsapp`)
- * e o PDF do `PdfService`. O texto é próprio do orçamento de insumos. O histórico de
+ * O e-mail usa o SMTP já configurado (`enviar_email`) e o PDF do `PdfService`. O WhatsApp abre
+ * o `wa.me` com o texto pronto e a pessoa aperta enviar; nada sai por API. O texto é próprio do orçamento de insumos. O histórico de
  * comunicações (`comunicacoes`) é por equipamento e a venda avulsa não tem equipamento, então
  * o registro do envio fica no próprio orçamento (status ENVIADO, `enviado_em`) e na auditoria.
  *
@@ -20,7 +20,7 @@ import {
   telefoneDestinatario,
 } from "@/lib/orcamento-insumos";
 import { PdfService, type PdfArtifact } from "@/lib/pdf-service";
-import { formatarTelefone as formatarTelefoneWhatsapp } from "@/lib/whatsapp-service";
+import { montarLinkWhatsapp } from "@/lib/contato-cliente";
 import type { EmailSendRequest, OrcamentoInsumosDetalhe } from "@/types";
 
 export interface ResultadoEnvioOrcamentoInsumos {
@@ -64,20 +64,21 @@ export const OrcamentoInsumosService = {
     }
   },
 
-  /** Envia a mensagem de texto por WhatsApp ao telefone do contato (ou do cliente). */
+  /** Abre o WhatsApp (wa.me) com o texto do orçamento para o telefone do contato (ou do cliente). */
   async enviarWhatsapp(orcamento: OrcamentoInsumosDetalhe): Promise<ResultadoEnvioOrcamentoInsumos> {
     const telefone = telefoneDestinatario(orcamento);
     if (!telefone) {
       return { sucesso: false, erro: "O cliente e o contato não têm telefone cadastrado." };
     }
+    const link = montarLinkWhatsapp(telefone, montarMensagemWhatsappOrcamentoInsumos(orcamento));
+    if (!link) {
+      return { sucesso: false, erro: "O telefone cadastrado não é um celular válido para o WhatsApp." };
+    }
     try {
-      await db.enviarWhatsapp(
-        formatarTelefoneWhatsapp(telefone),
-        montarMensagemWhatsappOrcamentoInsumos(orcamento),
-      );
+      await db.abrirUrl(link);
       return { sucesso: true };
     } catch (error) {
-      return { sucesso: false, erro: mensagemDeErro(error, "Falha ao enviar o orçamento por WhatsApp.") };
+      return { sucesso: false, erro: mensagemDeErro(error, "Não foi possível abrir o WhatsApp.") };
     }
   },
 };

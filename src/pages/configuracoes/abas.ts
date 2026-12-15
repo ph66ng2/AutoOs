@@ -2,7 +2,6 @@ export type AbaConfiguracoesId = "geral" | "smtp" | "portal" | "infra" | "segura
 
 export type PermissoesAbasConfiguracoes = {
   smtp: boolean;
-  whatsapp: boolean;
   portal: boolean;
   admin: boolean;
 };
@@ -12,16 +11,16 @@ export const ABAS_CONFIGURACOES: AbaConfiguracoesId[] = ["geral", "smtp", "porta
 
 /**
  * Geral (deste computador) é aberta a qualquer perfil e é a aba inicial.
- * Integrações (SMTP, WhatsApp, túnel de fotos) e Portal do Cliente são abas separadas:
+ * Integrações (SMTP, túnel de fotos, Slack, mensagens prontas) e Portal do Cliente são abas separadas:
  * o portal tem permissão própria (gerenciar acessos) e não fica mais no fim de Integrações.
  */
-export function abasConfiguracoes({ smtp, whatsapp, portal, admin }: PermissoesAbasConfiguracoes): {
+export function abasConfiguracoes({ smtp, portal, admin }: PermissoesAbasConfiguracoes): {
   integracoes: boolean;
   portal: boolean;
   admin: boolean;
   inicial: AbaConfiguracoesId;
 } {
-  const integracoes = smtp || whatsapp;
+  const integracoes = smtp;
 
   return {
     integracoes,

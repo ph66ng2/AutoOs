@@ -3,13 +3,13 @@ import type { OrcamentoInsumosDetalhe } from "@/types";
 
 const mocks = vi.hoisted(() => ({
   enviarEmail: vi.fn(),
-  enviarWhatsapp: vi.fn(),
+  abrirUrl: vi.fn(),
   construir: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/db", () => ({
-  db: { enviarEmail: mocks.enviarEmail, enviarWhatsapp: mocks.enviarWhatsapp },
+  db: { enviarEmail: mocks.enviarEmail, abrirUrl: mocks.abrirUrl },
 }));
 vi.mock("@/lib/pdf-service", () => ({
   PdfService: { construirOrcamentoInsumos: mocks.construir },
@@ -99,32 +99,34 @@ describe("OrcamentoInsumosService.enviarEmail", () => {
 describe("OrcamentoInsumosService.enviarWhatsapp", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.enviarWhatsapp.mockResolvedValue(undefined);
+    mocks.abrirUrl.mockResolvedValue(undefined);
   });
 
-  it("envia o texto do orçamento ao telefone com DDI 55", async () => {
+  it("abre o wa.me com o texto do orçamento para o telefone com DDI 55", async () => {
     const resultado = await OrcamentoInsumosService.enviarWhatsapp(orcamento());
     expect(resultado).toEqual({ sucesso: true });
-    const [telefone, mensagem] = mocks.enviarWhatsapp.mock.calls[0];
-    expect(telefone).toBe("5571999990000");
+    const url = new URL(mocks.abrirUrl.mock.calls[0][0]);
+    expect(`${url.origin}${url.pathname}`).toBe("https://wa.me/5571999990000");
+    const mensagem = url.searchParams.get("text");
     expect(mensagem).toContain("orçamento de insumos OI-12");
     expect(mensagem).toContain("- 4x Etiqueta 100x50");
   });
 
-  it("não tenta enviar sem telefone", async () => {
+  it("não abre o WhatsApp sem telefone", async () => {
     const resultado = await OrcamentoInsumosService.enviarWhatsapp(orcamento({ cliente_telefone: null }));
     expect(resultado.sucesso).toBe(false);
-    expect(mocks.enviarWhatsapp).not.toHaveBeenCalled();
+    expect(mocks.abrirUrl).not.toHaveBeenCalled();
   });
 
   it("recusa telefone curto demais", async () => {
     const resultado = await OrcamentoInsumosService.enviarWhatsapp(orcamento({ cliente_telefone: "1234" }));
     expect(resultado.sucesso).toBe(false);
-    expect(resultado.erro).toMatch(/inválido/i);
+    expect(resultado.erro).toMatch(/válido/i);
+    expect(mocks.abrirUrl).not.toHaveBeenCalled();
   });
 
-  it("devolve a falha da API", async () => {
-    mocks.enviarWhatsapp.mockRejectedValue(new Error("API fora do ar"));
-    expect(await OrcamentoInsumosService.enviarWhatsapp(orcamento())).toEqual({ sucesso: false, erro: "API fora do ar" });
+  it("devolve a falha ao abrir o WhatsApp", async () => {
+    mocks.abrirUrl.mockRejectedValue(new Error("navegador indisponível"));
+    expect(await OrcamentoInsumosService.enviarWhatsapp(orcamento())).toEqual({ sucesso: false, erro: "navegador indisponível" });
   });
 });

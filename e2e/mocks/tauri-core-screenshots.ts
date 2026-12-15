@@ -263,7 +263,6 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
         },
       } as T;
     case "carregar_config_smtp":
-    case "carregar_config_whatsapp":
     case "carregar_config_photo_tunnel":
     case "carregar_config_banco":
     case "obter_config_banco_atual":

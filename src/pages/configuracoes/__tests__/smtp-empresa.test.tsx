@@ -9,7 +9,6 @@ const m = vi.hoisted(() => ({
   smtpSalvar: vi.fn(),
   smtpSalvarDaEmpresa: vi.fn(),
   smtpPromover: vi.fn(),
-  whatsappBuscar: vi.fn(),
   fotosBuscar: vi.fn(),
   obterConfigSuporte: vi.fn(),
   salvarConfigSuporte: vi.fn(),
@@ -33,7 +32,6 @@ vi.mock("@/lib/smtp-config", () => ({
     promoverDesteComputador: m.smtpPromover,
   },
 }));
-vi.mock("@/lib/whatsapp-config", () => ({ WhatsappConfigService: { buscar: m.whatsappBuscar, salvar: vi.fn() } }));
 vi.mock("@/lib/photo-tunnel-config", () => ({ PhotoTunnelConfigService: { buscar: m.fotosBuscar, salvar: vi.fn() } }));
 vi.mock("@/lib/sensitive-access", () => ({ SensitiveAccessService: { listAuditEvents: m.listarEventosAuditoria, listProfiles: vi.fn(async () => []) } }));
 vi.mock("@/lib/db", () => ({
@@ -93,7 +91,6 @@ describe("Configurações › SMTP da empresa", () => {
     m.smtpBuscar.mockResolvedValue({ ...EMPRESA, detalhes_origem: DETALHES, empresa: EMPRESA, computador: COMPUTADOR });
     m.smtpSalvarDaEmpresa.mockResolvedValue({ ...EMPRESA, detalhes_origem: DETALHES, empresa: EMPRESA, computador: COMPUTADOR });
     m.smtpPromover.mockResolvedValue({ ...COMPUTADOR, detalhes_origem: DETALHES, empresa: COMPUTADOR, computador: COMPUTADOR });
-    m.whatsappBuscar.mockResolvedValue({ provider: "EVOLUTION", api_url: "", has_token: false });
     m.fotosBuscar.mockResolvedValue({ has_token: false, env_override: false, public_host: "fotos.empresa.com" });
     m.obterConfigSuporte.mockResolvedValue({ canal: "C123", token_neste_computador: true });
   });

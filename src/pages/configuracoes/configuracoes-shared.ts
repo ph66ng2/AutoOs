@@ -11,12 +11,6 @@ export interface SmtpFormValues {
 /** Onde o formulário de SMTP grava: configuração da empresa ou cofre deste computador. */
 export type DestinoSmtp = "empresa" | "computador";
 
-export interface WhatsappFormValues {
-  provider: string;
-  api_url: string;
-  token: string;
-}
-
 export const SMTP_DEFAULTS: Omit<SmtpFormValues, "password"> = {
   host: "",
   port: 465,

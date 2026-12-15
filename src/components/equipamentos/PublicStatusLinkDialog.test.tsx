@@ -9,14 +9,6 @@ const mocks = vi.hoisted(() => ({
   criar: vi.fn(),
   qr: vi.fn(),
   enviarEmail: vi.fn(),
-  enviarWhatsApp: vi.fn(),
-  whatsappDisponivel: true,
-}));
-
-vi.mock("@/lib/whatsapp-automatico", () => ({
-  get WHATSAPP_AUTOMATICO_DISPONIVEL() {
-    return mocks.whatsappDisponivel;
-  },
 }));
 
 vi.mock("@/hooks/useSensitiveAccess", () => ({
@@ -32,9 +24,6 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/email-service", () => ({
   EmailService: { enviarLinkStatusPublico: mocks.enviarEmail },
 }));
-vi.mock("@/lib/whatsapp-service", () => ({
-  WhatsAppService: { enviarLinkStatusPublico: mocks.enviarWhatsApp },
-}));
 
 const equipamento = {
   id: 7,
@@ -48,18 +37,16 @@ const equipamento = {
 describe("PublicStatusLinkDialog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.whatsappDisponivel = true;
     mocks.obter.mockResolvedValue(null);
     mocks.criar.mockResolvedValue({ url: "https://status.test/link", expiresAt: null });
     mocks.qr.mockResolvedValue("<svg></svg>");
     mocks.enviarEmail.mockResolvedValue({ sucesso: true });
-    mocks.enviarWhatsApp.mockResolvedValue({ sucesso: true });
     mocks.ensure.mockImplementation(async ({ permission }: { permission?: string }) =>
       permission !== "COMMUNICATION_SETTINGS",
     );
   });
 
-  it("envia o link por email e WhatsApp com PIN, sem permissão para configurar os canais", async () => {
+  it("envia o link por email com PIN, sem permissão para configurar os canais", async () => {
     render(<PublicStatusLinkDialog equipamento={equipamento} open onOpenChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Criar link de acompanhamento" }));
     await waitFor(() => expect(mocks.criar).toHaveBeenCalledWith(7));
@@ -67,23 +54,17 @@ describe("PublicStatusLinkDialog", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Enviar por email" }));
     await waitFor(() => expect(mocks.enviarEmail).toHaveBeenCalledWith(equipamento, "https://status.test/link"));
 
-    fireEvent.click(screen.getByRole("button", { name: "Enviar por WhatsApp" }));
-    await waitFor(() => expect(mocks.enviarWhatsApp).toHaveBeenCalledWith(equipamento, "https://status.test/link"));
-
     expect(mocks.ensure).toHaveBeenCalledWith(expect.objectContaining({ permission: "MANAGE_STATUS_LINKS" }));
     expect(mocks.ensure).toHaveBeenCalledWith(expect.objectContaining({ title: "Enviar acompanhamento por email" }));
-    expect(mocks.ensure).toHaveBeenCalledWith(expect.objectContaining({ title: "Enviar acompanhamento por WhatsApp" }));
   });
 
-  it("com o WhatsApp automático indisponível, o botão fica desativado e o aviso aparece", async () => {
-    mocks.whatsappDisponivel = false;
+  it("não oferece envio direto por WhatsApp: o link é copiado e enviado à mão", async () => {
     render(<PublicStatusLinkDialog equipamento={equipamento} open onOpenChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Criar link de acompanhamento" }));
     await waitFor(() => expect(mocks.criar).toHaveBeenCalledWith(7));
 
-    const botao = await screen.findByRole("button", { name: "Enviar por WhatsApp" });
-    expect(botao).toBeDisabled();
-    expect(screen.getByText(/envio automático por WhatsApp ainda não está disponível/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Enviar por email" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Enviar por email" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /WhatsApp/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Para o WhatsApp, copie o link acima/)).toBeInTheDocument();
   });
 });

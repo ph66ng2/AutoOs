@@ -156,7 +156,7 @@ describe("enviarOrcamentoAoCliente", () => {
 
   it("WhatsApp sem configuração abre o envio manual para copia e cola, mesmo com o e-mail entregue", async () => {
     mocks.prepararAcessoPortal.mockResolvedValue(preparo());
-    mocks.solicitarEnvio.mockResolvedValue({ sucesso: false, erro: "Configure o WhatsApp primeiro." });
+    mocks.solicitarEnvio.mockResolvedValue({ sucesso: false, erro: "O WhatsApp da empresa não está configurado (API oficial da Meta)." });
     mocks.enviarEmailOrcamentoPortal.mockResolvedValue(okEmail);
 
     const r = await enviarOrcamentoAoCliente(equip, verif);
