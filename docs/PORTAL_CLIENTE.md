@@ -24,7 +24,7 @@ Usa as versões e respostas de orçamento das migrations 0031–0032 (`docs/ACEI
 
 **Uma vez por contato do cliente (direto do equipamento):** o quadro do orçamento mostra “Quem responde no portal”. Nos detalhes do equipamento, a aba do portal tem o bloco **Acesso ao portal**: o login (CPF/CNPJ do cliente, com **Copiar**), os contatos com nível (“Aprovar e recusar” ou “Só acompanhar”) e se têm senha (“Senha criada” ou “Sem senha”). Cada contato com senha tem **Ver senha** (PIN com a mesma permissão de criar a senha, auditado como `PORTAL_PASSWORD_VIEWED`), com **Copiar senha** e **Copiar login e senha**; **Gerenciar em Contatos** abre a janela já na tela de contatos. Sem ninguém, **Dar acesso a um contato** abre uma janela: escolher o contato (o responsável vem marcado), “pode responder orçamentos”, **Liberar acesso e criar senha**. Falta o contato? **Cadastrar ou editar contatos** abre os contatos na mesma janela e volta com o novo já marcado. A senha sai com **Enviar por WhatsApp** (link `wa.me` aberto no navegador; não passa pelo servidor nem fica no histórico) ou **Copiar**. O mesmo continua em Clientes → Contatos e Portal.
 
-**WhatsApp do orçamento:** se o destinatário (responsável ou cliente) é um contato que responde pelo portal, a mensagem automática diz para aceitar/recusar em status.bmitag.com.br; para os outros continua “responda APROVADO”. Na Cloud API isso usa o modelo já aprovado `orcamento_portal` (quem decide) ou `orcamento_informativo` (só acompanha) quando o contato já tem senha; os modelos `_v2` só entram quando há senha nova a enviar.
+**WhatsApp do orçamento:** se o destinatário (responsável ou cliente) é um contato que responde pelo portal, a mensagem automática diz para aceitar/recusar em status.bmitag.com.br; para os outros continua “responda APROVADO”. Na Cloud API, sem senha nova, todo destinatário recebe o modelo `orcamento_pronto` (detalhes pelo site; responder a mensagem para a equipe registrar a decisão; quem tem acesso ao portal também decide por lá); os modelos `_v2` só entram quando há senha nova a enviar.
 
 **Em cada atendimento:**
 
@@ -86,9 +86,9 @@ Quem tem só "Acessos do portal" (`MANAGE_STATUS_LINKS`, ex.: Recepção) també
 
 ### Mensagens
 
-- **Sem portal** (contato sem acesso, ou portal desligado): mensagem informativa, como antes, no modelo `orcamento_informativo`. Traz contato, equipamento, total e prazo.
-- **Pode aceitar ou recusar**: aponta para o Portal das Impressoras com CPF/CNPJ e senha. Cloud API: `orcamento_portal_v2` se há senha nova; `orcamento_portal` (4 parâmetros) se o contato já tem senha.
-- **Só acompanha**: aponta para o portal com CPF/CNPJ e senha, mantém "responda APROVADO". Cloud API: `orcamento_portal_acompanhar_v2` se há senha nova; `orcamento_informativo` se o contato já tem senha.
+- **Sem portal** (contato sem acesso, ou portal desligado): mensagem informativa, como antes; na Cloud API, modelo `orcamento_pronto` (contato, equipamento, total e prazo).
+- **Pode aceitar ou recusar**: aponta para o Portal das Impressoras com CPF/CNPJ e senha. Cloud API: `orcamento_portal_v2` se há senha nova; `orcamento_pronto` (4 parâmetros) se o contato já tem senha.
+- **Só acompanha**: aponta para o portal com CPF/CNPJ e senha, mantém "responda APROVADO". Cloud API: `orcamento_portal_acompanhar_v2` se há senha nova; `orcamento_pronto` se o contato já tem senha.
 
 As duas variantes com portal trazem também o nome do contato, a empresa e o CNPJ/CPF. No modo central da fila, o envio com senha nova não é enfileirado: volta `senhaRetida` e o técnico usa o envio manual.
 

@@ -10,9 +10,10 @@ Todo WhatsApp enviado ao cliente por evento do atendimento passa por **um comand
 |---|---|---|---|
 | `orcamento_informativo` | Ao concluir a verificação (automático) e botão de reenvio | `v:<orcamento_versoes.id>` | `useStatusEquipamento`, botão WhatsApp de orçamento |
 | `equipamento_pronto` | Ao mudar para `PRONTO` (automático) e botão de reenvio | `s:<status_alterado_em em µs>` | `useStatusEquipamento`, botão WhatsApp de pronto |
+| `os_aberta` | Ao criar a OS (`criar_equipamento`: Nova entrada e Balcão), só no modo `CENTRAL` com `CLOUD_API` | `o:<equipamento_id>` | Backend, depois do INSERT da OS (sem botão na tela) |
 | `codigo_verificacao` | Etapa futura | — | — |
 
-O orçamento só é enviado em `AGUARDANDO_APROVACAO`; o aviso de pronto só em `PRONTO` e exige a data confiável da mudança de etapa. O tipo `orcamento_decisao` (link individual de decisão) foi removido na 0037: o banco recusa novos pedidos e o processador marca como `FALHOU`, sem enviar, qualquer pedido antigo que tenha sobrado.
+O orçamento só é enviado em `AGUARDANDO_APROVACAO`; o aviso de pronto só em `PRONTO` e exige a data confiável da mudança de etapa; o aviso de OS aberta só em `RECEBIDO` ou `EM_VERIFICACAO` (a OS ainda não passou da análise técnica). O tipo `orcamento_decisao` (link individual de decisão) foi removido na 0037: o banco recusa novos pedidos e o processador marca como `FALHOU`, sem enviar, qualquer pedido antigo que tenha sobrado.
 
 O link de acompanhamento (`#/c/<token>`) **continua fora da fila**: o token só existe na tela que o gerou e o AutoOS guarda apenas o hash. O email também segue no fluxo atual.
 
@@ -60,7 +61,7 @@ A função `envio-whatsapp` (separada de `portal-cliente`) faz, a cada execuçã
 
 1. `varrer_envios_whatsapp`: reserva parada há mais de 2 minutos vira `INCERTA`; fila parada há mais de 6 horas vira `FALHOU`. Ambos geram linha no histórico.
 2. Repete `reservar_envios_whatsapp(instância, 1)` (`FOR UPDATE SKIP LOCKED`): instâncias simultâneas recebem tentativas diferentes, e nada fica reservado esperando a vez. Limite de 25 por execução e 100 s.
-3. Para cada uma: confere que o evento ainda vale (orçamento não editado; equipamento ainda `PRONTO`), busca a configuração da empresa, envia e conclui com `concluir_envio_whatsapp`.
+3. Para cada uma: confere que o evento ainda vale (orçamento não editado; equipamento ainda `PRONTO`; OS aberta ainda em `RECEBIDO`/`EM_VERIFICACAO`, regra da 0070), busca a configuração da empresa, envia e conclui com `concluir_envio_whatsapp`.
 4. A conclusão tem trava de posse: se a reserva foi varrida, uma resposta tardia não sobrescreve o resultado. Se a própria conclusão falhar na rede (3 tentativas), a tentativa fica para a varredura marcar como `INCERTA`; **a mensagem nunca é reenviada**.
 
 Classificação do resultado, igual à do envio local: 2xx = `ENVIADA`; 4xx e falha de conexão (DNS, recusa) = `FALHOU`; 5xx, tempo esgotado e qualquer outra falha de rede = `INCERTA`. Mensagens de erro são limpas de tokens, URLs e sequências hexadecimais antes de gravar, e a função não registra token, link nem telefone em log (teste cobre isso).
@@ -68,7 +69,7 @@ Classificação do resultado, igual à do envio local: 2xx = `ENVIADA`; 4xx e fa
 ### Transportes
 
 - **Evolution:** `POST` na URL da empresa com `apikey` e `Bearer` do token, mesmo corpo do envio local. **Não confirmado** se a Evolution é acessível pela internet; se não for, use a Cloud API ou mantenha `LOCAL`.
-- **Cloud API:** `POST https://graph.facebook.com/<versão>/<phone_number_id>/messages` com `type: template`, nome do modelo igual ao tipo do evento (`orcamento_informativo`, `equipamento_pronto`) e parâmetros de corpo na ordem de `parametros`. Parâmetros vazios viram `-` (a Meta recusa vazio). O texto dos modelos submetidos precisa casar com os parâmetros enviados. **Escrita conforme a documentação, não testada contra a Meta.**
+- **Cloud API:** `POST https://graph.facebook.com/<versão>/<phone_number_id>/messages` com `type: template`, nome do modelo gravado no payload pelo desktop (`os_aberta`, `orcamento_pronto`, `equipamento_pronto_v2`; o nome do modelo não é o tipo do evento) e parâmetros de corpo na ordem de `parametros`. O botão "Acompanhar no site" é URL fixa do modelo; a função não envia componente de botão. Parâmetros vazios viram `-` (a Meta recusa vazio). O texto dos modelos submetidos precisa casar com os parâmetros enviados. **Escrita conforme a documentação, não testada contra a Meta.**
 
 ### Segredos e configuração
 
@@ -126,13 +127,23 @@ Como a senha nova nunca entra na fila, nenhum payload gravado carrega a senha ne
 
 | Caso | Modelo | Parâmetros |
 |---|---|---|
-| Orçamento sem portal | `orcamento_informativo` | 4: contato, equipamento, total, prazo |
-| Pode aceitar ou recusar, sem senha nova | `orcamento_portal` | 4: contato, equipamento, total, prazo |
-| Só acompanha, sem senha nova | `orcamento_informativo` | 4: contato, equipamento, total, prazo |
+| OS aberta | `os_aberta` | 3: contato, equipamento, OS (`#123`) |
+| Orçamento sem senha nova (sem portal, só acompanha ou pode decidir) | `orcamento_pronto` | 4: contato, equipamento, total, prazo |
 | Pode aceitar ou recusar, com senha nova | `orcamento_portal_v2` | 7 (ver `MODELOS_WHATSAPP_META.md`) |
 | Só acompanha, com senha nova | `orcamento_portal_acompanhar_v2` | 7 (ver `MODELOS_WHATSAPP_META.md`) |
+| Equipamento pronto | `equipamento_pronto_v2` | 3: contato, equipamento, valor |
 
-Os `_v2` só são usados com senha nova; sem ela valem os modelos já aprovados.
+Os `_v2` de orçamento só são usados com senha nova (e o central retém a senha, então não os enfileira). `orcamento_informativo`, `orcamento_portal` e `equipamento_pronto` (modelos) deixaram de ser usados pelo código, mas continuam aprovados na Meta: uma tentativa `PENDENTE` criada antes do deploy leva o nome antigo no `mensagem_payload` e sai normalmente. Plano de transição e quando apagá-los em `MODELOS_WHATSAPP_META.md`.
+
+## Aviso de OS aberta (`os_aberta`, migration 0070)
+
+- **Gatilho:** `criar_equipamento`, depois que a OS já foi gravada. Cobre a Nova entrada (`Equipamentos.tsx`) e a entrada rápida do Balcão (`Balcao.tsx`), os dois únicos caminhos de criação de OS na interface. Não há importação nem "duplicar OS" que crie OS; seeds e testes que fazem `INSERT` direto não disparam.
+- **Best effort:** qualquer falha (sem sessão, erro de banco) vira só um aviso no log. A criação da OS nunca falha nem é desfeita por causa do WhatsApp.
+- **Só no envio central com Cloud API** (`envio_whatsapp_config_empresa.modo = 'CENTRAL'` e `provedor = 'CLOUD_API'`). No modo `LOCAL` (Evolution deste computador) e no central com Evolution **nada novo é enviado automaticamente**; `solicitar_envio_whatsapp` com `os_aberta` nesses modos devolve `FALHOU` sem gravar pedido nem tentativa. Decisão em aberto: ligar também para a Evolution.
+- **Sem aviso e sem erro na tela** quando o cliente tem `receber_whatsapp = false`, quando não há telefone válido (responsável da OS, senão o do cliente), quando a OS não está em `RECEBIDO`/`EM_VERIFICACAO` ou quando a empresa não está no central com Cloud API. Nada é gravado nesses casos. Os outros avisos (orçamento, pronto) ainda **não** consultam `receber_whatsapp`.
+- **Idempotência:** chave `o:<equipamento_id>` (CHECK da 0070 só aceita `o:` para `os_aberta`), sem `versao_id`. Repetir o gatilho devolve `EM_ANDAMENTO`/`JA_SOLICITADO`; reenvio manual segue o padrão (nova tentativa do mesmo pedido). Não há botão de reenvio na tela.
+- **Histórico:** `comunicacoes.tipo = 'OS_ABERTA'` ("Aviso de OS aberta" no resumo da OS).
+- **Resposta do cliente:** se o cliente citar esta mensagem, o webhook liga a resposta a esta OS pelo `wamid`, como nos outros avisos.
 
 > **Aprovação da Meta:** os dois `_v2` precisam ser aprovados no Gerenciador do WhatsApp antes de um envio com senha nova pela Cloud API. Até lá, esse caso falha na Cloud e o técnico usa **Enviar manualmente**; os envios sem senha nova não dependem deles. Nomes, ordem e quantidade de parâmetros são o contrato de `MODELOS_WHATSAPP_META.md`.
 
@@ -211,6 +222,7 @@ A função usa também `SUPABASE_URL` e a chave de servidor (`SUPABASE_SECRET_KE
 ### Testes
 
 - `whatsapp-webhook-function.test.ts`: verificação GET, assinatura (válida, inválida, ausente, segredo ausente), parâmetros enviados ao banco, 503 em falha, nada além das duas entradas, logs sem dados.
+- `npm run qa:integrations:whatsapp-queue` (passo 14): aviso de OS aberta criado por `criar_equipamento` (um pedido, modelo e parâmetros, repetição sem duplicar, validade na reserva, histórico `OS_ABERTA`, nada gravado sem opt-in/telefone ou fora do central Cloud API, OS criada mesmo com falha ao enfileirar).
 - `npm run qa:integrations:whatsapp-queue` (passo 13): entrega sem regredir, `FALHOU` final, dedupe, ligação por citação e por telefone (sem o nono dígito), ambíguo sem OS, número desconhecido sem gravação, OS continua aguardando sem resposta de orçamento.
 
 ## Próximos passos
@@ -231,5 +243,5 @@ Decisão adiada: como enviar o WhatsApp do orçamento. O e-mail já leva link, u
   2. **Coexistência** (WhatsApp Business app + Cloud API no mesmo número): confirmar na documentação da Meta se vale no Brasil e quais as condições.
   3. **Cloud API direto do computador** (modo local, token no cofre), para a senha não passar pelo banco. É trabalho novo.
   4. Semiautomático: abrir o WhatsApp do suporte com o texto pronto (`wa.me`), que é o **Enviar manualmente**.
-- **A fazer na Meta:** criar os modelos `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` (`MODELOS_WHATSAPP_META.md`); a Meta pode recusar modelo com senha (plano B no mesmo arquivo).
+- **Na Meta:** `orcamento_pronto`, `equipamento_pronto_v2` e `os_aberta` foram submetidos (aguardando aprovação); `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` também (`MODELOS_WHATSAPP_META.md`); a Meta pode recusar modelo com senha (plano B no mesmo arquivo).
 - **Comportamento enquanto isso:** o orçamento sai por e-mail e o diálogo **Enviar manualmente** (copia e cola, ou abrir o WhatsApp do suporte com o texto pronto) abre ao finalizar a verificação sempre que o WhatsApp não enviou. O botão "Enviar por WhatsApp" do link de acompanhamento fica desativado pela constante `WHATSAPP_AUTOMATICO_DISPONIVEL` (`src/lib/whatsapp-automatico.ts`); para religar, troque-a por `true` quando houver um canal definido.
