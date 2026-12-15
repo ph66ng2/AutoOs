@@ -1,8 +1,8 @@
 // Processador central dos envios de WhatsApp.
 //
 // O desktop só enfileira (`PENDENTE`). Esta função, acionada pelo Supabase Cron, varre
-// tentativas abandonadas, reserva uma por vez (`FOR UPDATE SKIP LOCKED`, no banco), envia pelo
-// provedor da empresa e conclui. Ela é separada de `portal-cliente`: quem recebe a resposta
+// tentativas abandonadas, reserva uma por vez (`FOR UPDATE SKIP LOCKED`, no banco), envia pela
+// Cloud API oficial da Meta (único provedor) e conclui. Ela é separada de `portal-cliente`: quem recebe a resposta
 // do cliente e quem envia mensagens não compartilham função nem permissões.
 //
 // Segurança: o token do provedor vem dos segredos desta função (`WHATSAPP_TOKENS`), nunca do
@@ -14,6 +14,7 @@ const MAX_ITEMS_PER_RUN = 25;
 const RUN_BUDGET_MS = 100_000;
 const ERROR_MAX_CHARS = 300;
 const DEFAULT_GRAPH_VERSION = "v21.0";
+const PROVEDOR = "CLOUD_API";
 
 type Estado = "ENVIADA" | "FALHOU" | "INCERTA";
 
@@ -31,13 +32,12 @@ type MessagePayload = {
   parametros?: unknown[];
   /** Só em pedidos antigos do link de decisão (removido na 0037); nunca são enviados. */
   usaLink?: boolean;
-  texto?: string;
   contato?: string;
 };
 
+/** Configuração da empresa (`obter_config_envio_whatsapp`): só Cloud API, sem segredos. */
 type ProviderConfig = {
-  provedor: "EVOLUTION" | "CLOUD_API";
-  evolution_api_url: string | null;
+  provedor: string;
   cloud_phone_number_id: string | null;
   cloud_idioma: string | null;
 };
@@ -126,8 +126,8 @@ function scrub(text: string, secrets: string[]): string {
 }
 
 function externalIdFrom(body: unknown): string | null {
-  const record = body as { messages?: Array<{ id?: unknown }>; key?: { id?: unknown }; id?: unknown } | null;
-  const candidate = record?.messages?.[0]?.id ?? record?.key?.id ?? record?.id;
+  const record = body as { messages?: Array<{ id?: unknown }> } | null;
+  const candidate = record?.messages?.[0]?.id;
   return typeof candidate === "string" ? candidate.slice(0, 120) : null;
 }
 
@@ -174,30 +174,10 @@ async function sendToProvider(
   phone: string,
 ): Promise<Outcome> {
   const secrets = [providerToken];
-  const provedor = config.provedor;
-  let url: string;
-  let body: unknown;
-  const headers = new Headers({ "Content-Type": "application/json" });
-
-  if (provedor === "CLOUD_API") {
-    if (!payload.template) return { estado: "FALHOU", erro: "Mensagem sem modelo para a Cloud API.", provedor };
-    const request = buildCloudRequest(config, payload, phone);
-    url = request.url;
-    body = request.body;
-    headers.set("Authorization", `Bearer ${providerToken}`);
-  } else {
-    if (!config.evolution_api_url) return { estado: "FALHOU", erro: "URL da Evolution não configurada.", provedor };
-    const text = payload.texto ?? "";
-    url = config.evolution_api_url;
-    body = {
-      number: phone,
-      text,
-      textMessage: { text },
-      options: { delay: 1200, presence: "composing", linkPreview: false },
-    };
-    headers.set("apikey", providerToken);
-    headers.set("Authorization", `Bearer ${providerToken}`);
-  }
+  const provedor = PROVEDOR;
+  if (!payload.template) return { estado: "FALHOU", erro: "Mensagem sem modelo para a Cloud API.", provedor };
+  const { url, body } = buildCloudRequest(config, payload, phone);
+  const headers = new Headers({ "Content-Type": "application/json", Authorization: `Bearer ${providerToken}` });
 
   let response: Response;
   try {
@@ -288,12 +268,13 @@ async function processItem(
   const config = configResult.ok
     ? (Array.isArray(configResult.data) ? configResult.data[0] : configResult.data) as ProviderConfig | undefined
     : undefined;
-  if (!config) {
-    return conclude({ estado: "FALHOU", erro: "A empresa não está configurada para o envio central.", provedor: "CENTRAL" });
+  // A função só devolve Cloud API; a conferência aqui protege contra um banco ainda sem a 0071.
+  if (!config || config.provedor !== PROVEDOR || !config.cloud_phone_number_id) {
+    return conclude({ estado: "FALHOU", erro: "A empresa não está configurada para a API oficial do WhatsApp.", provedor: "CENTRAL" });
   }
   const providerToken = context.tokens[String(item.empresa_id)];
   if (!providerToken) {
-    return conclude({ estado: "FALHOU", erro: "Token do provedor não configurado no processador.", provedor: config.provedor });
+    return conclude({ estado: "FALHOU", erro: "Token do provedor não configurado no processador.", provedor: PROVEDOR });
   }
 
   const outcome = await sendToProvider(config, providerToken, payload, phone);
