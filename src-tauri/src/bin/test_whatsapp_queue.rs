@@ -284,7 +284,7 @@ async fn main() -> Result<()> {
     assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes, "o desktop não chama o provedor no modo central");
     let (estado, provedor, payload): (String, String, String) = sqlx::query_as("SELECT estado, provedor, mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
     assert_eq!((estado.as_str(), provedor.as_str()), ("PENDENTE", "CENTRAL"));
-    assert!(payload.contains("5571933332222") && payload.contains("\"template\": \"equipamento_pronto_v2\""), "{payload}");
+    assert!(payload.contains("5571933332222") && payload.contains("\"template\": \"equipamento_pronto_v3\""), "{payload}");
     // Fila: repetir o gatilho ou reenviar enquanto está pendente não cria outra tentativa.
     assert_eq!(pedir(central, "equipamento_pronto", false, false).await?.estado, "EM_ANDAMENTO");
     assert_eq!(pedir(central, "equipamento_pronto", true, false).await?.estado, "EM_ANDAMENTO");
@@ -300,7 +300,7 @@ async fn main() -> Result<()> {
     let r = pedir(orc_central, "orcamento_informativo", false, false).await?;
     assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
     let payload: String = sqlx::query_scalar("SELECT mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
-    assert!(payload.contains("\"template\": \"orcamento_pronto\"") && payload.contains("\"usaLink\": false") && !payload.contains("{{TOKEN}}"), "{payload}");
+    assert!(payload.contains("\"template\": \"orcamento_pronto_v3\"") && payload.contains("\"usaLink\": false") && !payload.contains("{{TOKEN}}"), "{payload}");
 
     // Central + senha nova do portal: não enfileira nem grava pedido/tentativa; o técnico envia à mão.
     sqlx::query("UPDATE portal_config_empresa SET portal_enabled = TRUE WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
@@ -549,7 +549,7 @@ async fn main() -> Result<()> {
         .bind(os_cloud).fetch_one(&pool).await?;
     assert_eq!((chave.as_str(), versao, estado.as_str()), (format!("o:{os_cloud}").as_str(), None, "PENDENTE"));
     let payload: serde_json::Value = serde_json::from_str(&payload)?;
-    assert_eq!(payload["template"], "os_aberta");
+    assert_eq!(payload["template"], "os_aberta_v3");
     assert_eq!(payload["parametros"], serde_json::json!(["Maria", "Zebra GC420t", format!("#{os_cloud}")]));
     assert_eq!(payload["tipoComunicacao"], "OS_ABERTA");
     assert_eq!(payload["contato"], "5571988887777");

@@ -8,36 +8,37 @@ Este arquivo é o contrato: nome do modelo, ordem e quantidade de variáveis. O 
 
 | Modelo | Evento (`tipo` na fila) | Quando | Parâmetros |
 |--------|-------------------------|--------|------------|
-| `os_aberta` | `os_aberta` | OS criada (Nova entrada ou Balcão), só no envio central com Cloud API | 3 |
-| `orcamento_pronto` | `orcamento_informativo` | Orçamento enviado **sem senha nova** do portal (qualquer destinatário: sem portal, Acompanhar ou Decidir) | 4 |
+| `os_aberta_v3` | `os_aberta` | OS criada (Nova entrada ou Balcão), só no envio central com Cloud API | 3 |
+| `orcamento_pronto_v3` | `orcamento_informativo` | Orçamento enviado **sem senha nova** do portal (qualquer destinatário: sem portal, Acompanhar ou Decidir) | 4 |
 | `orcamento_portal_v2` | `orcamento_informativo` | Senha nova, contato Decidir (só no envio local; o central retém a senha) | 7 |
 | `orcamento_portal_acompanhar_v2` | `orcamento_informativo` | Senha nova, contato Acompanhar (idem) | 7 |
-| `equipamento_pronto_v2` | `equipamento_pronto` | OS mudou para PRONTO | 3 |
+| `equipamento_pronto_v3` | `equipamento_pronto` | OS mudou para PRONTO | 3 |
 
 O `tipo` do evento na fila (`orcamento_informativo`, `equipamento_pronto`, `os_aberta`) é separado do nome do modelo: o evento não mudou, só o modelo que o código escolhe.
 
 ## Configuração comum dos modelos novos
 
-`orcamento_pronto`, `equipamento_pronto_v2` e `os_aberta` foram submetidos na Meta com:
+os modelos `orcamento_pronto_v3`, `equipamento_pronto_v3` e `os_aberta_v3` foram submetidos na Meta com:
 
 - **Categoria:** Utilidade (`UTILITY`)
 - **Idioma:** Português (BR), `pt_BR`
 - **Cabeçalho:** nenhum
 - **Rodapé:** `BMI Tag · seg a sex, 8h–12h e 13h–17h`
-- **Botão:** URL fixa "Acompanhar no site" → `https://status.bmitag.com.br` (sem variável; o código não envia componente de botão)
-- **Canal humano:** o WhatsApp da equipe, (71) 98165-0801 (+55 71 98165-0801), vai **no texto**. A Meta recusou botão URL direto para `wa.me`, então ele não vira botão.
+- **Botões (URL fixa, sem variável; o código não envia componente de botão):** "Acompanhar no site" → `https://status.bmitag.com.br` e "Fale com a gente" → `https://bmitag.com.br/suporte`.
+- **Canal humano:** a Meta recusou botão URL direto para `wa.me`. O botão "Fale com a gente" abre a página de suporte do site da BMI (repositório `ph66ng2/lp-tag`, arquivo `suporte/index.html`), que leva ao WhatsApp da equipe, (71) 98165-0801, e ao e-mail. **A página precisa estar no ar antes da aprovação do modelo.** O texto dos modelos não traz o telefone.
+- **Nomes:** a Meta não permite editar modelo PENDING nem reutilizar nome apagado por ~30 dias; por isso os nomes finais têm sufixo `_v3`. A primeira submissão (`orcamento_pronto`, `equipamento_pronto_v2`, `os_aberta`) foi apagada em 15/12/2026, antes da aprovação.
 
 As variáveis aparecem na ordem `{{1}}`, `{{2}}`, … e a Meta recusa valor com quebra de linha, por isso cada parâmetro é uma linha só. Parâmetro vazio vira `-` no processador (a Meta recusa vazio).
 
-## 1. `os_aberta`
+## 1. `os_aberta_v3`
 
-<!-- modelo:os_aberta -->
+<!-- modelo:os_aberta_v3 -->
 ```
 Olá, {{1}}! Seu equipamento {{2}} foi recebido pela BMI e abrimos a ordem de serviço {{3}}.
 
 O próximo passo é a análise técnica. Enviaremos o orçamento por aqui assim que ele estiver pronto, e você pode acompanhar cada etapa pelo site, no botão abaixo.
 
-Este número envia apenas avisos automáticos. Para falar com a nossa equipe, use o WhatsApp (71) 98165-0801.
+Este número envia apenas avisos automáticos. Para falar com a nossa equipe, use o botão Fale com a gente.
 
 Agradecemos a confiança.
 ```
@@ -48,17 +49,17 @@ Agradecemos a confiança.
 | 2 | Equipamento (marca e modelo) | Zebra GC420t |
 | 3 | Número da OS, como a tela mostra | #1234 |
 
-## 2. `orcamento_pronto`
+## 2. `orcamento_pronto_v3`
 
 Substitui `orcamento_informativo` e `orcamento_portal` em todo envio **sem senha nova**.
 
-<!-- modelo:orcamento_pronto -->
+<!-- modelo:orcamento_pronto_v3 -->
 ```
 Olá, {{1}}! O orçamento do seu equipamento {{2}} está pronto: total de {{3}}, com prazo de {{4}}.
 
 Você pode ver os detalhes pelo site, no botão abaixo. Para aprovar ou recusar, responda esta mensagem com a sua decisão e a nossa equipe registra. Se você já tem acesso ao Portal do Cliente, também pode decidir pelo site.
 
-Este número envia apenas avisos automáticos. Para outros assuntos, fale com a nossa equipe pelo WhatsApp (71) 98165-0801.
+Este número envia apenas avisos automáticos. Para outros assuntos, use o botão Fale com a gente.
 
 Agradecemos a confiança.
 ```
@@ -72,17 +73,17 @@ Agradecemos a confiança.
 
 Mesma ordem e mesmos valores dos antigos `orcamento_informativo`/`orcamento_portal`.
 
-## 3. `equipamento_pronto_v2`
+## 3. `equipamento_pronto_v3`
 
 Substitui `equipamento_pronto`.
 
-<!-- modelo:equipamento_pronto_v2 -->
+<!-- modelo:equipamento_pronto_v3 -->
 ```
 Olá, {{1}}! Seu equipamento {{2}} está pronto para retirada. Valor: {{3}}.
 
 Confira os detalhes pelo site, no botão abaixo.
 
-Este número envia apenas avisos automáticos. Para combinar a retirada ou tirar dúvidas, fale com a nossa equipe pelo WhatsApp (71) 98165-0801.
+Este número envia apenas avisos automáticos. Para combinar a retirada ou tirar dúvidas, use o botão Fale com a gente.
 
 Agradecemos a confiança.
 ```
@@ -121,17 +122,17 @@ Se a Meta recusar modelo com senha: tirar `e a senha {{7}}` e a frase sobre guar
 
 ## Resposta do cliente ("responda esta mensagem")
 
-O `orcamento_pronto` promete só que **a equipe registra** a decisão. Quem recebe a resposta é o webhook (`supabase/functions/whatsapp-webhook` + `whatsapp_webhook_registrar_mensagem`, migration 0069), que **nunca aprova nem recusa sozinho**: grava a resposta em `comunicacoes` (`RESPOSTA_CLIENTE`) e cria o alerta `WHATSAPP_RECEBIDO` no sino. A equipe lê e registra a decisão na OS. A resposta é ligada à OS por:
+O `orcamento_pronto_v3` promete só que **a equipe registra** a decisão. Quem recebe a resposta é o webhook (`supabase/functions/whatsapp-webhook` + `whatsapp_webhook_registrar_mensagem`, migration 0069), que **nunca aprova nem recusa sozinho**: grava a resposta em `comunicacoes` (`RESPOSTA_CLIENTE`) e cria o alerta `WHATSAPP_RECEBIDO` no sino. A equipe lê e registra a decisão na OS. A resposta é ligada à OS por:
 
-1. **Mensagem citada** (o cliente usa "Responder" na mensagem): `context.id` = `wamid` de um envio central pela Cloud API. Vale para qualquer aviso da fila, inclusive `os_aberta` e `equipamento_pronto_v2`, e independe da etapa da OS.
+1. **Mensagem citada** (o cliente usa "Responder" na mensagem): `context.id` = `wamid` de um envio central pela Cloud API. Vale para qualquer aviso da fila, inclusive `os_aberta` e `equipamento_pronto_v3`, e independe da etapa da OS.
 2. **Telefone**, se não citou: só quando exatamente **uma** OS em `AGUARDANDO_APROVACAO` das empresas do número tem esse telefone (no envio central, no cadastro da OS ou num contato ativo do cliente).
 
 Quando não liga: duas ou mais OS aguardando aprovação para o mesmo telefone (sem citar) geram alerta "sem OS identificada" com o aviso de ambiguidade; nenhuma OS aguardando gera alerta sem OS. Se o número da Cloud API for compartilhado por mais de uma empresa e a resposta não ligar a uma OS, ela é **ignorada** (nada é gravado). Um teste (`texto_do_orcamento_pronto_promete_so_o_registro_pela_equipe`) trava a frase do modelo e confere que a função do webhook não altera o status da OS.
 
 ## O que mudou no código
 
-- `mensagem_informativo`: os dois ramos sem senha nova (Decidir sem senha; Acompanhar sem senha ou sem portal) usam `orcamento_pronto` com os mesmos 4 parâmetros. Os `_v2` não mudaram.
-- `mensagem_pronto`: usa `equipamento_pronto_v2` com os mesmos 3 parâmetros.
+- `mensagem_informativo`: os dois ramos sem senha nova (Decidir sem senha; Acompanhar sem senha ou sem portal) usam `orcamento_pronto_v3` com os mesmos 4 parâmetros. Os `_v2` não mudaram.
+- `mensagem_pronto`: usa `equipamento_pronto_v3` com os mesmos 3 parâmetros.
 - `mensagem_os_aberta` e o tipo `os_aberta` da fila (migration 0070): ver `docs/FILA_ENVIOS_WHATSAPP.md`.
 - O texto livre da Evolution (modo local) de orçamento e pronto não mudou.
 - A Edge Function `envio-whatsapp` não muda: ela lê o nome do modelo do payload da tentativa.

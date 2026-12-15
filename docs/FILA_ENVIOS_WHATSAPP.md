@@ -69,7 +69,7 @@ Classificação do resultado, igual à do envio local: 2xx = `ENVIADA`; 4xx e fa
 ### Transportes
 
 - **Evolution:** `POST` na URL da empresa com `apikey` e `Bearer` do token, mesmo corpo do envio local. **Não confirmado** se a Evolution é acessível pela internet; se não for, use a Cloud API ou mantenha `LOCAL`.
-- **Cloud API:** `POST https://graph.facebook.com/<versão>/<phone_number_id>/messages` com `type: template`, nome do modelo gravado no payload pelo desktop (`os_aberta`, `orcamento_pronto`, `equipamento_pronto_v2`; o nome do modelo não é o tipo do evento) e parâmetros de corpo na ordem de `parametros`. O botão "Acompanhar no site" é URL fixa do modelo; a função não envia componente de botão. Parâmetros vazios viram `-` (a Meta recusa vazio). O texto dos modelos submetidos precisa casar com os parâmetros enviados. **Escrita conforme a documentação, não testada contra a Meta.**
+- **Cloud API:** `POST https://graph.facebook.com/<versão>/<phone_number_id>/messages` com `type: template`, nome do modelo gravado no payload pelo desktop (`os_aberta_v3`, `orcamento_pronto_v3`, `equipamento_pronto_v3`; o nome do modelo não é o tipo do evento) e parâmetros de corpo na ordem de `parametros`. O botão "Acompanhar no site" é URL fixa do modelo; a função não envia componente de botão. Parâmetros vazios viram `-` (a Meta recusa vazio). O texto dos modelos submetidos precisa casar com os parâmetros enviados. **Escrita conforme a documentação, não testada contra a Meta.**
 
 ### Segredos e configuração
 
@@ -127,11 +127,11 @@ Como a senha nova nunca entra na fila, nenhum payload gravado carrega a senha ne
 
 | Caso | Modelo | Parâmetros |
 |---|---|---|
-| OS aberta | `os_aberta` | 3: contato, equipamento, OS (`#123`) |
-| Orçamento sem senha nova (sem portal, só acompanha ou pode decidir) | `orcamento_pronto` | 4: contato, equipamento, total, prazo |
+| OS aberta | `os_aberta_v3` | 3: contato, equipamento, OS (`#123`) |
+| Orçamento sem senha nova (sem portal, só acompanha ou pode decidir) | `orcamento_pronto_v3` | 4: contato, equipamento, total, prazo |
 | Pode aceitar ou recusar, com senha nova | `orcamento_portal_v2` | 7 (ver `MODELOS_WHATSAPP_META.md`) |
 | Só acompanha, com senha nova | `orcamento_portal_acompanhar_v2` | 7 (ver `MODELOS_WHATSAPP_META.md`) |
-| Equipamento pronto | `equipamento_pronto_v2` | 3: contato, equipamento, valor |
+| Equipamento pronto | `equipamento_pronto_v3` | 3: contato, equipamento, valor |
 
 Os `_v2` de orçamento só são usados com senha nova (e o central retém a senha, então não os enfileira). `orcamento_informativo`, `orcamento_portal` e `equipamento_pronto` (modelos) deixaram de ser usados pelo código, mas continuam aprovados na Meta: uma tentativa `PENDENTE` criada antes do deploy leva o nome antigo no `mensagem_payload` e sai normalmente. Plano de transição e quando apagá-los em `MODELOS_WHATSAPP_META.md`.
 
@@ -243,5 +243,5 @@ Decisão adiada: como enviar o WhatsApp do orçamento. O e-mail já leva link, u
   2. **Coexistência** (WhatsApp Business app + Cloud API no mesmo número): confirmar na documentação da Meta se vale no Brasil e quais as condições.
   3. **Cloud API direto do computador** (modo local, token no cofre), para a senha não passar pelo banco. É trabalho novo.
   4. Semiautomático: abrir o WhatsApp do suporte com o texto pronto (`wa.me`), que é o **Enviar manualmente**.
-- **Na Meta:** `orcamento_pronto`, `equipamento_pronto_v2` e `os_aberta` foram submetidos (aguardando aprovação); `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` também (`MODELOS_WHATSAPP_META.md`); a Meta pode recusar modelo com senha (plano B no mesmo arquivo).
+- **Na Meta:** `orcamento_pronto_v3`, `equipamento_pronto_v3` e `os_aberta_v3` foram submetidos (aguardando aprovação); `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` também (`MODELOS_WHATSAPP_META.md`); a Meta pode recusar modelo com senha (plano B no mesmo arquivo).
 - **Comportamento enquanto isso:** o orçamento sai por e-mail e o diálogo **Enviar manualmente** (copia e cola, ou abrir o WhatsApp do suporte com o texto pronto) abre ao finalizar a verificação sempre que o WhatsApp não enviou. O botão "Enviar por WhatsApp" do link de acompanhamento fica desativado pela constante `WHATSAPP_AUTOMATICO_DISPONIVEL` (`src/lib/whatsapp-automatico.ts`); para religar, troque-a por `true` quando houver um canal definido.

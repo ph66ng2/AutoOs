@@ -11,21 +11,21 @@
 //!
 //! Contrato com a Cloud API (modelos aprovados na Meta, pt_BR, UTILITY; textos completos em
 //! docs/MODELOS_WHATSAPP_META.md). A fila central envia só o componente `body` com os parâmetros
-//! na ordem abaixo; o botão "Acompanhar no site" é URL fixa do modelo e não leva parâmetro.
+//! na ordem abaixo; os botões "Acompanhar no site" e "Fale com a gente" são URL fixa do modelo e não levam parâmetro.
 //! Parâmetro vazio vira "-" no processador.
 //!
 //! | Evento (`tipo`)         | Modelo                           | Parâmetros                                        |
 //! |-------------------------|----------------------------------|---------------------------------------------------|
-//! | `os_aberta`             | `os_aberta`                      | contato, equipamento, OS (`#123`)                 |
-//! | `orcamento_informativo` | `orcamento_pronto`               | contato, equipamento, total, prazo                |
+//! | `os_aberta`             | `os_aberta_v3`                   | contato, equipamento, OS (`#123`)                 |
+//! | `orcamento_informativo` | `orcamento_pronto_v3`               | contato, equipamento, total, prazo                |
 //! | `orcamento_informativo` | `orcamento_portal_v2`            | contato, empresa, equip., total, prazo, usuário, senha (só com senha nova, envio local) |
 //! | `orcamento_informativo` | `orcamento_portal_acompanhar_v2` | idem, contato com acesso Acompanhar               |
-//! | `equipamento_pronto`    | `equipamento_pronto_v2`          | contato, equipamento, valor                       |
+//! | `equipamento_pronto`    | `equipamento_pronto_v3`          | contato, equipamento, valor                       |
 //!
 //! `orcamento_informativo`, `orcamento_portal` e `equipamento_pronto` (modelos) continuam
 //! aprovados na Meta só para pedidos antigos ainda na fila: o nome do modelo fica gravado no
-//! payload da tentativa no momento do pedido. O canal humano vai no texto do modelo, nunca em
-//! botão (a Meta recusa botão URL para wa.me).
+//! payload da tentativa no momento do pedido. O canal humano é o botão "Fale com a gente" (página /suporte), nunca em
+//! botão direto para wa.me (a Meta recusa); o botão "Fale com a gente" abre https://bmitag.com.br/suporte.
 //!
 //! `os_aberta` só sai pelo envio central com Cloud API: no modo local (Evolution) nenhum aviso
 //! novo é enviado automaticamente.
@@ -220,9 +220,9 @@ pub(crate) fn mensagem_pronto(
 pub(crate) const PORTAL_URL: &str = "https://status.bmitag.com.br";
 
 /// Modelos da Cloud API (docs/MODELOS_WHATSAPP_META.md).
-pub(crate) const TEMPLATE_ORCAMENTO_PRONTO: &str = "orcamento_pronto";
-pub(crate) const TEMPLATE_EQUIPAMENTO_PRONTO: &str = "equipamento_pronto_v2";
-pub(crate) const TEMPLATE_OS_ABERTA: &str = "os_aberta";
+pub(crate) const TEMPLATE_ORCAMENTO_PRONTO: &str = "orcamento_pronto_v3";
+pub(crate) const TEMPLATE_EQUIPAMENTO_PRONTO: &str = "equipamento_pronto_v3";
+pub(crate) const TEMPLATE_OS_ABERTA: &str = "os_aberta_v3";
 
 /// Identificador da OS como a tela mostra (`OS #123`).
 fn identificador_da_os(equipamento_id: i32) -> String {
@@ -1450,7 +1450,7 @@ mod tests {
         assert!(m.texto.contains("Empresa: Gráfica X — CNPJ/CPF 12.345.678/0001-90"));
         assert!(m.texto.contains("Para aprovar, responda *APROVADO*."));
         assert!(!m.texto.contains("status.bmitag.com.br"));
-        assert_eq!(m.template, "orcamento_pronto");
+        assert_eq!(m.template, "orcamento_pronto_v3");
         assert_eq!(m.parametros.len(), 4);
     }
 
@@ -1483,7 +1483,7 @@ mod tests {
         );
         assert!(m.texto.contains("Senha: a que você já tem (esqueceu? fale com a nossa equipe)"));
         assert!(!m.texto.contains("Guarde a senha"));
-        assert_eq!(m.template, "orcamento_pronto");
+        assert_eq!(m.template, "orcamento_pronto_v3");
         assert_eq!(m.parametros, vec!["Ana", "Zebra ZT230", "R$ 40,00", ""]);
         assert!(m.historico.contains("a que você já tem"));
     }
@@ -1498,7 +1498,7 @@ mod tests {
             "Ana", Some(("Gráfica X", "12.345.678/0001-90")), "Zebra", "ZT230", "SN1", &vazio(), 40.0, None,
             &portal(NivelPortal::Acompanhar, None),
         );
-        assert_eq!(sem_senha_nova.template, "orcamento_pronto");
+        assert_eq!(sem_senha_nova.template, "orcamento_pronto_v3");
         assert_eq!(sem_senha_nova.parametros, vec!["Ana", "Zebra ZT230", "R$ 40,00", ""]);
         assert!(m.texto.contains("Você pode acompanhar o orçamento no *Portal das Impressoras*"));
         assert!(m.texto.contains("Para aprovar, responda *APROVADO*."));
@@ -1529,7 +1529,7 @@ mod tests {
         assert!(!sem_valor.texto.contains("Valor a pagar"));
         let com_valor = mensagem_pronto("Maria", "Zebra", "ZT230", "SN1", Some(99.9));
         assert!(com_valor.texto.contains("Valor a pagar: R$ 99,90"));
-        assert_eq!(com_valor.template, "equipamento_pronto_v2");
+        assert_eq!(com_valor.template, "equipamento_pronto_v3");
         assert_eq!(com_valor.parametros, vec!["Maria", "Zebra ZT230", "R$ 99,90"]);
         assert_eq!(sem_valor.parametros, vec!["Maria", "Zebra ZT230", ""]);
     }
@@ -1558,7 +1558,7 @@ mod tests {
     #[test]
     fn os_aberta_message_matches_the_template_contract() {
         let m = mensagem_os_aberta("Maria", "Zebra", "GC420t", 1234);
-        assert_eq!(m.template, "os_aberta");
+        assert_eq!(m.template, "os_aberta_v3");
         assert_eq!(m.parametros, vec!["Maria", "Zebra GC420t", "#1234"]);
         assert!(m.url_botao.is_none());
         assert!(m.texto.contains("ordem de serviço #1234"));
@@ -1642,13 +1642,13 @@ mod tests {
     fn texto_do_orcamento_pronto_promete_so_o_registro_pela_equipe() {
         let corpo = corpo_do_modelo(DOC_MODELOS, TEMPLATE_ORCAMENTO_PRONTO);
         assert!(corpo.contains("responda esta mensagem com a sua decisão e a nossa equipe registra"));
-        assert!(corpo.contains("(71) 98165-0801"));
         for promessa in ["aprovado automaticamente", "será aprovado", "APROVADO"] {
             assert!(!corpo.contains(promessa), "{promessa}");
         }
         for modelo in [TEMPLATE_OS_ABERTA, TEMPLATE_EQUIPAMENTO_PRONTO, TEMPLATE_ORCAMENTO_PRONTO] {
             let corpo = corpo_do_modelo(DOC_MODELOS, modelo);
-            assert!(corpo.contains("(71) 98165-0801"), "{modelo}: canal humano vai no texto");
+            assert!(corpo.contains("botão Fale com a gente"), "{modelo}: canal humano é o botão da página de suporte");
+            assert!(!corpo.contains("98165"), "{modelo}: sem telefone no texto");
             assert!(!corpo.contains("wa.me"), "{modelo}");
             assert!(!corpo.contains('*'), "{modelo}");
         }
