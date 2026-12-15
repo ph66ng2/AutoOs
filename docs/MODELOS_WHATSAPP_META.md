@@ -11,6 +11,7 @@ Este arquivo é o contrato: nome do modelo, ordem e quantidade de variáveis. O 
 | `os_aberta_v3` | `os_aberta` | OS criada (Nova entrada ou Balcão), com a Cloud API configurada | 3 |
 | `orcamento_pronto_v3` | `orcamento_informativo` | Orçamento enviado **sem senha nova** do portal (qualquer destinatário: sem portal, Acompanhar ou Decidir) | 4 |
 | `equipamento_pronto_v3` | `equipamento_pronto` | OS mudou para PRONTO | 3 |
+| `mensagem_orcamento_v3` | `orcamento_venda` | Orçamento de venda (OI) enviado pela tela Vendas **fora** da janela de 24 h de atendimento | 3 |
 
 O `tipo` do evento na fila (`orcamento_informativo`, `equipamento_pronto`, `os_aberta`) é separado do nome do modelo: o evento não mudou, só o modelo que o código escolhe.
 
@@ -91,6 +92,27 @@ Agradecemos a confiança.
 | 1 | Nome do destinatário | Maria Souza |
 | 2 | Equipamento | Zebra GC420t |
 | 3 | Valor a pagar (sem valor conhecido vai `-`) | R$ 350,00 |
+
+## 5. `mensagem_orcamento_v3` (orçamento de venda, migration 0072)
+
+Submetido em 15/12/2026 (id 1622793749534634, **PENDING** na data). Categoria Utilidade, `pt_BR`, sem cabeçalho, rodapé `BMI Tag · seg a sex, 8h–12h e 13h–17h` e **um** botão URL fixo "Fale com a gente" → `https://bmitag.com.br/suporte` (o código não envia componente de botão).
+
+<!-- modelo:mensagem_orcamento_v3 -->
+```
+Olá, {{1}}. A BMI TAG enviou uma mensagem sobre o seu orçamento {{2}}: {{3}} Em caso de dúvidas, fale com a nossa equipe pelo botão abaixo.
+```
+
+| # | O que é | Exemplo para a Meta |
+|---|---------|---------------------|
+| 1 | Nome do contato do orçamento (senão o cliente) | Maria Souza |
+| 2 | Número do orçamento (`OI-<n>`) | OI-12 |
+| 3 | Mensagem personalizada da tela, normalizada | Segue o orçamento OI-12: 2x Ribbon 110x74; 1x Cabeça de impressão; Total: R$ 150,00 |
+
+O parâmetro 3 é a mesma mensagem que a pessoa edita na tela, normalizada por `normalizarParametro` (`supabase/functions/_shared/whatsapp-orcamento-venda.ts`, usada no processador e na prévia): cada linha vira um trecho, marcadores de item (`- `, `• `) saem, linhas sem pontuação final ganham `; `, espaços repetidos viram um só. Se o corpo inteiro passar de 1023 caracteres, o parâmetro é cortado com `…` e a tela avisa que o texto foi resumido. Parâmetro vazio nunca vai: o pedido falha antes de chamar a Meta.
+
+Dentro da janela de 24 h (o cliente escreveu para o número da empresa nas últimas 24 h) o modelo não é usado: vai a mensagem livre (`type: "text"`) com o texto exatamente como escrito. Ver `docs/FILA_ENVIOS_WHATSAPP.md`, "Orçamento de venda".
+
+Enquanto o modelo não estiver aprovado, a Meta recusa o envio (132001 e afins): a tentativa termina `FALHOU` com "O modelo de orçamento não está aprovado ou disponível na Meta." e a tela oferece "Abrir no WhatsApp". O app não consulta a API de gerenciamento de modelos.
 
 ## 4. `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` (fora de uso)
 

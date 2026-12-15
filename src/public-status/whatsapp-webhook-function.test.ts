@@ -201,7 +201,7 @@ describe("whatsapp-webhook: mensagens do cliente", () => {
     expect(calls.map((call) => call.args.p_wamid)).toEqual(["wamid.IN1", "wamid.IN1"]);
   });
 
-  it("botão, reação e mídia viram texto legível; reação removida e mensagem de sistema são ignoradas", async () => {
+  it("botão, reação e mídia viram texto legível; reação removida só registra a janela; sistema é ignorado", async () => {
     await post(envelope({
       messages: [
         { id: "w1", from: CLIENTE, type: "button", button: { text: "Aprovar" }, context: { id: "wamid.ORC" } },
@@ -215,6 +215,23 @@ describe("whatsapp-webhook: mensagens do cliente", () => {
       ["w1", "Aprovar", "wamid.ORC"],
       ["w2", "Reagiu com 👍", "wamid.ORC"],
       ["w3", "[Imagem] foto da peça", null],
+      ["w4", null, null],
+    ]);
+  });
+
+  it("toda mensagem recebida leva o instante assinado ao banco (janela de 24h), sem nome quando não há texto", async () => {
+    await post(envelope({
+      contacts: [{ wa_id: CLIENTE, profile: { name: "Maria" } }],
+      messages: [
+        { id: "j1", from: CLIENTE, timestamp: "1767000000", type: "text", text: { body: TEXTO } },
+        { id: "j2", from: CLIENTE, timestamp: "1767000060", type: "reaction", reaction: { message_id: "wamid.X", emoji: "" } },
+        { id: "j3", from: CLIENTE, timestamp: "não-é-número", type: "text", text: { body: TEXTO } },
+      ],
+    }));
+    expect(calls.map((call) => [call.args.p_wamid, call.args.p_momento, call.args.p_nome_perfil])).toEqual([
+      ["j1", new Date(1767000000 * 1000).toISOString(), "Maria"],
+      ["j2", new Date(1767000060 * 1000).toISOString(), null],
+      ["j3", null, "Maria"],
     ]);
   });
 

@@ -8,6 +8,8 @@
 // Segurança: o token do provedor vem dos segredos desta função (`WHATSAPP_TOKENS`), nunca do
 // banco nem do desktop. Resultado de rede ambíguo vira `INCERTA` e nunca é repetido sozinho.
 
+import { LIMITE_MENSAGEM_LIVRE, MODELO_ORCAMENTO_VENDA, modeloOrcamentoVenda } from "../_shared/whatsapp-orcamento-venda.ts";
+
 const INSTANCE_PREFIX = "edge";
 const SEND_TIMEOUT_MS = 15_000;
 const MAX_ITEMS_PER_RUN = 25;
@@ -21,7 +23,7 @@ type Estado = "ENVIADA" | "FALHOU" | "INCERTA";
 type Reserved = {
   tentativa_id: number;
   empresa_id: number;
-  equipamento_id: number;
+  equipamento_id: number | null;
   tipo: string;
   mensagem_payload: MessagePayload | null;
   valido: boolean;
@@ -33,6 +35,7 @@ type MessagePayload = {
   /** Só em pedidos antigos do link de decisão (removido na 0037); nunca são enviados. */
   usaLink?: boolean;
   contato?: string;
+  textoLivre?: string;
 };
 
 /** Configuração da empresa (`obter_config_envio_whatsapp`): só Cloud API, sem segredos. */
@@ -42,7 +45,27 @@ type ProviderConfig = {
   cloud_idioma: string | null;
 };
 
-type Outcome = { estado: Estado; externalId?: string | null; erro?: string | null; provedor: string };
+type Outcome = {
+  estado: Estado;
+  externalId?: string | null;
+  erro?: string | null;
+  provedor: string;
+  codigoMeta?: number;
+  resumido?: boolean;
+};
+
+type VendaPreparada =
+  | { erro: string }
+  | {
+    caminho: "LIVRE" | "MODELO";
+    motivo: "JANELA_FECHADA" | "META_131047" | null;
+    telefone: string;
+    phone_number_id: string;
+    texto: string;
+    nome: string;
+    numero: string;
+  };
+type Context = { url: string; key: string; tokens: Record<string, string> };
 
 function jsonResponse(body: Record<string, unknown>, status: number) {
   return new Response(JSON.stringify(body), {
@@ -146,8 +169,15 @@ function buildCloudRequest(
   const params = (payload.parametros ?? []).map((value) => ({ type: "text", text: nonEmpty(value) }));
   if (params.length > 0) components.push({ type: "body", parameters: params });
   const version = Deno.env.get("WHATSAPP_GRAPH_VERSION") || DEFAULT_GRAPH_VERSION;
+  const url = `https://graph.facebook.com/${version}/${config.cloud_phone_number_id}/messages`;
+  if (payload.textoLivre !== undefined) {
+    return { url, body: {
+      messaging_product: "whatsapp", to: phone, type: "text",
+      text: { body: payload.textoLivre, preview_url: false },
+    } };
+  }
   return {
-    url: `https://graph.facebook.com/${version}/${config.cloud_phone_number_id}/messages`,
+    url,
     body: {
       messaging_product: "whatsapp",
       to: phone,
@@ -172,10 +202,11 @@ async function sendToProvider(
   providerToken: string,
   payload: MessagePayload,
   phone: string,
+  venda = false,
 ): Promise<Outcome> {
   const secrets = [providerToken];
   const provedor = PROVEDOR;
-  if (!payload.template) return { estado: "FALHOU", erro: "Mensagem sem modelo para a Cloud API.", provedor };
+  if (!payload.template && payload.textoLivre === undefined) return { estado: "FALHOU", erro: "Mensagem sem modelo para a Cloud API.", provedor };
   const { url, body } = buildCloudRequest(config, payload, phone);
   const headers = new Headers({ "Content-Type": "application/json", Authorization: `Bearer ${providerToken}` });
 
@@ -204,14 +235,29 @@ async function sendToProvider(
   } catch {
     // Sem corpo legível: o status HTTP basta.
   }
+  let parsed: { error?: { code?: unknown } } | null = null;
+  try {
+    parsed = JSON.parse(responseText);
+  } catch {
+    // Alguns erros do provedor não retornam JSON.
+  }
   if (response.ok) {
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse(responseText);
-    } catch {
-      // Resposta sem JSON: aceita pelo provedor, sem identificador.
+    const externalId = externalIdFrom(parsed);
+    if (venda && !externalId) {
+      return { estado: "INCERTA", erro: "A Meta respondeu sem confirmar o identificador do envio.", provedor };
     }
-    return { estado: "ENVIADA", externalId: externalIdFrom(parsed), provedor };
+    return { estado: "ENVIADA", externalId, provedor };
+  }
+
+  if (venda) {
+    // Para texto livre ou parâmetros de venda, o provedor pode ecoar conteúdo no erro.
+    // Registra só o HTTP e o código numérico.
+    const code = parsed?.error?.code;
+    const codigoMeta = typeof code === "number" && Number.isInteger(code) ? code : undefined;
+    const erro = codigoMeta === 132001 || codigoMeta === 132015 || codigoMeta === 132016
+      ? "O modelo de orçamento não está aprovado ou disponível na Meta."
+      : `A Meta recusou ou não confirmou o envio (HTTP ${response.status}${codigoMeta ? `, código ${codigoMeta}` : ""}).`;
+    return { estado: response.status >= 500 ? "INCERTA" : "FALHOU", erro, codigoMeta, provedor };
   }
 
   const summary = scrub(responseText, secrets);
@@ -219,12 +265,58 @@ async function sendToProvider(
   return { estado: response.status >= 500 ? "INCERTA" : "FALHOU", erro: message, provedor };
 }
 
+async function processVenda(item: Reserved, instance: string, context: Context): Promise<Outcome> {
+  const providerToken = context.tokens[String(item.empresa_id)];
+  const preparar = async (janelaRecusada: boolean): Promise<VendaPreparada> => {
+    const result = await callRpc(context.url, context.key, "preparar_whatsapp_venda", {
+      p_tentativa: item.tentativa_id,
+      p_instancia: instance,
+      p_janela_recusada: janelaRecusada,
+    });
+    if (!result.ok || !result.data) return { erro: "Não foi possível verificar as condições de envio do orçamento." };
+    return result.data as VendaPreparada;
+  };
+  const falha = (erro: string): Outcome => ({ estado: "FALHOU", erro, provedor: "CENTRAL" });
+  let pedido = await preparar(false);
+  if ("erro" in pedido) return falha(pedido.erro);
+  if (!providerToken) return falha("A credencial da API oficial do WhatsApp não está configurada para a empresa.");
+  // Só o identificador, o caminho e o motivo: nunca telefone nem texto.
+  console.info("envio_whatsapp_venda_caminho", item.tentativa_id, pedido.caminho, pedido.motivo ?? "-");
+
+  if (pedido.caminho === "LIVRE") {
+    if (!pedido.texto.trim() || pedido.texto.length > LIMITE_MENSAGEM_LIVRE) {
+      return falha("A mensagem direta precisa ter entre 1 e 4096 caracteres.");
+    }
+    const direto = await sendToProvider(
+      { provedor: PROVEDOR, cloud_phone_number_id: pedido.phone_number_id, cloud_idioma: null },
+      providerToken, { textoLivre: pedido.texto }, pedido.telefone, true,
+    );
+    // Só uma recusa explícita de janela permite uma nova chamada. Em falha ambígua a
+    // mensagem pode ter saído. A segunda preparação também reconfere cadastro e reserva.
+    if (direto.estado !== "FALHOU" || direto.codigoMeta !== 131047) return direto;
+    pedido = await preparar(true);
+    if ("erro" in pedido) return falha(pedido.erro);
+    console.info("envio_whatsapp_venda_caminho", item.tentativa_id, pedido.caminho, pedido.motivo ?? "-");
+  }
+
+  const modelo = modeloOrcamentoVenda(pedido.nome, pedido.numero, pedido.texto);
+  if (modelo.parametros.some((parametro) => !parametro)) {
+    return falha("O modelo de orçamento precisa de um texto personalizado.");
+  }
+  const outcome = await sendToProvider(
+    { provedor: PROVEDOR, cloud_phone_number_id: pedido.phone_number_id, cloud_idioma: "pt_BR" },
+    providerToken, { template: MODELO_ORCAMENTO_VENDA, parametros: modelo.parametros }, pedido.telefone, true,
+  );
+  return { ...outcome, resumido: modelo.resumido };
+}
+
 async function processItem(
   item: Reserved,
   instance: string,
-  context: { url: string; key: string; tokens: Record<string, string> },
+  context: Context,
 ): Promise<Estado> {
   const { url, key } = context;
+  const venda = item.tipo === "orcamento_venda";
   const conclude = async (outcome: Outcome): Promise<Estado> => {
     const args = {
       p_tentativa_id: item.tentativa_id,
@@ -233,10 +325,11 @@ async function processItem(
       p_provedor: outcome.provedor,
       p_mensagem_externa_id: outcome.externalId ?? null,
       p_erro: outcome.erro ?? null,
+      ...(venda ? { p_resumido: outcome.resumido ?? null } : {}),
     };
     // Uma falha de rede aqui não pode perder o resultado: tenta de novo antes de desistir.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const result = await callRpc(url, key, "concluir_envio_whatsapp", args);
+      const result = await callRpc(url, key, venda ? "concluir_whatsapp_venda" : "concluir_envio_whatsapp", args);
       if (result.ok) {
         if (result.data === false) console.warn("envio_whatsapp_reserva_perdida", item.tentativa_id);
         return outcome.estado;
@@ -246,6 +339,8 @@ async function processItem(
     console.error("envio_whatsapp_conclusao_falhou", item.tentativa_id);
     return "INCERTA";
   };
+
+  if (venda) return conclude(await processVenda(item, instance, context));
 
   const payload = item.mensagem_payload;
   const phone = (payload?.contato ?? "").replace(/\D/g, "");

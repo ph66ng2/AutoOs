@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
     excluirOrcamentoInsumos: vi.fn(),
     marcarOrcamentoInsumosEntregue: vi.fn(),
     marcarOrcamentoInsumosEnviado: vi.fn(),
+    obterWhatsappVenda: vi.fn(),
+    solicitarWhatsappVenda: vi.fn(),
   },
   ensureSensitiveAccess: vi.fn(),
   enviarEmail: vi.fn(),
@@ -20,8 +22,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/db", () => ({ db: mocks.db }));
 vi.mock("@/hooks/useSensitiveAccess", () => ({
-  useSensitiveAccess: () => ({ ensureSensitiveAccess: mocks.ensureSensitiveAccess, hasPermission: () => true }),
+  useSensitiveAccess: () => ({
+    ensureSensitiveAccess: mocks.ensureSensitiveAccess,
+    hasPermission: () => true,
+    status: { unlocked: true, active_profile_id: 1, active_empresa_id: 1 },
+  }),
 }));
+vi.mock("@/hooks/useAtualizacaoAoVivo", () => ({ useAtualizacaoAoVivo: vi.fn() }));
 vi.mock("@/hooks/useNotification", () => ({
   useNotification: () => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }),
 }));
@@ -38,6 +45,22 @@ vi.mock("@/components/equipamentos/PdfPreviewDialog", () => ({
 vi.mock("react-router-dom", () => ({ useNavigate: () => mocks.navigate }));
 
 import { AcaoVendaDialog, faltasDaRecusa } from "./AcaoVendaDialog";
+import type { WhatsappVendaStatus } from "@/types";
+
+function whatsapp(extra: Partial<WhatsappVendaStatus> = {}): WhatsappVendaStatus {
+  return {
+    motivo: null, versao: "token-RASCUNHO", nome: "Lúcia Costa", numero: "OI-34", telefone: "551133445566",
+    janela_ate: null, tentativa: null, ...extra,
+  };
+}
+
+type Tentativa = NonNullable<WhatsappVendaStatus["tentativa"]>;
+function tentativa(extra: Partial<Tentativa>): Tentativa {
+  return {
+    id: 5, estado: "PENDENTE", erro: null, caminho: null, motivo_modelo: null, resumido: null,
+    entrega: null, erro_entrega: null, data: "2026-12-15 13:00:00+00", texto: null, ...extra,
+  };
+}
 import { PdfService } from "@/lib/pdf-service";
 
 function venda(status: StatusOrcamentoInsumos, extra: Partial<OrcamentoInsumosDetalhe> = {}): OrcamentoInsumosDetalhe {
@@ -84,6 +107,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.ensureSensitiveAccess.mockResolvedValue(true);
+  mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ motivo: "O cliente não autorizou receber WhatsApp." }));
 });
 
 describe("faltasDaRecusa", () => {
@@ -265,13 +289,77 @@ describe("AcaoVendaDialog: casos da antiga janela do orçamento", () => {
     expect(PdfService.construirOrcamentoInsumos).toHaveBeenCalledWith(expect.objectContaining({ numero_exibicao: "OI-34" }));
   });
 
-  it("WhatsApp aberto marca pelo canal WHATSAPP", async () => {
+  it("WhatsApp aberto marca pelo canal WHATSAPP (fallback manual quando o envio automático não é possível)", async () => {
     mocks.enviarWhatsapp.mockResolvedValue({ sucesso: true });
     mocks.db.marcarOrcamentoInsumosEnviado.mockResolvedValue(venda("ENVIADO"));
     abrir("whatsapp", "RASCUNHO");
     expect(await screen.findByRole("radio", { name: /WhatsApp para Lúcia Costa/ })).toBeChecked();
-    fireEvent.click(screen.getByRole("button", { name: "Abrir no WhatsApp" }));
+    expect(screen.getByText("Este cliente pediu para não receber WhatsApp.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Enviar pelo WhatsApp" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Abrir no WhatsApp" }));
     await waitFor(() => expect(mocks.db.marcarOrcamentoInsumosEnviado).toHaveBeenCalledWith(34, "token-RASCUNHO", "WHATSAPP"));
+    expect(mocks.enviarWhatsapp).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 34 }),
+      expect.objectContaining({ telefone: "551133445566", versao: "token-RASCUNHO", texto: expect.stringContaining("OI-34") }),
+    );
+  });
+
+  it("empresa sem Cloud API: diz o motivo e oferece só a abertura manual", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ motivo: "A empresa não está configurada para a API oficial do WhatsApp." }));
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    expect(await screen.findByText(/Envio automático indisponível: A empresa não está configurada/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Abrir no WhatsApp" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Enviar pelo WhatsApp" })).toBeNull();
+  });
+
+  it("elegível: envia pela fila com a mensagem editada e mostra a prévia do modelo; não marca como enviado", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp());
+    mocks.db.solicitarWhatsappVenda.mockResolvedValue(77);
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    const campo = await screen.findByLabelText("Mensagem personalizada");
+    expect(screen.getByText(/Vai pelo modelo aprovado da Meta/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Abrir no WhatsApp" })).toBeNull();
+    fireEvent.change(campo, { target: { value: "Bom dia!\n- 10x Ribbon\n- 20x Etiqueta" } });
+    expect(screen.getByText(/orçamento OI-34: Bom dia! 10x Ribbon; 20x Etiqueta Em caso de dúvidas/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Enviar pelo WhatsApp" }));
+    await waitFor(() => expect(mocks.db.solicitarWhatsappVenda).toHaveBeenCalledWith(34, "token-RASCUNHO", "Bom dia!\n- 10x Ribbon\n- 20x Etiqueta", null, false));
+    expect(mocks.ensureSensitiveAccess).toHaveBeenCalled();
+    expect(mocks.db.marcarOrcamentoInsumosEnviado).not.toHaveBeenCalled();
+    expect(mocks.enviarWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it("janela aberta: prevê a mensagem direta", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ janela_ate: new Date(Date.now() + 3_600_000).toISOString() }));
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    expect(await screen.findByText(/Vai como mensagem direta: o cliente falou com a gente nas últimas 24 horas/)).toBeInTheDocument();
+  });
+
+  it("envio na fila: avisa que só marca como enviado quando a Meta aceitar e não deixa pedir de novo", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ tentativa: tentativa({ estado: "PENDENTE" }) }));
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    expect(await screen.findByText("Envio na fila do WhatsApp")).toBeInTheDocument();
+    expect(screen.getByText(/será marcado como enviado quando a Meta aceitar/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Enviar pelo WhatsApp|Reenviar pelo WhatsApp/ })).toBeNull();
+  });
+
+  it("falha do modelo: mostra o motivo, o caminho usado e oferece reenviar ou abrir manualmente", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ tentativa: tentativa({
+      estado: "FALHOU", caminho: "MODELO", motivo_modelo: "JANELA_FECHADA",
+      erro: "O modelo de orçamento não está aprovado ou disponível na Meta.", texto: "Texto enviado antes",
+    }) }));
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    expect(await screen.findByText("O envio pelo WhatsApp falhou")).toBeInTheDocument();
+    expect(screen.getByText(/Modelo aprovado da Meta · janela de atendimento fechada/)).toBeInTheDocument();
+    expect(screen.getByText(/não está aprovado ou disponível na Meta/)).toBeInTheDocument();
+    expect(screen.getByText(/não foi marcado como enviado/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Mensagem personalizada")).toHaveValue("Texto enviado antes");
+    expect(screen.getByRole("button", { name: "Reenviar pelo WhatsApp" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Abrir no WhatsApp" })).toBeEnabled();
   });
 
   it("envio que falha não marca como enviado e mostra o motivo no modal", async () => {

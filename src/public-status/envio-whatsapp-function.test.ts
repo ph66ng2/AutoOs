@@ -13,7 +13,7 @@ let handler: Handler;
 type Item = {
   tentativa_id: number;
   empresa_id: number;
-  equipamento_id: number;
+  equipamento_id: number | null;
   tipo: string;
   mensagem_payload: Record<string, unknown> | null;
   valido: boolean;
@@ -25,6 +25,8 @@ let providerReply: (url: string, init: RequestInit) => Response | Promise<Respon
 let calls: Array<{ name: string; args: Record<string, any> }>;
 let providerCalls: Array<{ url: string; headers: Headers; body: any }>;
 let concludeOk: boolean;
+/** Respostas de `preparar_whatsapp_venda`, em ordem (a segunda é a de janela recusada). */
+let preparos: Array<Record<string, unknown>>;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -66,6 +68,7 @@ beforeEach(() => {
   calls = [];
   providerCalls = [];
   concludeOk = true;
+  preparos = [];
   // Mesmas colunas de obter_config_envio_whatsapp (a terceira, antiga, volta nula desde a 0071).
   config = { provedor: "CLOUD_API", evolution_api_url: null, cloud_phone_number_id: "1234567890", cloud_idioma: "pt_BR" };
   providerReply = () => json({ messages: [{ id: "wamid.1" }] });
@@ -85,6 +88,8 @@ beforeEach(() => {
       case "reservar_envios_whatsapp": return json(queue.length ? [queue.shift()] : []);
       case "obter_config_envio_whatsapp": return json(config ? [config] : []);
       case "concluir_envio_whatsapp": return json(concludeOk);
+      case "concluir_whatsapp_venda": return json(concludeOk);
+      case "preparar_whatsapp_venda": return json(preparos.shift() ?? { erro: "A reserva do envio não está mais ativa." });
       default: return json({ message: "unexpected" }, 500);
     }
   }));
@@ -98,6 +103,14 @@ async function run(secret: string | null = SECRET, method = "POST") {
 }
 
 const concluded = () => calls.filter((call) => call.name === "concluir_envio_whatsapp").map((call) => call.args);
+const concludedVenda = () => calls.filter((call) => call.name === "concluir_whatsapp_venda").map((call) => call.args);
+const prepared = () => calls.filter((call) => call.name === "preparar_whatsapp_venda").map((call) => call.args);
+
+const TEXTO_VENDA = "Olá, Maria!\nSegue o orçamento OI-12:\n\n- 2x Ribbon 110x74\n- 1x Cabeça de impressão\n\tTotal: R$ 150,00";
+const venda = (): Item => ({ tentativa_id: 71, empresa_id: 3, equipamento_id: null, tipo: "orcamento_venda", valido: true, mensagem_payload: { contato: "5571988887777" } });
+const preparo = (caminho: "LIVRE" | "MODELO", motivo: string | null = null, texto = TEXTO_VENDA) => ({
+  caminho, motivo, telefone: "5571988887777", phone_number_id: "1234567890", texto, nome: "Maria", numero: "OI-12",
+});
 
 describe("envio-whatsapp processor", () => {
   it("recusa chamadas sem o segredo do Cron e métodos diferentes de POST", async () => {
@@ -276,5 +289,171 @@ describe("envio-whatsapp processor", () => {
     const everything = logs.join("\n");
     expect(everything).not.toContain(PROVIDER_TOKEN);
     expect(everything).not.toContain("5571999998888");
+  });
+  describe("orçamento de venda (orcamento_venda)", () => {
+    it("janela aberta: envia o texto personalizado exatamente como escrito, mensagem livre", async () => {
+      preparos = [preparo("LIVRE")];
+      providerReply = () => json({ messages: [{ id: "wamid.V1" }] });
+      queue = [venda()];
+      const { body } = await run();
+
+      expect(body.enviadas).toBe(1);
+      expect(prepared()).toEqual([{ p_tentativa: 71, p_instancia: expect.any(String), p_janela_recusada: false }]);
+      expect(calls.some((call) => call.name === "obter_config_envio_whatsapp")).toBe(false);
+      expect(providerCalls).toHaveLength(1);
+      expect(providerCalls[0].url).toBe("https://graph.facebook.com/v21.0/1234567890/messages");
+      expect(providerCalls[0].body).toEqual({
+        messaging_product: "whatsapp", to: "5571988887777", type: "text",
+        text: { body: TEXTO_VENDA, preview_url: false },
+      });
+      expect(concluded()).toEqual([]);
+      expect(concludedVenda()[0]).toMatchObject({
+        p_tentativa_id: 71, p_estado: "ENVIADA", p_provedor: "CLOUD_API", p_mensagem_externa_id: "wamid.V1", p_resumido: null,
+      });
+    });
+
+    it("janela fechada: modelo mensagem_orcamento_v3 com o texto normalizado e sem botão", async () => {
+      preparos = [preparo("MODELO", "JANELA_FECHADA")];
+      queue = [venda()];
+      const { body } = await run();
+
+      expect(body.enviadas).toBe(1);
+      expect(providerCalls[0].body).toEqual({
+        messaging_product: "whatsapp",
+        to: "5571988887777",
+        type: "template",
+        template: {
+          name: "mensagem_orcamento_v3",
+          language: { code: "pt_BR" },
+          components: [{
+            type: "body",
+            parameters: [
+              "Maria",
+              "OI-12",
+              "Olá, Maria! Segue o orçamento OI-12: 2x Ribbon 110x74; 1x Cabeça de impressão; Total: R$ 150,00",
+            ].map((text) => ({ type: "text", text })),
+          }],
+        },
+      });
+      const parametro = providerCalls[0].body.template.components[0].parameters[2].text as string;
+      expect(parametro).not.toMatch(/[\n\r\t]| {5,}/);
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "ENVIADA", p_resumido: false });
+    });
+
+    it("sem opt-in, sem telefone ou sem Cloud API: falha com o motivo, sem chamar a Meta", async () => {
+      preparos = [{ erro: "O cliente não autorizou receber WhatsApp." }];
+      queue = [venda()];
+      await run();
+
+      expect(providerCalls).toEqual([]);
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "FALHOU", p_provedor: "CENTRAL", p_erro: "O cliente não autorizou receber WhatsApp." });
+    });
+
+    it("erro 131047 na mensagem livre: prepara de novo e cai para o modelo uma única vez", async () => {
+      preparos = [preparo("LIVRE"), preparo("MODELO", "META_131047")];
+      let count = 0;
+      providerReply = () => (count++ === 0
+        ? json({ error: { code: 131047, message: `Re-engagement message ${TEXTO_VENDA}` } }, 400)
+        : json({ messages: [{ id: "wamid.M1" }] }));
+      queue = [venda()];
+      const { body } = await run();
+
+      expect(body.enviadas).toBe(1);
+      expect(prepared().map((args) => args.p_janela_recusada)).toEqual([false, true]);
+      expect(providerCalls.map((call) => call.body.type)).toEqual(["text", "template"]);
+      expect(concludedVenda()).toHaveLength(1);
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "ENVIADA", p_mensagem_externa_id: "wamid.M1" });
+    });
+
+    it("o modelo recusado de novo vira falha; o texto do cliente nunca vai para o erro", async () => {
+      preparos = [preparo("LIVRE"), preparo("MODELO", "META_131047")];
+      let count = 0;
+      providerReply = () => (count++ === 0
+        ? json({ error: { code: 131047 } }, 400)
+        : json({ error: { code: 132001, message: `template does not exist ${TEXTO_VENDA}` } }, 404));
+      queue = [venda()];
+      await run();
+
+      expect(providerCalls).toHaveLength(2);
+      const [conclusao] = concludedVenda();
+      expect(conclusao).toMatchObject({ p_estado: "FALHOU" });
+      expect(conclusao.p_erro).toMatch(/modelo de orçamento não está aprovado/);
+      expect(conclusao.p_erro).not.toContain("Ribbon");
+    });
+
+    it("outras recusas da mensagem livre não caem para o modelo; 5xx é incerta", async () => {
+      preparos = [preparo("LIVRE"), preparo("LIVRE")];
+      let count = 0;
+      providerReply = () => (count++ === 0 ? json({ error: { code: 131026 } }, 400) : new Response("upstream", { status: 503 }));
+      queue = [venda(), { ...venda(), tentativa_id: 72 }];
+      await run();
+
+      expect(prepared().map((args) => args.p_janela_recusada)).toEqual([false, false]);
+      expect(concludedVenda().map((args) => args.p_estado)).toEqual(["FALHOU", "INCERTA"]);
+      expect(concludedVenda()[0].p_erro).toContain("131026");
+    });
+
+    it("resposta 200 sem identificador da Meta fica incerta, nunca enviada", async () => {
+      preparos = [preparo("MODELO", "JANELA_FECHADA")];
+      providerReply = () => json({ ok: true });
+      queue = [venda()];
+      await run();
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "INCERTA" });
+    });
+
+    it("texto longo: o parâmetro é cortado com reticências e o corpo fica abaixo de 1024", async () => {
+      const longo = Array.from({ length: 120 }, (_, i) => `- ${i + 1}x Etiqueta térmica 100x150 rolo`).join("\n");
+      preparos = [preparo("MODELO", "JANELA_FECHADA", longo)];
+      queue = [venda()];
+      await run();
+
+      const parametro = providerCalls[0].body.template.components[0].parameters[2].text as string;
+      expect(parametro.endsWith("…")).toBe(true);
+      const corpo = `Olá, Maria. A BMI TAG enviou uma mensagem sobre o seu orçamento OI-12: ${parametro} Em caso de dúvidas, fale com a nossa equipe pelo botão abaixo.`;
+      expect(corpo.length).toBeLessThan(1024);
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "ENVIADA", p_resumido: true });
+    });
+
+    it("a prévia e o envio usam o mesmo texto do modelo documentado em MODELOS_WHATSAPP_META.md", async () => {
+      const { readFileSync } = await import("node:fs");
+      const { modeloOrcamentoVenda } = await import("../../supabase/functions/_shared/whatsapp-orcamento-venda.ts");
+      const doc = readFileSync(new URL("../../docs/MODELOS_WHATSAPP_META.md", import.meta.url), "utf8");
+      const bloco = doc.split("<!-- modelo:mensagem_orcamento_v3 -->")[1]?.split("```")[1]?.trim();
+      const modelo = modeloOrcamentoVenda("Maria", "OI-12", TEXTO_VENDA);
+      expect(bloco?.replace(/\{\{(\d)\}\}/g, (_, n: string) => modelo.parametros[Number(n) - 1])).toBe(modelo.corpo);
+    });
+
+    it("texto só com espaços nunca vai como parâmetro vazio", async () => {
+      preparos = [preparo("MODELO", "JANELA_FECHADA", " \n\t ")];
+      queue = [venda()];
+      await run();
+      expect(providerCalls).toEqual([]);
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "FALHOU" });
+    });
+
+    it("sem o token da empresa, nada é enviado", async () => {
+      preparos = [preparo("LIVRE")];
+      queue = [{ ...venda(), empresa_id: 9 }];
+      await run();
+      expect(providerCalls).toEqual([]);
+      expect(concludedVenda()[0].p_erro).toMatch(/credencial/);
+    });
+
+    it("log da venda só leva tentativa, caminho e motivo: sem telefone nem texto", async () => {
+      const logs: string[] = [];
+      for (const method of ["log", "warn", "error", "info"] as const) {
+        vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { logs.push(args.join(" ")); });
+      }
+      preparos = [preparo("LIVRE"), preparo("MODELO", "META_131047")];
+      let count = 0;
+      providerReply = () => (count++ === 0 ? json({ error: { code: 131047 } }, 400) : json({ messages: [{ id: "wamid.L" }] }));
+      queue = [venda()];
+      await run();
+
+      const everything = logs.join("\n");
+      expect(everything).toContain("envio_whatsapp_venda_caminho 71 MODELO META_131047");
+      expect(everything).not.toContain("5571988887777");
+      expect(everything).not.toContain("Ribbon");
+    });
   });
 });

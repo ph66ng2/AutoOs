@@ -7,7 +7,7 @@
 use anyhow::{anyhow, Result};
 use commands::envio_whatsapp::{solicitar_envio_whatsapp, ResultadoEnvioWhatsapp, SolicitarEnvioInput};
 use commands::types::*;
-use commands::{auth, equipamentos, verificacoes};
+use commands::{auth, equipamentos, orcamentos_insumos, verificacoes};
 use std::io::Write;
 
 async fn pedir(eq: i32, tipo: &str, manual: bool, confirmar: bool) -> Result<ResultadoEnvioWhatsapp> {
@@ -683,7 +683,207 @@ async fn main() -> Result<()> {
     assert!(r.estado == "FALHOU" && r.mensagem.as_deref().unwrap_or("").contains("não receber"), "reenvio manual após recusa: {r:?}");
     assert_eq!(pedidos_os_aberta(os_muda).await?, (1, 1, 1), "reenvio recusado não cria tentativa (1 comunicação = a falha registrada pelo processador)");
 
+    // ── Orçamento de venda (orcamento_venda): pedido sem OS, janela de 24h, modelo e fallback. ──
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'CENTRAL', provedor = 'CLOUD_API' WHERE empresa_id = $1")
+        .bind(empresa).execute(&pool).await?;
+    let cliente_venda: i32 = sqlx::query_scalar("INSERT INTO clientes(nome,tipo_pessoa,documento,empresa_id,ativo,telefone,receber_whatsapp) VALUES ('Cliente Venda','PF',$1,$2,true,'(71) 98888-7777',true) RETURNING id")
+        .bind(format!("V{}", &sufixo[sufixo.len() - 10..])).bind(empresa).fetch_one(&pool).await?;
+    let nova_venda = |numero: i32| {
+        let pool = pool.clone();
+        async move {
+            let id: i32 = sqlx::query_scalar("INSERT INTO orcamentos_insumos(empresa_id,numero,cliente_id,status,valor_total) VALUES ($1,$2,$3,'RASCUNHO',150) RETURNING id")
+                .bind(empresa).bind(numero).bind(cliente_venda).fetch_one(&pool).await?;
+            anyhow::Ok(id)
+        }
+    };
+    let status_venda = |venda: i32| {
+        let pool = pool.clone();
+        async move {
+            let v: serde_json::Value = sqlx::query_scalar("SELECT whatsapp_venda_status($1, $2)").bind(empresa).bind(venda).fetch_one(&pool).await?;
+            anyhow::Ok(v)
+        }
+    };
+    let pedir_venda = |venda: i32, versao: String, vista: Option<i64>| async move {
+        orcamentos_insumos::solicitar_whatsapp_venda(orcamentos_insumos::SolicitarWhatsappVendaInput {
+            id: venda, atualizado_em: versao, texto: "Olá!\nSegue o orçamento:\n- 2 ribbons\n- 1 cabeça".into(),
+            tentativa_vista: vista, confirmar_incerta: false,
+        }).await
+    };
+    // Processador simulado: reserva a tentativa da venda e devolve o preparo (caminho, telefone...).
+    let reservar_venda = |tentativa: i64, instancia: &'static str| {
+        let pool = pool.clone();
+        async move {
+            loop {
+                let lote: Vec<(i64, Option<i32>, String, bool)> = sqlx::query_as("SELECT tentativa_id, equipamento_id, tipo, valido FROM reservar_envios_whatsapp($1, 50)")
+                    .bind(instancia).fetch_all(&pool).await?;
+                assert!(!lote.is_empty(), "a tentativa {tentativa} precisa ser reservada");
+                if let Some(item) = lote.iter().find(|item| item.0 == tentativa) {
+                    assert_eq!((item.1, item.2.as_str(), item.3), (None, "orcamento_venda", true), "{item:?}");
+                    break;
+                }
+            }
+            let preparo: serde_json::Value = sqlx::query_scalar("SELECT preparar_whatsapp_venda($1, $2, FALSE)")
+                .bind(tentativa).bind(instancia).fetch_one(&pool).await?;
+            anyhow::Ok(preparo)
+        }
+    };
+    let concluir_venda = |tentativa: i64, instancia: &'static str, estado: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let ok: bool = sqlx::query_scalar("SELECT concluir_whatsapp_venda($1, $2, $3, 'CLOUD_API', $4, $5, FALSE)")
+                .bind(tentativa).bind(instancia).bind(estado)
+                .bind((estado == "ENVIADA").then(|| format!("wamid.V{tentativa}")))
+                .bind((estado != "ENVIADA").then_some("A Meta recusou o envio (HTTP 400)."))
+                .fetch_one(&pool).await?;
+            assert!(ok, "concluir {tentativa}");
+            anyhow::Ok(())
+        }
+    };
+    let venda_db = |venda: i32| {
+        let pool = pool.clone();
+        async move {
+            let v: (String, String) = sqlx::query_as("SELECT status, atualizado_em::TEXT FROM orcamentos_insumos WHERE id = $1").bind(venda).fetch_one(&pool).await?;
+            anyhow::Ok(v)
+        }
+    };
+    let mensagem_recebida = |wamid: String, de: &'static str, horas_atras: i32, texto: Option<&'static str>, contexto: Option<String>| {
+        let pool = pool.clone();
+        let numero = numero.clone();
+        async move {
+            let r: String = sqlx::query_scalar("SELECT resultado FROM whatsapp_webhook_registrar_mensagem($1, $2, $3, NULL, $4, $5, NOW() - make_interval(hours => $6))")
+                .bind(&numero).bind(wamid).bind(de).bind(contexto).bind(texto).bind(horas_atras).fetch_one(&pool).await?;
+            anyhow::Ok(r)
+        }
+    };
+
+    // V1. Sem conversa recente: o pedido fica sem OS e o processador escolhe o modelo.
+    let venda1 = nova_venda(91_001).await?;
+    let st = status_venda(venda1).await?;
+    assert!(st["motivo"].is_null() && st["janela_ate"].is_null() && st["tentativa"].is_null(), "{st}");
+    assert_eq!(st["numero"], "OI-91001");
+    assert_eq!(st["telefone"], "5571988887777");
+    let versao1 = st["versao"].as_str().unwrap().to_string();
+    // Mesma permissão de enviar o orçamento de venda: o técnico sem permissões é recusado.
+    let sem_permissao = pedir_venda(venda1, versao1.clone(), None).await;
+    assert!(sem_permissao.as_ref().is_err_and(|e| e.contains("permissão")), "{sem_permissao:?}");
+    sqlx::query("UPDATE security_profiles SET role = 'ADMIN', permissions = $2 WHERE id = $1")
+        .bind(perfil).bind(serde_json::to_string(&permissoes)?).execute(&pool).await?;
+    auth::lock_sensitive_access().await.map_err(|e| anyhow!(e))?;
+    auth::unlock_sensitive_access("1357".into()).await.map_err(|e| anyhow!(e))?;
+    let t1 = pedir_venda(venda1, versao1.clone(), None).await.map_err(|e| anyhow!(e))?;
+    let (eq_nulo, venda_ref, chave, payload): (Option<i32>, Option<i32>, String, serde_json::Value) = sqlx::query_as(
+        "SELECT p.equipamento_id, p.orcamento_insumos_id, p.chave_evento, t.mensagem_payload FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE t.id = $1")
+        .bind(t1).fetch_one(&pool).await?;
+    assert_eq!((eq_nulo, venda_ref), (None, Some(venda1)));
+    assert!(chave.starts_with("i:"), "{chave}");
+    assert_eq!(payload["statusAnterior"], "RASCUNHO");
+    assert!(payload["texto"].as_str().unwrap().contains("2 ribbons"));
+    // Clique repetido ou outra tela com a mesma visão: recusado, nada novo na fila.
+    let repetido = pedir_venda(venda1, versao1.clone(), None).await;
+    assert!(repetido.as_ref().is_err_and(|e| e.contains("Já existe outro pedido")), "{repetido:?}");
+    let preparo = reservar_venda(t1, "proc-venda").await?;
+    assert_eq!((preparo["caminho"].as_str(), preparo["telefone"].as_str()), (Some("MODELO"), Some("5571988887777")), "{preparo}");
+    assert_eq!(preparo["numero"], "OI-91001");
+    let motivo: Option<String> = sqlx::query_scalar("SELECT motivo_modelo_venda FROM envios_whatsapp_tentativas WHERE id = $1").bind(t1).fetch_one(&pool).await?;
+    assert_eq!(motivo.as_deref(), Some("JANELA_FECHADA"));
+    // Falha do modelo (ex.: ainda não aprovado na Meta): o orçamento continua RASCUNHO.
+    concluir_venda(t1, "proc-venda", "FALHOU").await?;
+    assert_eq!(venda_db(venda1).await?.0, "RASCUNHO", "envio que falhou nunca marca como enviado");
+    let st = status_venda(venda1).await?;
+    assert_eq!((st["tentativa"]["estado"].as_str(), st["tentativa"]["caminho"].as_str()), (Some("FALHOU"), Some("MODELO")), "{st}");
+
+    // V2. Mensagem do cliente (sem 9º dígito, como a Meta às vezes manda) abre a janela; nada do texto é guardado.
+    assert_eq!(mensagem_recebida(format!("wamid.in1.{sufixo}"), "557188887777", 0, None, None).await?, "JANELA_REGISTRADA");
+    let colunas: Vec<String> = sqlx::query_scalar("SELECT column_name::TEXT FROM information_schema.columns WHERE table_name = 'whatsapp_ultima_entrada' ORDER BY 1")
+        .fetch_all(&pool).await?;
+    assert_eq!(colunas, ["empresa_id", "phone_number_id", "telefone", "ultima_mensagem_em"]);
+    let st = status_venda(venda1).await?;
+    assert!(st["janela_ate"].is_string(), "{st}");
+    let t2 = pedir_venda(venda1, versao1.clone(), Some(t1)).await.map_err(|e| anyhow!(e))?;
+    let preparo = reservar_venda(t2, "proc-venda").await?;
+    assert_eq!(preparo["caminho"], "LIVRE", "{preparo}");
+    assert!(preparo["texto"].as_str().unwrap().contains('\n'), "a mensagem direta vai como foi escrita");
+    concluir_venda(t2, "proc-venda", "ENVIADA").await?;
+    let (status, versao_enviada) = venda_db(venda1).await?;
+    assert_eq!(status, "ENVIADO", "envio aceito marca o orçamento");
+    let auditado: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM security_audit_log WHERE event_type = 'INSUMOS_QUOTE_SENT' AND details LIKE $1")
+        .bind(format!("orcamento_id={venda1};%")).fetch_one(&pool).await?;
+    assert_eq!(auditado, 1);
+
+    // V3. A Meta recusa depois, por status (131047): volta a RASCUNHO e o modelo entra na fila uma vez.
+    let r: String = sqlx::query_scalar("SELECT whatsapp_webhook_registrar_status($1, $2, 'failed', NOW(), '131047', 'Re-engagement message')")
+        .bind(&numero).bind(format!("wamid.V{t2}")).fetch_one(&pool).await?;
+    assert_eq!(r, "ATUALIZADO");
+    let (status, versao_reaberta) = venda_db(venda1).await?;
+    assert_eq!(status, "RASCUNHO");
+    assert_ne!(versao_reaberta, versao_enviada);
+    let t3: i64 = sqlx::query_scalar("SELECT t.id FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE p.orcamento_insumos_id = $1 AND t.estado = 'PENDENTE'")
+        .bind(venda1).fetch_one(&pool).await?;
+    let preparo = reservar_venda(t3, "proc-venda").await?;
+    assert_eq!(preparo["caminho"], "MODELO", "{preparo}");
+    let motivo: Option<String> = sqlx::query_scalar("SELECT motivo_modelo_venda FROM envios_whatsapp_tentativas WHERE id = $1").bind(t3).fetch_one(&pool).await?;
+    assert_eq!(motivo.as_deref(), Some("META_131047"));
+    concluir_venda(t3, "proc-venda", "ENVIADA").await?;
+    assert_eq!(venda_db(venda1).await?.0, "ENVIADO");
+    // Uma nova falha 131047 do modelo não cria outra tentativa.
+    sqlx::query_scalar::<_, String>("SELECT whatsapp_webhook_registrar_status($1, $2, 'failed', NOW(), '131047', 'x')")
+        .bind(&numero).bind(format!("wamid.V{t3}")).fetch_one(&pool).await?;
+    let abertas: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE p.orcamento_insumos_id = $1 AND t.estado = 'PENDENTE'")
+        .bind(venda1).fetch_one(&pool).await?;
+    assert_eq!(abertas, 0);
+
+    // V4. Recusa síncrona (131047 na resposta): o processador prepara de novo, agora pelo modelo.
+    let venda2 = nova_venda(91_002).await?;
+    let versao2 = status_venda(venda2).await?["versao"].as_str().unwrap().to_string();
+    let t4 = pedir_venda(venda2, versao2, None).await.map_err(|e| anyhow!(e))?;
+    assert_eq!(reservar_venda(t4, "proc-venda").await?["caminho"], "LIVRE");
+    let preparo: serde_json::Value = sqlx::query_scalar("SELECT preparar_whatsapp_venda($1, 'proc-venda', TRUE)").bind(t4).fetch_one(&pool).await?;
+    assert_eq!(preparo["caminho"], "MODELO", "{preparo}");
+    let motivo: Option<String> = sqlx::query_scalar("SELECT motivo_modelo_venda FROM envios_whatsapp_tentativas WHERE id = $1").bind(t4).fetch_one(&pool).await?;
+    assert_eq!(motivo.as_deref(), Some("META_131047"));
+    // Outra instância não prepara nem conclui a reserva alheia.
+    let alheio: serde_json::Value = sqlx::query_scalar("SELECT preparar_whatsapp_venda($1, 'outra', FALSE)").bind(t4).fetch_one(&pool).await?;
+    assert!(alheio["erro"].is_string(), "{alheio}");
+    concluir_venda(t4, "proc-venda", "ENVIADA").await?;
+
+    // V5. Janela com margem: 23h31 depois da última mensagem já conta como fechada.
+    sqlx::query("UPDATE whatsapp_ultima_entrada SET ultima_mensagem_em = NOW() - interval '23 hours 31 minutes' WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
+    let venda3 = nova_venda(91_003).await?;
+    let st = status_venda(venda3).await?;
+    assert!(st["janela_ate"].is_null(), "{st}");
+    // Evento antigo ou reentregue não reabre a janela.
+    mensagem_recebida(format!("wamid.in2.{sufixo}"), "5571988887777", 25, None, None).await?;
+    assert!(status_venda(venda3).await?["janela_ate"].is_null());
+    let t5 = pedir_venda(venda3, st["versao"].as_str().unwrap().to_string(), None).await.map_err(|e| anyhow!(e))?;
+
+    // V6. Opt-in reconferido na hora de enviar e na hora de pedir.
+    sqlx::query("UPDATE clientes SET receber_whatsapp = false WHERE id = $1").bind(cliente_venda).execute(&pool).await?;
+    let preparo = reservar_venda(t5, "proc-venda").await?;
+    assert!(preparo["erro"].as_str().unwrap_or("").contains("não autorizou"), "{preparo}");
+    concluir_venda(t5, "proc-venda", "FALHOU").await?;
+    assert_eq!(venda_db(venda3).await?.0, "RASCUNHO");
+    let st = status_venda(venda3).await?;
+    assert!(st["motivo"].as_str().unwrap_or("").contains("não autorizou"), "{st}");
+    let recusa = pedir_venda(venda3, st["versao"].as_str().unwrap().to_string(), Some(t5)).await;
+    assert!(recusa.is_err_and(|e| e.contains("não autorizou")));
+    sqlx::query("UPDATE clientes SET receber_whatsapp = true WHERE id = $1").bind(cliente_venda).execute(&pool).await?;
+
+    // V7. Versão antiga recusada; resposta que cita a venda vira aviso do orçamento, não de uma OS.
+    let velha = pedir_venda(venda3, versao1.clone(), Some(t5)).await;
+    assert!(velha.is_err_and(|e| e.contains("alterado")));
+    assert_eq!(mensagem_recebida(format!("wamid.in3.{sufixo}"), "5571988887777", 0, Some("Pode fechar"), Some(format!("wamid.V{t4}"))).await?, "SEM_OS");
+    let aviso: String = sqlx::query_scalar("SELECT titulo FROM portal_alertas WHERE empresa_id = $1 ORDER BY id DESC LIMIT 1").bind(empresa).fetch_one(&pool).await?;
+    assert_eq!(aviso, "Resposta no WhatsApp: orçamento OI-91002");
+
+    // V8. O banco exige o alvo certo para cada tipo.
+    assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, equipamento_id, orcamento_insumos_id, tipo, chave_evento) VALUES ($1, $2, $3, 'orcamento_venda', 'i:00000000-0000-0000-0000-000000000000')")
+        .bind(empresa).bind(os_falha).bind(venda3).execute(&pool).await.is_err());
+    assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, orcamento_insumos_id, tipo, chave_evento) VALUES ($1, $2, 'equipamento_pronto', 's:1')")
+        .bind(empresa).bind(venda3).execute(&pool).await.is_err());
+    assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, orcamento_insumos_id, tipo, chave_evento) VALUES ($1, $2, 'orcamento_venda', 'v:1')")
+        .bind(empresa).bind(venda3).execute(&pool).await.is_err());
+
     // Resultado do teste (não é debug): writeln em vez de println para o filtro do pre-qa-check.
-    writeln!(std::io::stderr(), "OK: fila de WhatsApp — só fila central (Cloud API, linha LOCAL legada aceita), idempotência, concorrência, resultado incerto, reenvio, sem telefone, imutabilidade, versão do orçamento e reserva concorrente.")?;
+    writeln!(std::io::stderr(), "OK: fila de WhatsApp — só fila central (Cloud API, linha LOCAL legada aceita), orçamento de venda (janela de 24h, modelo, 131047), idempotência, concorrência, resultado incerto, reenvio, sem telefone, imutabilidade, versão do orçamento e reserva concorrente.")?;
     Ok(())
 }
