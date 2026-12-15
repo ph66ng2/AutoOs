@@ -6,7 +6,7 @@
 use anyhow::{anyhow, Result};
 use commands::envio_whatsapp::{solicitar_envio_whatsapp, ResultadoEnvioWhatsapp, SolicitarEnvioInput};
 use commands::types::*;
-use commands::{auth, verificacoes, whatsapp};
+use commands::{auth, equipamentos, verificacoes, whatsapp};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -284,7 +284,7 @@ async fn main() -> Result<()> {
     assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes, "o desktop não chama o provedor no modo central");
     let (estado, provedor, payload): (String, String, String) = sqlx::query_as("SELECT estado, provedor, mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
     assert_eq!((estado.as_str(), provedor.as_str()), ("PENDENTE", "CENTRAL"));
-    assert!(payload.contains("5571933332222") && payload.contains("equipamento_pronto"));
+    assert!(payload.contains("5571933332222") && payload.contains("\"template\": \"equipamento_pronto_v2\""), "{payload}");
     // Fila: repetir o gatilho ou reenviar enquanto está pendente não cria outra tentativa.
     assert_eq!(pedir(central, "equipamento_pronto", false, false).await?.estado, "EM_ANDAMENTO");
     assert_eq!(pedir(central, "equipamento_pronto", true, false).await?.estado, "EM_ANDAMENTO");
@@ -300,7 +300,7 @@ async fn main() -> Result<()> {
     let r = pedir(orc_central, "orcamento_informativo", false, false).await?;
     assert_eq!(r.estado, "ENFILEIRADA", "{r:?}");
     let payload: String = sqlx::query_scalar("SELECT mensagem_payload::TEXT FROM envios_whatsapp_tentativas WHERE id = $1").bind(r.tentativa_id).fetch_one(&pool).await?;
-    assert!(payload.contains("orcamento_informativo") && payload.contains("\"usaLink\": false") && !payload.contains("{{TOKEN}}"), "{payload}");
+    assert!(payload.contains("\"template\": \"orcamento_pronto\"") && payload.contains("\"usaLink\": false") && !payload.contains("{{TOKEN}}"), "{payload}");
 
     // Central + senha nova do portal: não enfileira nem grava pedido/tentativa; o técnico envia à mão.
     sqlx::query("UPDATE portal_config_empresa SET portal_enabled = TRUE WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
@@ -514,6 +514,119 @@ async fn main() -> Result<()> {
     assert!(whatsapp::carregar_config_whatsapp().await.is_err());
     let envio_tecnico = novo("PRONTO", Some("71933334444"), "T").await?;
     assert_eq!(pedir(envio_tecnico, "equipamento_pronto", false, false).await?.estado, "ENFILEIRADA");
+
+    // 14. Aviso de OS aberta (0070): criar a OS enfileira no máximo um aviso, só no central com
+    // Cloud API, sem nunca atrapalhar a criação. Perfil técnico sem permissões sensíveis (recepção).
+    let criar_os = |tag: &'static str, cliente_id: Option<i32>, telefone: Option<&'static str>| {
+        let sufixo = sufixo.clone();
+        async move {
+            let os = equipamentos::criar_equipamento(EquipamentoInput {
+                serial_number: format!("OA-{tag}-{sufixo}"), marca: "Zebra".into(), modelo: "GC420t".into(),
+                tipo: "Impressora".into(), status: "RECEBIDO".into(), defeito_relatado: Some("Não imprime".into()),
+                data_entrada: "2026-12-15".into(), cliente_id, cliente_nome: Some("Maria".into()),
+                cliente_telefone: telefone.map(str::to_string), ..EquipamentoInput::default()
+            }).await.map_err(|e| anyhow!(e))?;
+            anyhow::Ok(os.id)
+        }
+    };
+    let pedidos_os_aberta = |eq: i32| {
+        let pool = pool.clone();
+        async move {
+            let n: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM envios_whatsapp_pedidos WHERE equipamento_id = $1 AND tipo = 'os_aberta'),
+                        (SELECT COUNT(*) FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE p.equipamento_id = $1),
+                        (SELECT COUNT(*) FROM comunicacoes WHERE equipamento_id = $1)")
+                .bind(eq).fetch_one(&pool).await?;
+            anyhow::Ok(n)
+        }
+    };
+    // Central + Cloud API: um pedido, uma tentativa PENDENTE com o modelo os_aberta e "#id".
+    let os_cloud = criar_os("C", None, Some("(71) 98888-7777")).await?;
+    assert_eq!(pedidos_os_aberta(os_cloud).await?, (1, 1, 0));
+    let (chave, versao, estado, payload): (String, Option<i64>, String, String) = sqlx::query_as(
+        "SELECT p.chave_evento, p.versao_id, t.estado, t.mensagem_payload::TEXT FROM envios_whatsapp_pedidos p
+         JOIN envios_whatsapp_tentativas t ON t.pedido_id = p.id WHERE p.equipamento_id = $1 AND p.tipo = 'os_aberta'")
+        .bind(os_cloud).fetch_one(&pool).await?;
+    assert_eq!((chave.as_str(), versao, estado.as_str()), (format!("o:{os_cloud}").as_str(), None, "PENDENTE"));
+    let payload: serde_json::Value = serde_json::from_str(&payload)?;
+    assert_eq!(payload["template"], "os_aberta");
+    assert_eq!(payload["parametros"], serde_json::json!(["Maria", "Zebra GC420t", format!("#{os_cloud}")]));
+    assert_eq!(payload["tipoComunicacao"], "OS_ABERTA");
+    assert_eq!(payload["contato"], "5571988887777");
+    // Repetir (gatilho, reenvio manual enquanto pendente) não duplica.
+    assert_eq!(pedir(os_cloud, "os_aberta", false, false).await?.estado, "EM_ANDAMENTO");
+    assert_eq!(pedir(os_cloud, "os_aberta", true, false).await?.estado, "EM_ANDAMENTO");
+    assert_eq!(pedidos_os_aberta(os_cloud).await?, (1, 1, 0));
+    // Processador: válido enquanto a OS está na recepção; conclui e grava o histórico com tipo próprio.
+    let tentativa_os: i64 = sqlx::query_scalar("SELECT t.id FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE p.equipamento_id = $1")
+        .bind(os_cloud).fetch_one(&pool).await?;
+    let mut valido_os = None;
+    while valido_os.is_none() {
+        let lote: Vec<(i64, bool)> = sqlx::query_as("SELECT tentativa_id, valido FROM reservar_envios_whatsapp('proc-os', 50)").fetch_all(&pool).await?;
+        assert!(!lote.is_empty(), "a tentativa de OS aberta precisa ser reservada");
+        valido_os = lote.iter().find(|(id, _)| *id == tentativa_os).map(|(_, v)| *v);
+    }
+    assert_eq!(valido_os, Some(true));
+    assert!(sqlx::query_scalar::<_, bool>("SELECT concluir_envio_whatsapp($1, 'proc-os', 'ENVIADA', 'CLOUD_API', $2, NULL)")
+        .bind(tentativa_os).bind(format!("wamid.OS-{sufixo}")).fetch_one(&pool).await?);
+    let historico_os: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM comunicacoes WHERE equipamento_id = $1 AND tipo = 'OS_ABERTA' AND enviado")
+        .bind(os_cloud).fetch_one(&pool).await?;
+    assert_eq!(historico_os, 1);
+    // Depois de enviado: o automático não repete; o reenvio manual enfileira outra tentativa do mesmo pedido.
+    assert_eq!(pedir(os_cloud, "os_aberta", false, false).await?.estado, "JA_SOLICITADO");
+    assert_eq!(pedir(os_cloud, "os_aberta", true, false).await?.estado, "ENFILEIRADA");
+    assert_eq!(pedidos_os_aberta(os_cloud).await?.0, 1);
+    // A OS saiu da recepção antes do processador: valido = false.
+    sqlx::query("UPDATE equipamentos SET status = 'AGUARDANDO_APROVACAO' WHERE id = $1").bind(os_cloud).execute(&pool).await?;
+    let mut valido_depois = None;
+    while valido_depois.is_none() {
+        let lote: Vec<(i64, i64, bool)> = sqlx::query_as(
+            "SELECT r.tentativa_id, p.equipamento_id::BIGINT, r.valido FROM reservar_envios_whatsapp('proc-os2', 50) r
+             JOIN envios_whatsapp_tentativas t ON t.id = r.tentativa_id JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id").fetch_all(&pool).await?;
+        assert!(!lote.is_empty(), "o reenvio precisa ser reservado");
+        valido_depois = lote.iter().find(|(_, eq, _)| *eq == os_cloud as i64).map(|(_, _, v)| *v);
+    }
+    assert_eq!(valido_depois, Some(false));
+    assert!(pedir(os_cloud, "os_aberta", true, false).await.is_err(), "fora da recepção o aviso é recusado");
+
+    // Cliente que recusou WhatsApp, sem telefone ou com telefone inválido: a OS nasce, nada é gravado.
+    let cliente_recusa: i32 = sqlx::query_scalar("INSERT INTO clientes(nome,tipo_pessoa,documento,empresa_id,ativo,telefone,receber_whatsapp) VALUES ('Sem WhatsApp','PF',$1,$2,true,'71977776666',false) RETURNING id")
+        .bind(format!("R{}", &sufixo[sufixo.len() - 10..])).bind(empresa).fetch_one(&pool).await?;
+    for os in [
+        criar_os("R", Some(cliente_recusa), Some("71977776666")).await?,
+        criar_os("S", None, None).await?,
+        criar_os("I", None, Some("123")).await?,
+    ] {
+        assert_eq!(pedidos_os_aberta(os).await?, (0, 0, 0), "OS {os}");
+    }
+    // Central com Evolution e modo local: nenhum aviso automático novo, e o pedido manual é recusado sem rastro.
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET provedor = 'EVOLUTION', evolution_api_url = 'https://evolution.test/send' WHERE empresa_id = $1")
+        .bind(empresa).execute(&pool).await?;
+    let os_central_evolution = criar_os("E", None, Some("71966665555")).await?;
+    assert_eq!(pedidos_os_aberta(os_central_evolution).await?, (0, 0, 0));
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'LOCAL' WHERE empresa_id = $1").bind(empresa).execute(&pool).await?;
+    let antes_local = fake.requisicoes.load(Ordering::SeqCst);
+    let os_local = criar_os("L", None, Some("71966665555")).await?;
+    assert_eq!(pedidos_os_aberta(os_local).await?, (0, 0, 0));
+    let recusa = pedir(os_local, "os_aberta", true, false).await?;
+    assert!(recusa.estado == "FALHOU" && recusa.pedido_id.is_none(), "{recusa:?}");
+    assert_eq!(pedidos_os_aberta(os_local).await?, (0, 0, 0));
+    assert_eq!(fake.requisicoes.load(Ordering::SeqCst), antes_local, "o modo local não chama a Evolution para OS aberta");
+    // Falha ao enfileirar nunca desfaz a OS: sem tabela de configuração legível, a criação segue.
+    sqlx::query("UPDATE envio_whatsapp_config_empresa SET modo = 'CENTRAL', provedor = 'CLOUD_API', evolution_api_url = NULL WHERE empresa_id = $1")
+        .bind(empresa).execute(&pool).await?;
+    sqlx::query("ALTER TABLE envios_whatsapp_pedidos ADD CONSTRAINT chk_teste_sem_os_aberta CHECK (tipo <> 'os_aberta') NOT VALID").execute(&pool).await?;
+    let criada = criar_os("F", None, Some("71955554444")).await;
+    sqlx::query("ALTER TABLE envios_whatsapp_pedidos DROP CONSTRAINT chk_teste_sem_os_aberta").execute(&pool).await?;
+    let os_falha = criada?;
+    assert_eq!(pedidos_os_aberta(os_falha).await?, (0, 0, 0));
+    let existe: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM equipamentos WHERE id = $1)").bind(os_falha).fetch_one(&pool).await?;
+    assert!(existe, "a OS fica gravada mesmo quando o aviso falha");
+    // O banco recusa chave `o:` em outro tipo e `os_aberta` com versão.
+    assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, equipamento_id, tipo, chave_evento) VALUES ($1, $2, 'equipamento_pronto', 'o:1')")
+        .bind(empresa).bind(os_falha).execute(&pool).await.is_err());
+    assert!(sqlx::query("INSERT INTO envios_whatsapp_pedidos (empresa_id, equipamento_id, tipo, chave_evento, versao_id) SELECT $1, $2, 'os_aberta', 'o:2', id FROM orcamento_versoes WHERE empresa_id = $1 LIMIT 1")
+        .bind(empresa).bind(os_falha).execute(&pool).await.map(|r| r.rows_affected() == 0).unwrap_or(true));
 
     println!("OK: fila de WhatsApp — idempotência, concorrência, resultado incerto, reenvio, sem telefone, imutabilidade, versão do orçamento e modo central (fila, reserva concorrente).");
     Ok(())
