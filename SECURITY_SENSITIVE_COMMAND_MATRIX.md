@@ -34,14 +34,13 @@ Rota `/configuracoes` abre com qualquer de `MANAGE_PROFILES`, `CONFIG_SMTP`, `CO
 | `deactivate_security_profile` | `src-tauri/src/commands/auth.rs` | `UPDATE` em perfis | Administrativo | Exigir `MANAGE_PROFILES` |
 | `reactivate_security_profile` | `src-tauri/src/commands/auth.rs` | `UPDATE` em perfis | Administrativo | Exigir `MANAGE_PROFILES` |
 | `salvar_config_smtp` | `src-tauri/src/commands/smtp.rs` | Gravação segura no keyring | Administrativo | Exigir `CONFIG_SMTP` |
-| `salvar_config_whatsapp` | `src-tauri/src/commands/whatsapp.rs` | Gravação segura no keyring | Administrativo | Exigir `CONFIG_WHATSAPP` |
 | `gerar_backup_postgres` | `src-tauri/src/commands/util.rs` | Execução de backup real | Administrativo | Exigir `MANAGE_PROFILES` e perfil ADMIN ativo da empresa da sessão. Em banco compartilhado, exigir concessão em `autoos_privado.administradores_plataforma` e reconfirmar o PIN. |
 | `restaurar_backup_postgres` | `src-tauri/src/commands/util.rs` | Restore destrutivo | Administrativo | Mesma autorização do backup. Exigir PIN e confirmação textual `RESTAURAR` também em banco de uma empresa. |
 
 ## Observações de Escopo
 
 - `criar_cliente` e `atualizar_cliente` persistem dados, mas não entram no escopo mínimo do P0.1 porque não se enquadram em financeiro, estoque, exclusão ou restore.
-- `enviar_email` e `enviar_whatsapp` fazem saída externa e continuam fora desta matriz porque não persistem estado local; qualquer revisão semântica de permissão deve ser tratada separadamente.
+- `enviar_email` faz saída externa e continua fora desta matriz porque não persiste estado local; qualquer revisão semântica de permissão deve ser tratada separadamente. Não há mais envio direto de WhatsApp pelo desktop (a integração Evolution, com `salvar_config_whatsapp` e `enviar_whatsapp`, foi removida): o WhatsApp sai só pela fila central (`solicitar_envio_whatsapp`).
 - O administrador não define nem vê o PIN definitivo de ninguém: o antigo `reset_security_profile_pin` foi removido. PIN de outro computador ou esquecido passa por `gerar_codigo_primeiro_acesso`; o código só é consumido por `ativar_perfil_com_codigo`, que grava o PIN no keyring do computador de quem o usa.
 - `ativar_perfil_com_codigo` não exige sessão: a credencial é o código (Argon2, 24 h, uso único, um aberto por perfil). Palpites errados são contados no banco e revogam o código na 5ª tentativa; o contador não depende do app aberto nem trava o login por PIN. O código só é consumido depois de o PIN estar gravado no keyring.
 - `salvar_personalizacao_perfil`, `registrar_tour_visto` e `listar_minhas_acoes` agem só sobre o perfil da sessão e não exigem `MANAGE_PROFILES`.

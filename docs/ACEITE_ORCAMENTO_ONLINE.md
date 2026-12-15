@@ -73,7 +73,7 @@ Em `APROVADO` aparece no menu ⋯ (seção "Corrigir um engano") como **Desfazer
 
 ## Envio do link
 
-O botão **Enviar por WhatsApp** do card pede o envio ao comando central da fila (`orcamento_decisao`, veja `docs/FILA_ENVIOS_WHATSAPP.md`): o backend congela o orçamento, gera o token, monta o texto e registra a tentativa; a tela não vê o link. Reenviar o mesmo orçamento reaproveita a versão e não invalida o link já enviado; editar o orçamento cria nova versão e derruba os links antigos. Hoje o transporte é a Evolution API.
+O botão **Enviar por WhatsApp** do card pede o envio ao comando central da fila (`orcamento_decisao`, veja `docs/FILA_ENVIOS_WHATSAPP.md`): o backend congela o orçamento, gera o token, monta o texto e registra a tentativa; a tela não vê o link. Reenviar o mesmo orçamento reaproveita a versão e não invalida o link já enviado; editar o orçamento cria nova versão e derruba os links antigos. O transporte é a Cloud API oficial da Meta, pela fila central.
 
 O card também mostra a **mensagem pronta** (`orcamento-link-message.ts`) com **Copiar mensagem** e **Copiar só o link** para envio manual por outro canal. O botão de email segue desabilitado: `registrarProvedorEnvioOrcamento` em `orcamento-link-envio.ts` é o ponto de ligação quando houver um provedor.
 

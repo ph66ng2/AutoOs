@@ -24,7 +24,7 @@ Usa as versões e respostas de orçamento das migrations 0031–0032 (`docs/ACEI
 
 **Uma vez por contato do cliente (direto do equipamento):** o quadro do orçamento mostra “Quem responde no portal”. Nos detalhes do equipamento, a aba do portal tem o bloco **Acesso ao portal**: o login (CPF/CNPJ do cliente, com **Copiar**), os contatos com nível (“Aprovar e recusar” ou “Só acompanhar”) e se têm senha (“Senha criada” ou “Sem senha”). Cada contato com senha tem **Ver senha** (PIN com a mesma permissão de criar a senha, auditado como `PORTAL_PASSWORD_VIEWED`), com **Copiar senha** e **Copiar login e senha**; **Gerenciar em Contatos** abre a janela já na tela de contatos. Sem ninguém, **Dar acesso a um contato** abre uma janela: escolher o contato (o responsável vem marcado), “pode responder orçamentos”, **Liberar acesso e criar senha**. Falta o contato? **Cadastrar ou editar contatos** abre os contatos na mesma janela e volta com o novo já marcado. A senha sai com **Enviar por WhatsApp** (link `wa.me` aberto no navegador; não passa pelo servidor nem fica no histórico) ou **Copiar**. O mesmo continua em Clientes → Contatos e Portal.
 
-**WhatsApp do orçamento:** se o destinatário (responsável ou cliente) é um contato que responde pelo portal, a mensagem automática diz para aceitar/recusar em status.bmitag.com.br; para os outros continua “responda APROVADO”. Na Cloud API, sem senha nova, todo destinatário recebe o modelo `orcamento_pronto_v3` (detalhes pelo site; responder a mensagem para a equipe registrar a decisão; quem tem acesso ao portal também decide por lá); os modelos `_v2` só entram quando há senha nova a enviar.
+**WhatsApp do orçamento:** se o destinatário (responsável ou cliente) é um contato que responde pelo portal, a mensagem automática diz para aceitar/recusar em status.bmitag.com.br; para os outros continua “responda APROVADO”. Na Cloud API, sem senha nova, todo destinatário recebe o modelo `orcamento_pronto_v3` (detalhes pelo site; responder a mensagem para a equipe registrar a decisão; quem tem acesso ao portal também decide por lá); a senha nova nunca vai pelo WhatsApp automático (o pedido volta `senhaRetida` e o técnico usa o envio manual).
 
 **Em cada atendimento:**
 
@@ -87,12 +87,10 @@ Quem tem só "Acessos do portal" (`MANAGE_STATUS_LINKS`, ex.: Recepção) també
 ### Mensagens
 
 - **Sem portal** (contato sem acesso, ou portal desligado): mensagem informativa, como antes; na Cloud API, modelo `orcamento_pronto_v3` (contato, equipamento, total e prazo).
-- **Pode aceitar ou recusar**: aponta para o Portal das Impressoras com CPF/CNPJ e senha. Cloud API: `orcamento_portal_v2` se há senha nova; `orcamento_pronto_v3` (4 parâmetros) se o contato já tem senha.
-- **Só acompanha**: aponta para o portal com CPF/CNPJ e senha, mantém "responda APROVADO". Cloud API: `orcamento_portal_acompanhar_v2` se há senha nova; `orcamento_pronto_v3` se o contato já tem senha.
+- **Pode aceitar ou recusar**: aponta para o Portal das Impressoras com CPF/CNPJ e senha. Cloud API: `orcamento_pronto_v3` (4 parâmetros) quando o contato já tem senha.
+- **Só acompanha**: aponta para o portal com CPF/CNPJ e senha, mantém "responda APROVADO". Cloud API: `orcamento_pronto_v3` quando o contato já tem senha.
 
-As duas variantes com portal trazem também o nome do contato, a empresa e o CNPJ/CPF. No modo central da fila, o envio com senha nova não é enfileirado: volta `senhaRetida` e o técnico usa o envio manual.
-
-No texto livre (Evolution), a senha vai em claro só no envio direto. O histórico grava `Senha: ••••-••••-••••`.
+As duas variantes com portal trazem também o nome do contato, a empresa e o CNPJ/CPF. Com senha nova, o envio não é enfileirado: volta `senhaRetida` e o técnico usa o envio manual (o WhatsApp automático sai só pela fila central com a Cloud API, que nunca leva a senha). O histórico do envio manual grava `Senha: ••••-••••-••••`.
 
 No e-mail:
 
@@ -100,7 +98,6 @@ No e-mail:
 - A cópia interna (gerência e técnico) vai em e-mail separado, com assunto "[Cópia] ..." e a senha mascarada.
 - Fica uma única comunicação gravada, com a senha mascarada.
 
-Os modelos `_v2` ainda precisam de aprovação da Meta (ver `docs/MODELOS_WHATSAPP_META.md`). Até lá, o envio pela Cloud API com senha nova falha e o técnico usa **Enviar manualmente**; sem senha nova valem os modelos já aprovados.
 
 ### Envio manual e falha
 

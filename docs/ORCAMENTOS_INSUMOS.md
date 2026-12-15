@@ -60,8 +60,9 @@ RASCUNHO ──enviar──> ENVIADO ──aprovar──> APROVADO ──entrega
 ## Envios
 
 PDF no padrão BMI TAG do orçamento técnico (cliente com CPF/CNPJ, itens, desconto, total, validade e
-condições). E-mail com o PDF em anexo (cópia para a gerência, como nos demais e-mails) e WhatsApp com o
-texto do orçamento, ambos pelas configurações de SMTP/WhatsApp já existentes. O histórico de
+condições). E-mail com o PDF em anexo pelo SMTP já configurado (cópia para a gerência, como nos demais
+e-mails). O WhatsApp abre o `wa.me` com o texto do orçamento e a pessoa aperta enviar; não há envio
+automático por API, e o orçamento é marcado como enviado ao abrir o WhatsApp. O histórico de
 comunicações (`comunicacoes`) é por equipamento e não é usado aqui; o registro do envio é o status
 ENVIADO, `enviado_em` e a auditoria. Os serviços atuais de e-mail e WhatsApp não consultam
 `receber_email`/`receber_whatsapp`; a tela só avisa quando o cliente pediu para não receber.
