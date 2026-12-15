@@ -39,8 +39,13 @@ vi.mock("@/lib/pdf-service", () => ({
   PdfService: { construirOrcamentoInsumos: vi.fn().mockResolvedValue({ filename: "OI-34.pdf" }), salvarOrcamentoInsumos: vi.fn() },
 }));
 vi.mock("@/components/equipamentos/PdfPreviewDialog", () => ({
-  PdfPreviewDialog: ({ artifact }: { artifact: { filename: string } | null }) =>
-    artifact ? <div data-testid="pdf-preview">{artifact.filename}</div> : null,
+  PdfPreviewDialog: ({ artifact, onOpenChange }: { artifact: { filename: string } | null; onOpenChange: (aberto: boolean) => void }) =>
+    artifact ? (
+      <div data-testid="pdf-preview">
+        {artifact.filename}
+        <button type="button" onClick={() => onOpenChange(false)}>Fechar PDF</button>
+      </div>
+    ) : null,
 }));
 vi.mock("react-router-dom", () => ({ useNavigate: () => mocks.navigate }));
 
@@ -328,6 +333,19 @@ describe("AcaoVendaDialog: casos da antiga janela do orçamento", () => {
     expect(mocks.ensureSensitiveAccess).toHaveBeenCalled();
     expect(mocks.db.marcarOrcamentoInsumosEnviado).not.toHaveBeenCalled();
     expect(mocks.enviarWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it("a mensagem editada continua depois de ver o PDF e voltar", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp());
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    const campo = await screen.findByLabelText("Mensagem personalizada");
+    const padrao = (campo as HTMLTextAreaElement).value;
+    fireEvent.change(campo, { target: { value: "Texto que eu escrevi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ver PDF" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Fechar PDF" }));
+    expect(await screen.findByLabelText("Mensagem personalizada")).toHaveValue("Texto que eu escrevi");
+    expect(padrao).not.toBe("Texto que eu escrevi");
   });
 
   it("janela aberta: prevê a mensagem direta", async () => {

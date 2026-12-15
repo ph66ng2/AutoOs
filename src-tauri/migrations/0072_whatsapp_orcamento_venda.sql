@@ -319,6 +319,16 @@ BEGIN
                 VALUES (v_t.empresa_id, 'INSUMOS_QUOTE_SENT', v_t.criado_por_profile_id,
                     (SELECT nome FROM public.security_profiles WHERE id = v_t.criado_por_profile_id),
                     format('orcamento_id=%s; canal=WHATSAPP; tentativa=%s', v_t.orcamento_insumos_id, p_tentativa_id), TRUE);
+                -- O status `failed` 131047 pode ter chegado antes do `wamid` e sido aplicado pelo
+                -- gatilho da 0069 no UPDATE da tentativa, antes desta marcação: a queda para o
+                -- modelo não achou o orçamento ENVIADO. Reconcilia agora, na mesma transação.
+                IF EXISTS (
+                    SELECT 1 FROM public.envios_whatsapp_entregas e
+                    WHERE e.tentativa_id = p_tentativa_id AND e.empresa_id = v_t.empresa_id
+                      AND e.estado = 'FALHOU' AND e.erro_codigo = '131047'
+                ) THEN
+                    PERFORM public.autoos_whatsapp_venda_cair_para_modelo(p_tentativa_id, v_t.empresa_id);
+                END IF;
             END IF;
         END IF;
         RETURN;
@@ -662,8 +672,12 @@ CREATE TRIGGER trg_avisar_whatsapp_venda AFTER INSERT OR UPDATE ON whatsapp_ulti
 -- código 131047. Nesse caso, uma única vez por pedido, o orçamento volta ao status anterior ao
 -- envio e uma nova tentativa entra na fila forçando o modelo (`forcarModelo`). Se o orçamento
 -- mudou depois do envio (edição, decisão), nada é refeito: a tela mostra a falha e o WhatsApp manual.
-CREATE OR REPLACE FUNCTION public.autoos_whatsapp_venda_recusa_janela()
-RETURNS TRIGGER
+-- A queda tem dois pontos de entrada, porque o status pode chegar antes ou depois do `wamid`:
+-- o gatilho abaixo (status depois da conclusão) e `autoos_registrar_historico_envio` (status
+-- guardado em `whatsapp_status_pendentes` e aplicado antes de o orçamento ser marcado ENVIADO).
+-- A função é idempotente: a trava do pedido e a regra "uma vez por pedido" impedem segunda queda.
+CREATE OR REPLACE FUNCTION public.autoos_whatsapp_venda_cair_para_modelo(p_tentativa BIGINT, p_empresa INTEGER)
+RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
@@ -672,20 +686,16 @@ DECLARE
     v_t RECORD;
     v_versao TIMESTAMPTZ;
 BEGIN
-    IF NEW.estado <> 'FALHOU' OR NEW.erro_codigo IS DISTINCT FROM '131047'
-       OR (TG_OP = 'UPDATE' AND OLD.estado = 'FALHOU') THEN
-        RETURN NULL;
-    END IF;
     SELECT t.id, t.pedido_id, t.numero, t.empresa_id, t.finalizado_em, t.mensagem_payload,
            t.criado_por_profile_id, p.orcamento_insumos_id
     INTO v_t
     FROM public.envios_whatsapp_tentativas t
     JOIN public.envios_whatsapp_pedidos p ON p.id = t.pedido_id AND p.empresa_id = t.empresa_id
-    WHERE t.id = NEW.tentativa_id AND t.empresa_id = NEW.empresa_id
+    WHERE t.id = p_tentativa AND t.empresa_id = p_empresa
       AND p.tipo = 'orcamento_venda' AND t.estado = 'ENVIADA' AND t.caminho_venda = 'LIVRE'
     FOR UPDATE OF p;
     IF NOT FOUND THEN
-        RETURN NULL;
+        RETURN;
     END IF;
     -- Uma vez por pedido: a tentativa recusada precisa ser a última e nenhuma pode ter forçado o modelo.
     IF EXISTS (
@@ -693,18 +703,20 @@ BEGIN
         WHERE t.pedido_id = v_t.pedido_id
           AND (t.numero > v_t.numero OR COALESCE((t.mensagem_payload->>'forcarModelo')::BOOLEAN, FALSE))
     ) THEN
-        RETURN NULL;
+        RETURN;
     END IF;
 
     -- Só desfaz a marcação feita por este envio (mesmo instante da conclusão, nada mudou depois).
+    -- `clock_timestamp()`: na corrida a queda roda no mesmo comando da conclusão, e a versão
+    -- reaberta precisa ser diferente da versão marcada como enviada.
     UPDATE public.orcamentos_insumos
     SET status = CASE WHEN v_t.mensagem_payload->>'statusAnterior' = 'RASCUNHO' THEN 'RASCUNHO' ELSE status END,
-        atualizado_em = statement_timestamp()
+        atualizado_em = GREATEST(clock_timestamp(), statement_timestamp() + INTERVAL '1 microsecond')
     WHERE id = v_t.orcamento_insumos_id AND empresa_id = v_t.empresa_id
       AND status = 'ENVIADO' AND atualizado_em = v_t.finalizado_em
     RETURNING atualizado_em INTO v_versao;
     IF v_versao IS NULL THEN
-        RETURN NULL;
+        RETURN;
     END IF;
 
     INSERT INTO public.envios_whatsapp_tentativas
@@ -716,6 +728,21 @@ BEGIN
     VALUES (v_t.empresa_id, 'INSUMOS_QUOTE_WHATSAPP_TEMPLATE_FALLBACK', v_t.criado_por_profile_id,
         (SELECT nome FROM public.security_profiles WHERE id = v_t.criado_por_profile_id),
         format('orcamento_id=%s; tentativa_recusada=%s; codigo=131047', v_t.orcamento_insumos_id, v_t.id), TRUE);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.autoos_whatsapp_venda_recusa_janela()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    IF NEW.estado <> 'FALHOU' OR NEW.erro_codigo IS DISTINCT FROM '131047'
+       OR (TG_OP = 'UPDATE' AND OLD.estado = 'FALHOU') THEN
+        RETURN NULL;
+    END IF;
+    PERFORM public.autoos_whatsapp_venda_cair_para_modelo(NEW.tentativa_id, NEW.empresa_id);
     RETURN NULL;
 END;
 $$;
@@ -734,7 +761,8 @@ BEGIN
         'solicitar_whatsapp_venda(INTEGER, INTEGER, INTEGER, TIMESTAMPTZ, TEXT, BIGINT, BOOLEAN)',
         'preparar_whatsapp_venda(BIGINT, TEXT, BOOLEAN)',
         'concluir_whatsapp_venda(BIGINT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN)',
-        'avisar_whatsapp_venda()', 'autoos_whatsapp_venda_recusa_janela()'
+        'avisar_whatsapp_venda()', 'autoos_whatsapp_venda_recusa_janela()',
+        'autoos_whatsapp_venda_cair_para_modelo(BIGINT, INTEGER)'
     ] LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION public.%s FROM PUBLIC', v_funcao);
         FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP

@@ -832,6 +832,57 @@ async fn main() -> Result<()> {
         .bind(venda1).fetch_one(&pool).await?;
     assert_eq!(abertas, 0);
 
+    // V3b. Corrida: o `failed` 131047 chega antes de o processador gravar o `wamid`. O status fica
+    // pendente e é aplicado na conclusão, antes da marcação ENVIADO; a queda para o modelo acontece
+    // assim mesmo, uma vez só, e o orçamento não fica ENVIADO com a mensagem recusada.
+    let venda4 = nova_venda(91_004).await?;
+    let versao4 = status_venda(venda4).await?["versao"].as_str().unwrap().to_string();
+    let t6 = pedir_venda(venda4, versao4.clone(), None).await.map_err(|e| anyhow!(e))?;
+    assert_eq!(reservar_venda(t6, "proc-venda").await?["caminho"], "LIVRE");
+    let r: String = sqlx::query_scalar("SELECT whatsapp_webhook_registrar_status($1, $2, 'failed', NOW(), '131047', 'Re-engagement message')")
+        .bind(&numero).bind(format!("wamid.V{t6}")).fetch_one(&pool).await?;
+    assert_eq!(r, "PENDENTE", "status antes do wamid fica guardado");
+    concluir_venda(t6, "proc-venda", "ENVIADA").await?;
+    let entrega: (String, Option<String>) = sqlx::query_as("SELECT estado, erro_codigo FROM envios_whatsapp_entregas WHERE tentativa_id = $1")
+        .bind(t6).fetch_one(&pool).await?;
+    assert_eq!((entrega.0.as_str(), entrega.1.as_deref()), ("FALHOU", Some("131047")), "o pendente foi aplicado na conclusão");
+    let (status, versao_reaberta4) = venda_db(venda4).await?;
+    assert_eq!(status, "RASCUNHO", "não fica ENVIADO com a mensagem recusada");
+    let forcadas = |venda: i32| {
+        let pool = pool.clone();
+        async move {
+            let ids: Vec<i64> = sqlx::query_scalar("SELECT t.id FROM envios_whatsapp_tentativas t JOIN envios_whatsapp_pedidos p ON p.id = t.pedido_id WHERE p.orcamento_insumos_id = $1 AND (t.mensagem_payload->>'forcarModelo')::BOOLEAN ORDER BY t.id")
+                .bind(venda).fetch_all(&pool).await?;
+            anyhow::Ok(ids)
+        }
+    };
+    let quedas = forcadas(venda4).await?;
+    assert_eq!(quedas.len(), 1, "o modelo entra na fila uma única vez");
+    let t7 = quedas[0];
+    let (estado7, mesma_versao): (String, bool) = sqlx::query_as("SELECT t.estado, (t.mensagem_payload->>'versao')::TIMESTAMPTZ = o.atualizado_em FROM envios_whatsapp_tentativas t, orcamentos_insumos o WHERE t.id = $1 AND o.id = $2")
+        .bind(t7).bind(venda4).fetch_one(&pool).await?;
+    assert_eq!(estado7, "PENDENTE");
+    assert!(mesma_versao, "a nova tentativa leva a versão reaberta ({versao_reaberta4})");
+    let versao_marcada: bool = sqlx::query_scalar("SELECT o.atualizado_em > t.finalizado_em FROM envios_whatsapp_tentativas t, orcamentos_insumos o WHERE t.id = $1 AND o.id = $2")
+        .bind(t6).bind(venda4).fetch_one(&pool).await?;
+    assert!(versao_marcada, "a versão reaberta é posterior à marcação de enviado");
+    let fallback: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM security_audit_log WHERE event_type = 'INSUMOS_QUOTE_WHATSAPP_TEMPLATE_FALLBACK' AND details LIKE $1")
+        .bind(format!("orcamento_id={venda4};%")).fetch_one(&pool).await?;
+    assert_eq!(fallback, 1);
+    // Idempotência: reentrega do webhook e nova chamada da queda não criam outra tentativa.
+    let r: String = sqlx::query_scalar("SELECT whatsapp_webhook_registrar_status($1, $2, 'failed', NOW(), '131047', 'Re-engagement message')")
+        .bind(&numero).bind(format!("wamid.V{t6}")).fetch_one(&pool).await?;
+    assert_eq!(r, "DUPLICADO");
+    sqlx::query("SELECT autoos_whatsapp_venda_cair_para_modelo($1, $2)").bind(t6).bind(empresa).execute(&pool).await?;
+    assert_eq!(forcadas(venda4).await?, vec![t7], "uma queda por pedido");
+    assert_eq!(venda_db(venda4).await?.0, "RASCUNHO");
+    // O modelo sai e só então o orçamento fica ENVIADO.
+    let preparo = reservar_venda(t7, "proc-venda").await?;
+    assert_eq!(preparo["caminho"], "MODELO", "{preparo}");
+    concluir_venda(t7, "proc-venda", "ENVIADA").await?;
+    assert_eq!(venda_db(venda4).await?.0, "ENVIADO");
+    assert_eq!(forcadas(venda4).await?, vec![t7]);
+
     // V4. Recusa síncrona (131047 na resposta): o processador prepara de novo, agora pelo modelo.
     let venda2 = nova_venda(91_002).await?;
     let versao2 = status_venda(venda2).await?["versao"].as_str().unwrap().to_string();

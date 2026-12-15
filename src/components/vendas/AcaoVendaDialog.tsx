@@ -124,6 +124,8 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
   const [detalhePagamento, setDetalhePagamento] = useState("");
   const [erroLocal, setErroLocal] = useState<string | null>(null);
   const [confirmaDevolucao, setConfirmaDevolucao] = useState(false);
+  // Fica aqui, não em EnvioWhatsappVenda: o envio desmonta enquanto o PDF está aberto.
+  const [rascunhoWhatsapp, setRascunhoWhatsapp] = useState<string | null>(null);
 
   const {
     podeSalvarPdf,
@@ -148,11 +150,13 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
     setFase({ tipo: "fechado" });
     setErro(null);
     setErroLocal(null);
+    setRascunhoWhatsapp(null);
     onFechar();
   }
 
   // Cada ação pedida abre o modal dela; a lista carrega o orçamento antes.
   useEffect(() => {
+    setRascunhoWhatsapp(null);
     if (!acao || vendaId == null) {
       setFase({ tipo: "fechado" });
       return;
@@ -361,6 +365,8 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
                   abrirManual={(texto, telefone, versao) => enviar("WHATSAPP", { texto, telefone, versao })}
                   fechar={fechar}
                   verPdf={() => setFase({ tipo: "pdf", voltarAoEnvio: "WHATSAPP" })}
+                  textoEditado={rascunhoWhatsapp}
+                  setTextoEditado={setRascunhoWhatsapp}
                 />
               )}
               {canal !== "WHATSAPP" && <DialogFooter className="sm:justify-between">

@@ -19,11 +19,13 @@ type Props = {
   abrirManual: (texto: string, telefone: string | null, versao: string) => Promise<boolean>;
   fechar: () => void;
   verPdf: () => void;
+  /** Rascunho da mensagem guardado pelo diálogo pai: sobrevive à ida e volta ao PDF. */
+  textoEditado: string | null;
+  setTextoEditado: (texto: string) => void;
 };
 
-export function EnvioWhatsappVenda({ venda, visivel, ocupado, setOcupado, liberar, abrirManual, fechar, verPdf }: Props) {
+export function EnvioWhatsappVenda({ venda, visivel, ocupado, setOcupado, liberar, abrirManual, fechar, verPdf, textoEditado, setTextoEditado }: Props) {
   const { status, erro, recarregar, solicitar } = useWhatsappVenda(venda.id);
-  const [textoEditado, setTextoEditado] = useState<string | null>(null);
   const [confirmada, setConfirmada] = useState<number | null>(null);
   const [erroAcao, setErroAcao] = useState<string | null>(null);
   if (!visivel) return null;
