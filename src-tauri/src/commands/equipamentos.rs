@@ -1160,6 +1160,8 @@ pub async fn criar_equipamento(input: EquipamentoInput) -> Result<EquipamentoRow
         .await;
     }
     info!("Equipamento criado: id={}", id);
+    // A OS já está gravada: o aviso de OS aberta é best effort e nunca falha a criação.
+    super::envio_whatsapp::enfileirar_aviso_os_aberta(&pool, empresa_id, id).await;
     buscar_equipamento(id, None).await
 }
 

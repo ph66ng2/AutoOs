@@ -1,38 +1,112 @@
-# Modelos de WhatsApp para a Meta (orçamento com acesso ao portal)
+# Modelos de WhatsApp para a Meta (Cloud API do BMIBOT)
 
-Estes são os modelos novos que a Cloud API vai usar quando o orçamento for enviado com link do portal, usuário e senha. O texto da Evolution (mensagem livre) é montado no código e não precisa de aprovação.
+A fila central (`supabase/functions/envio-whatsapp`) envia pela Cloud API um **modelo aprovado** com o componente `body` e os parâmetros na ordem definida em `src-tauri/src/commands/envio_whatsapp.rs`.
 
-Os modelos antigos (`orcamento_portal`, `orcamento_informativo`, `equipamento_pronto`) **continuam como estão** e seguem em uso. Os novos têm sufixo `_v2` e **só são usados quando há senha nova a transmitir** (a senha acabou de ser criada no envio). Sem senha nova (o contato já tem senha), o código usa os modelos já aprovados: `orcamento_portal` (pode aceitar ou recusar) e `orcamento_informativo` (só acompanha), ambos com 4 parâmetros: contato, equipamento, total e prazo.
+Este arquivo é o contrato: nome do modelo, ordem e quantidade de variáveis. O teste `modelos_do_contrato_batem_com_a_documentacao` (`envio_whatsapp.rs`) lê este arquivo e falha se o número de `{{n}}` de um modelo não bater com o número de parâmetros que o código envia.
 
-## Como criar
+## Modelos em uso
 
-No Gerenciador do WhatsApp, em **Modelos de mensagem > Criar modelo**:
+| Modelo | Evento (`tipo` na fila) | Quando | Parâmetros |
+|--------|-------------------------|--------|------------|
+| `os_aberta_v3` | `os_aberta` | OS criada (Nova entrada ou Balcão), só no envio central com Cloud API | 3 |
+| `orcamento_pronto_v3` | `orcamento_informativo` | Orçamento enviado **sem senha nova** do portal (qualquer destinatário: sem portal, Acompanhar ou Decidir) | 4 |
+| `orcamento_portal_v2` | `orcamento_informativo` | Senha nova, contato Decidir (o central retém a senha) | 7 |
+| `orcamento_portal_acompanhar_v2` | `orcamento_informativo` | Senha nova, contato Acompanhar (idem) | 7 |
+| `equipamento_pronto_v3` | `equipamento_pronto` | OS mudou para PRONTO | 3 |
 
-- **Categoria:** Utilidade
+O `tipo` do evento na fila (`orcamento_informativo`, `equipamento_pronto`, `os_aberta`) é separado do nome do modelo: o evento não mudou, só o modelo que o código escolhe.
+
+## Configuração comum dos modelos novos
+
+os modelos `orcamento_pronto_v3`, `equipamento_pronto_v3` e `os_aberta_v3` foram submetidos na Meta com:
+
+- **Categoria:** Utilidade (`UTILITY`)
 - **Idioma:** Português (BR), `pt_BR`
-- **Nome:** exatamente como abaixo (minúsculas e `_`). O código envia por este nome.
-- **Cabeçalho, rodapé e botões:** nenhum.
-- **Corpo:** cole o texto abaixo e, para cada variável, informe o exemplo da tabela.
+- **Cabeçalho:** nenhum
+- **Rodapé:** `BMI Tag · seg a sex, 8h–12h e 13h–17h`
+- **Botões (URL fixa, sem variável; o código não envia componente de botão):** "Acompanhar no site" → `https://status.bmitag.com.br` e "Fale com a gente" → `https://bmitag.com.br/suporte`.
+- **Canal humano:** a Meta recusou botão URL direto para `wa.me`. O botão "Fale com a gente" abre a página de suporte do site da BMI (repositório `ph66ng2/lp-tag`, arquivo `suporte/index.html`), que leva ao WhatsApp da equipe, (71) 98165-0801, e ao e-mail. **A página precisa estar no ar antes da aprovação do modelo.** O texto dos modelos não traz o telefone.
+- **Nomes:** a Meta não permite editar modelo PENDING nem reutilizar nome apagado por ~30 dias; por isso os nomes finais têm sufixo `_v3`. A primeira submissão (`orcamento_pronto`, `equipamento_pronto_v2`, `os_aberta`) foi apagada em 15/12/2026, antes da aprovação.
 
-As variáveis precisam aparecer no texto na ordem `{{1}}`, `{{2}}`, … e a Meta recusa valor com quebra de linha. Por isso os parâmetros são sempre uma linha só.
+As variáveis aparecem na ordem `{{1}}`, `{{2}}`, … e a Meta recusa valor com quebra de linha, por isso cada parâmetro é uma linha só. Parâmetro vazio vira `-` no processador (a Meta recusa vazio).
 
-## 1. `orcamento_portal_v2` (contato que pode aceitar ou recusar)
+## 1. `os_aberta_v3`
 
-Corpo:
+<!-- modelo:os_aberta_v3 -->
+```
+Olá, {{1}}! Seu equipamento {{2}} foi recebido pela BMI e abrimos a ordem de serviço {{3}}.
 
+O próximo passo é a análise técnica. Enviaremos o orçamento por aqui assim que ele estiver pronto, e você pode acompanhar cada etapa pelo site, no botão abaixo.
+
+Este número envia apenas avisos automáticos. Para falar com a nossa equipe, use o botão Fale com a gente.
+
+Agradecemos a confiança.
+```
+
+| # | O que é | Exemplo para a Meta |
+|---|---------|---------------------|
+| 1 | Nome do destinatário (responsável com telefone, senão o cliente) | Maria Souza |
+| 2 | Equipamento (marca e modelo) | Zebra GC420t |
+| 3 | Número da OS, como a tela mostra | #1234 |
+
+## 2. `orcamento_pronto_v3`
+
+Substitui `orcamento_informativo` e `orcamento_portal` em todo envio **sem senha nova**.
+
+<!-- modelo:orcamento_pronto_v3 -->
+```
+Olá, {{1}}! O orçamento do seu equipamento {{2}} está pronto: total de {{3}}, com prazo de {{4}}.
+
+Você pode ver os detalhes pelo site, no botão abaixo. Para aprovar ou recusar, responda esta mensagem com a sua decisão e a nossa equipe registra. Se você já tem acesso ao Portal do Cliente, também pode decidir pelo site.
+
+Este número envia apenas avisos automáticos. Para outros assuntos, use o botão Fale com a gente.
+
+Agradecemos a confiança.
+```
+
+| # | O que é | Exemplo para a Meta |
+|---|---------|---------------------|
+| 1 | Nome do contato | Maria Souza |
+| 2 | Equipamento | Zebra GC420t |
+| 3 | Total do orçamento | R$ 1.250,00 |
+| 4 | Prazo para aprovação | 29/10/2026 |
+
+Mesma ordem e mesmos valores dos antigos `orcamento_informativo`/`orcamento_portal`.
+
+## 3. `equipamento_pronto_v3`
+
+Substitui `equipamento_pronto`.
+
+<!-- modelo:equipamento_pronto_v3 -->
+```
+Olá, {{1}}! Seu equipamento {{2}} está pronto para retirada. Valor: {{3}}.
+
+Confira os detalhes pelo site, no botão abaixo.
+
+Este número envia apenas avisos automáticos. Para combinar a retirada ou tirar dúvidas, use o botão Fale com a gente.
+
+Agradecemos a confiança.
+```
+
+| # | O que é | Exemplo para a Meta |
+|---|---------|---------------------|
+| 1 | Nome do destinatário | Maria Souza |
+| 2 | Equipamento | Zebra GC420t |
+| 3 | Valor a pagar (sem valor conhecido vai `-`) | R$ 350,00 |
+
+## 4. `orcamento_portal_v2` e `orcamento_portal_acompanhar_v2` (sem mudança)
+
+Só para transmitir **senha nova** do portal. Na fila central a senha nova é retida e o pedido **não é enfileirado** (o técnico usa **Enviar manualmente**), então na prática estes modelos só seriam usados por um envio Cloud API direto com senha. Corpo e parâmetros continuam como foram submetidos:
+
+<!-- modelo:orcamento_portal_v2 -->
 ```
 Olá, {{1}}! O orçamento da empresa {{2}} para o equipamento {{3}} está pronto. Total: {{4}}. Prazo para aprovação: {{5}}. Para aceitar ou recusar, acesse o Portal das Impressoras em https://status.bmitag.com.br com o CPF/CNPJ {{6}} e a senha {{7}}. Guarde a senha e não a compartilhe.
 ```
 
-## 2. `orcamento_portal_acompanhar_v2` (contato que só acompanha)
-
-Corpo:
-
+<!-- modelo:orcamento_portal_acompanhar_v2 -->
 ```
 Olá, {{1}}! O orçamento da empresa {{2}} para o equipamento {{3}} está pronto. Total: {{4}}. Prazo para aprovação: {{5}}. Você pode acompanhar no Portal das Impressoras em https://status.bmitag.com.br com o CPF/CNPJ {{6}} e a senha {{7}}. Para aprovar, responda APROVADO a esta mensagem.
 ```
-
-## Variáveis (mesma ordem nos dois modelos)
 
 | # | O que é | Exemplo para a Meta |
 |---|---------|---------------------|
@@ -44,21 +118,35 @@ Olá, {{1}}! O orçamento da empresa {{2}} para o equipamento {{3}} está pronto
 | 6 | CPF ou CNPJ do cadastro | 12.345.678/0001-90 |
 | 7 | Senha do portal | K7mQ-9xRt-4wPz |
 
-## Contrato com o código
+Se a Meta recusar modelo com senha: tirar `e a senha {{7}}` e a frase sobre guardar a senha, e no código tirar o sétimo parâmetro.
 
-- O nome do modelo, a ordem e a quantidade de parâmetros são o contrato com `mensagem_informativo` (`src-tauri/src/commands/envio_whatsapp.rs`). Mudar um deles exige mudar o outro e o teste de parâmetros.
-- O 7º parâmetro é **sempre a senha nova**, criada no envio (ex.: "K7mQ-9xRt-4wPz"). Os `_v2` só são usados nesse caso. Quando o contato **já tinha senha**, o código não usa `_v2`: envia `orcamento_portal` (nível Decidir) ou `orcamento_informativo` (nível Acompanhar), com 4 parâmetros, e a senha não é reexibida nem gravada.
-- O modelo sem portal (`orcamento_informativo`) tem 4 parâmetros: contato, equipamento, total e prazo.
+## Resposta do cliente ("responda esta mensagem")
 
-## Atenção: risco de recusa
+O `orcamento_pronto_v3` promete só que **a equipe registra** a decisão. Quem recebe a resposta é o webhook (`supabase/functions/whatsapp-webhook` + `whatsapp_webhook_registrar_mensagem`, migration 0069), que **nunca aprova nem recusa sozinho**: grava a resposta em `comunicacoes` (`RESPOSTA_CLIENTE`) e cria o alerta `WHATSAPP_RECEBIDO` no sino. A equipe lê e registra a decisão na OS. A resposta é ligada à OS por:
 
-A Meta pode recusar um modelo que carregue **senha**. Se isso acontecer:
+1. **Mensagem citada** (o cliente usa "Responder" na mensagem): `context.id` = `wamid` de um envio central pela Cloud API. Vale para qualquer aviso da fila, inclusive `os_aberta` e `equipamento_pronto_v3`, e independe da etapa da OS.
+2. **Telefone**, se não citou: só quando exatamente **uma** OS em `AGUARDANDO_APROVACAO` das empresas do número tem esse telefone (no envio central, no cadastro da OS ou num contato ativo do cliente).
 
-1. Remova do texto `e a senha {{7}}` e a frase `Guarde a senha e não a compartilhe.`, e use só as variáveis `{{1}}` a `{{6}}`.
-2. A senha segue por e-mail e na mensagem livre da Evolution. No código, basta tirar o sétimo parâmetro da lista do modelo.
+Quando não liga: duas ou mais OS aguardando aprovação para o mesmo telefone (sem citar) geram alerta "sem OS identificada" com o aviso de ambiguidade; nenhuma OS aguardando gera alerta sem OS. Se o número da Cloud API for compartilhado por mais de uma empresa e a resposta não ligar a uma OS, ela é **ignorada** (nada é gravado). Um teste (`texto_do_orcamento_pronto_promete_so_o_registro_pela_equipe`) trava a frase do modelo e confere que a função do webhook não altera o status da OS.
 
-Enquanto os modelos não forem aprovados, quem usa a Evolution não é afetado. Na Cloud API, o envio automático falha e o técnico usa o envio manual.
+## O que mudou no código
 
-## Onde isto entra no código
+- `mensagem_informativo`: os dois ramos sem senha nova (Decidir sem senha; Acompanhar sem senha ou sem portal) usam `orcamento_pronto_v3` com os mesmos 4 parâmetros. Os `_v2` não mudaram.
+- `mensagem_pronto`: usa `equipamento_pronto_v3` com os mesmos 3 parâmetros.
+- `mensagem_os_aberta` e o tipo `os_aberta` da fila (migration 0070): ver `docs/FILA_ENVIOS_WHATSAPP.md`.
+- A Edge Function `envio-whatsapp` não muda: ela lê o nome do modelo do payload da tentativa.
 
-O nome do modelo e a ordem dos parâmetros ficam em `mensagem_informativo` (`src-tauri/src/commands/envio_whatsapp.rs`). A ordem da tabela acima é o contrato: mudar uma exige mudar a outra.
+## Transição
+
+1. **Antes do deploy deste código:** os modelos antigos (`orcamento_informativo`, `orcamento_portal`, `equipamento_pronto`) continuam aprovados e em uso. Os novos ficam `PENDING` sem efeito.
+2. **Deploy só depois de os três modelos novos estarem aprovados.** Com um modelo novo ainda pendente, a Meta recusa o envio e a tentativa termina `FALHOU`; o técnico reenvia ou usa o contato manual.
+3. **Pedidos antigos na fila:** o nome do modelo é gravado no `mensagem_payload` da tentativa quando o pedido é criado. Uma tentativa `PENDENTE` criada antes do deploy continua com o nome antigo, e isso é aceitável porque os modelos antigos seguem aprovados. A fila expira pendentes em 6 horas (`varrer_envios_whatsapp`).
+4. **Depois do deploy e da fila esvaziada** (nenhuma tentativa `PENDENTE`/`PREPARANDO` com modelo antigo no payload), os modelos antigos podem ser apagados na Meta, **com o ok do Paulo**. Para conferir:
+
+   ```sql
+   SELECT COUNT(*) FROM envios_whatsapp_tentativas
+   WHERE estado IN ('PENDENTE', 'PREPARANDO')
+     AND mensagem_payload->>'template' IN ('orcamento_informativo', 'orcamento_portal', 'equipamento_pronto');
+   ```
+
+   Reenvio manual de um pedido antigo monta o payload de novo, já com o modelo novo.

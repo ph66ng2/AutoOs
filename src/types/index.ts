@@ -230,7 +230,8 @@ export interface RespostaOrcamentoInfo {
   ordemCompra?: string | null;
 }
 
-export type TipoEnvioWhatsapp = "orcamento_informativo" | "equipamento_pronto";
+/** `os_aberta` é enfileirado pelo backend ao criar a OS (só envio central com Cloud API). */
+export type TipoEnvioWhatsapp = "orcamento_informativo" | "equipamento_pronto" | "os_aberta";
 
 export type EstadoEnvioWhatsapp =
   | "ENFILEIRADA"
