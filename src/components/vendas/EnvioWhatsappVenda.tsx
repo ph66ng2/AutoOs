@@ -66,7 +66,7 @@ export function EnvioWhatsappVenda({ venda, visivel, ocupado, setOcupado, libera
         </div>
       )}
       {status?.motivo && !(venda.cliente_receber_whatsapp === false && status.motivo.includes("não autorizou")) && (
-        <p className="rounded-xl bg-status-wait-bg px-4 py-2.5 text-sm text-status-wait">
+        <p className="rounded-xl bg-status-wait-bg px-4 py-3 text-sm text-status-wait">
           Envio automático indisponível: {status.motivo} Se preferir, use “Abrir no WhatsApp” e envie a mensagem você mesmo.
         </p>
       )}
