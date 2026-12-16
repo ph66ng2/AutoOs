@@ -59,7 +59,7 @@ Marcações: `CNPJ_INVALIDO`, `CNPJ_NAO_ENCONTRADO`, `CNPJ_INATIVO`, `CONCORRENT
 
 ## Silêncio do bot
 
-1. Eco da equipe (`portaria_registrar_eco`, vindo de `smb_message_echoes`, inclusive `edit` e `revoke`): a sessão vai para `EM_ATENDIMENTO_HUMANO`, grava `humano_assumiu_em` (o primeiro eco) e `ultimo_humano_em`, e todas as ações `PENDENTE` são canceladas. Um `wamid` que o próprio bot enviou é ignorado. Se o eco chegar antes de `portaria_concluir_acao`, a conclusão reconcilia o mesmo `wamid` como BOT e restaura o estado compatível com a ação somente se não houver um eco humano posterior na sessão; um eco humano posterior sempre mantém o silêncio.
+1. Eco da equipe (`portaria_registrar_eco`, vindo de `smb_message_echoes`, inclusive `edit` e `revoke`): a sessão vai para `EM_ATENDIMENTO_HUMANO`, grava `humano_assumiu_em` (o primeiro eco) e `ultimo_humano_em`, e todas as ações `PENDENTE` são canceladas. Um `wamid` que o próprio bot enviou é ignorado. Se o eco chegar antes de `portaria_concluir_acao`, a conclusão reconcilia o mesmo `wamid` como BOT e restaura o estado compatível com a ação somente se não houver um eco humano posterior na sessão. Também reabre as ações canceladas por esse eco, preservando o horário agendado; não recria lembrete após resposta do cliente nem se já enviado ou pendente. As marcas humanas são recalculadas dos ecos `EQUIPE_APP` restantes, e um eco humano genuíno mantém o silêncio.
 2. A reserva (`portaria_reservar_acoes`) confere de novo antes de cada envio e cancela a ação nestes casos:
    - a sessão está em atendimento humano, encerrada ou expirada;
    - chegou eco depois de a ação ser criada;

@@ -268,6 +268,8 @@ CREATE INDEX IF NOT EXISTS idx_portaria_acoes_enviando
 CREATE INDEX IF NOT EXISTS idx_portaria_acoes_sessao ON portaria_acoes (sessao_id, estado);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_portaria_acoes_wamid ON portaria_acoes (wamid) WHERE wamid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_portaria_acoes_criada ON portaria_acoes (criada_em);
+ALTER TABLE public.portaria_acoes
+    ADD COLUMN IF NOT EXISTS eco_cancelamento_wamid TEXT;
 
 -- ─── Cache de consulta de CNPJ (dado público da Receita; vale 30 dias) ──────
 CREATE TABLE IF NOT EXISTS portaria_cnpj_cache (
@@ -1303,6 +1305,10 @@ BEGIN
     WHERE s.id = v_sessao;
     UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
     PERFORM public.portaria_cancelar_pendentes(v_sessao, 'ECO_DA_EQUIPE');
+    UPDATE public.portaria_acoes
+    SET eco_cancelamento_wamid = v_wamid
+    WHERE sessao_id = v_sessao AND estado = 'CANCELADA' AND motivo = 'ECO_DA_EQUIPE'
+      AND eco_cancelamento_wamid IS NULL;
     RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao;
 END;
 $$;
@@ -1759,6 +1765,34 @@ BEGIN
                              AND e.wamid <> v_wamid
                              AND e.recebido_em >= v_a.criada_em) THEN
             UPDATE public.portaria_eventos SET origem = 'BOT', tipo = lower(v_a.tipo) WHERE wamid = v_wamid;
+            -- Reabre apenas o que este eco falso cancelou. Um formulário já recebido
+            -- encerra a etapa e impede a restauração; lembrete enviado também nunca volta.
+            IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
+                       WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO')
+               AND NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
+                               WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'CLIENTE'
+                                 AND e.tipo = 'nfm_reply' AND e.recebido_em >= v_a.criada_em) THEN
+                UPDATE public.portaria_acoes a
+                SET estado = 'PENDENTE', motivo = NULL, concluida_em = NULL,
+                    eco_cancelamento_wamid = NULL
+                FROM public.portaria_sessoes s
+                WHERE a.sessao_id = v_a.sessao_id AND a.estado = 'CANCELADA'
+                  AND a.eco_cancelamento_wamid = v_wamid
+                  AND NOT (a.tipo = 'LEMBRETE' AND s.lembrete_enviado)
+                  AND (a.tipo <> 'LEMBRETE' OR NOT EXISTS (
+                      SELECT 1 FROM public.portaria_acoes p
+                      WHERE p.sessao_id = a.sessao_id AND p.tipo = 'LEMBRETE'
+                        AND p.estado IN ('PENDENTE', 'ENVIANDO')))
+                  AND s.id = a.sessao_id;
+            END IF;
+            -- As marcas são derivadas dos ecos EQUIPE_APP restantes da sessão; assim
+            -- um eco reclassificado não contamina a janela de 24 h, e ecos genuínos ficam.
+            UPDATE public.portaria_sessoes s
+            SET humano_assumiu_em = (SELECT min(e.momento) FROM public.portaria_eventos e
+                                     WHERE e.sessao_id = s.id AND e.origem = 'EQUIPE_APP'),
+                ultimo_humano_em = (SELECT max(e.momento) FROM public.portaria_eventos e
+                                    WHERE e.sessao_id = s.id AND e.origem = 'EQUIPE_APP')
+            WHERE s.id = v_a.sessao_id;
             UPDATE public.portaria_sessoes
             SET estado = CASE v_a.tipo
                     WHEN 'SAUDACAO_FLOW' THEN 'AGUARDANDO_FORMULARIO'

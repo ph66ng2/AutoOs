@@ -645,6 +645,9 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     let (_, s3, _) = ctx.msg(NUMERO_A, "5571999990022").await?;
     let s3 = s3.unwrap();
     let r3 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s3).context("reserva corrida eco")?;
+    let lembrete_antes: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT enviar_apos FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'",
+    ).bind(s3).fetch_one(&ctx.pool).await?;
     let w3 = ctx.wamid("race_bot");
     let (race_res, _) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT resultado, sessao_id FROM portaria_registrar_eco($1, $2, '5571999990022', NULL, 'text', NULL)")
         .bind(NUMERO_A).bind(&w3).fetch_one(&ctx.pool).await?;
@@ -653,6 +656,31 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ensure!(ctx.estado(s3).await? == "AGUARDANDO_FORMULARIO", "conclusão reconhece eco antecipado do bot");
     let origem: String = sqlx::query_scalar("SELECT origem FROM portaria_eventos WHERE wamid = $1").bind(&w3).fetch_one(&ctx.pool).await?;
     ensure!(origem == "BOT", "evento antecipado reconciliado como BOT");
+    let lembretes: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT estado, enviar_apos FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'",
+    ).bind(s3).fetch_all(&ctx.pool).await?;
+    ensure!(lembretes.len() == 1 && lembretes[0].0 == "PENDENTE" && lembretes[0].1 == lembrete_antes, "lembrete agendado restaurado uma única vez preservando horário: {lembretes:?}");
+    let marcas_s3: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1",
+    ).bind(s3).fetch_one(&ctx.pool).await?;
+    ensure!(marcas_s3 == (None, None), "eco falso não deixa marcas humanas: {marcas_s3:?}");
+
+    // Formulário já recebido enquanto o eco falso deixa a sessão temporariamente humana:
+    // a resposta é registrada, mas o lembrete cancelado não pode voltar na reconciliação.
+    let (_, s6, _) = ctx.msg(NUMERO_A, "5571999990026").await?;
+    let s6 = s6.unwrap();
+    let r6 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s6).context("reserva formulário antes")?;
+    let token6 = r6.flow_token.clone().context("token do formulário")?;
+    let w6 = ctx.wamid("race_flow");
+    let (eco6, _) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT resultado, sessao_id FROM portaria_registrar_eco($1, $2, '5571999990026', NULL, 'text', NULL)")
+        .bind(NUMERO_A).bind(&w6).fetch_one(&ctx.pool).await?;
+    ensure!(eco6 == "HUMANO", "eco antes da conclusão deixa sessão humana provisória");
+    let (flow6, _, _) = ctx.flow(NUMERO_A, "5571999990026", &token6, serde_json::json!({"sem_cnpj": true})).await?;
+    ensure!(flow6 == "HUMANO", "resposta do Flow é registrada durante a janela humana provisória");
+    ctx.concluir(r6.acao_id, "ENVIADA", Some(&w6)).await?;
+    let estado_lembrete6: String = sqlx::query_scalar("SELECT estado FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'")
+        .bind(s6).fetch_one(&ctx.pool).await?;
+    ensure!(estado_lembrete6 == "CANCELADA", "resposta já recebida impede restauração do lembrete");
 
     // O atendente pode responder enquanto o envio está em andamento e antes do eco do bot.
     let (_, s5, _) = ctx.msg(NUMERO_A, "5571999990024").await?;
@@ -682,11 +710,15 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ctx.eco(NUMERO_A, "5571999990023", Some(Utc::now() + chrono::Duration::milliseconds(1))).await?;
     ctx.concluir(r4.acao_id, "ENVIADA", Some(&w4)).await?;
     ensure!(ctx.estado(s4).await? == "EM_ATENDIMENTO_HUMANO", "eco humano posterior mantém silêncio");
+    let lembrete_s4: String = sqlx::query_scalar("SELECT estado FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'")
+        .bind(s4).fetch_one(&ctx.pool).await?;
+    ensure!(lembrete_s4 == "CANCELADA", "eco humano real mantém lembrete cancelado");
     ctx.encerrar(sessao).await?;
     ctx.encerrar(s2).await?;
     ctx.encerrar(s3).await?;
     ctx.encerrar(s4).await?;
     ctx.encerrar(s5).await?;
+    ctx.encerrar(s6).await?;
     Ok(())
 }
 
