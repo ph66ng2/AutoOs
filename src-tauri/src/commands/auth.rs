@@ -7,6 +7,7 @@ use argon2::{
 use chrono::{DateTime, Duration, Utc};
 use keyring::Entry;
 use super::cofre_passagem::{com_passagem, PassagemCofre};
+use super::pin_banco;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool, Row};
@@ -1322,7 +1323,13 @@ fn copiar_pin_legado(active_id: i32) -> Result<(), String> {
 }
 
 /// Resumo do perfil lendo o cofre fora do worker async. Falha se o cofre estiver indisponível.
+/// Com `pin_no_banco` ligado, `pin_configured` vem do banco e o cofre não é lido.
 async fn to_profile_summary(record: SecurityProfileRecord) -> Result<SecurityProfileSummary, String> {
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    if pin_banco::ligado(&pool).await? {
+        let estado = pin_banco::status(&pool, record.id, record.empresa_id).await?;
+        return profile_summary(record, estado.tem_pin);
+    }
     let pin_configured = load_profile_pin_for_record_async(&record).await?.is_some();
     profile_summary(record, pin_configured)
 }
@@ -1335,6 +1342,89 @@ async fn resumo_e_pin(
     let stored = load_profile_pin_for_record_async(&record).await?;
     let summary = profile_summary(record, stored.is_some())?;
     Ok((summary, stored))
+}
+
+/// De onde vem o PIN do perfil: do keyring deste computador (flag `pin_no_banco` desligada, como
+/// sempre foi) ou do banco (flag ligada; nunca há desbloqueio sem banco nem volta ao keyring).
+enum PinDoPerfil {
+    Local(Option<StoredSensitivePin>),
+    Banco(pin_banco::StatusPinBanco),
+}
+
+impl PinDoPerfil {
+    fn configurado(&self) -> bool {
+        match self {
+            PinDoPerfil::Local(stored) => stored.is_some(),
+            PinDoPerfil::Banco(estado) => estado.tem_pin,
+        }
+    }
+}
+
+/// Como `resumo_e_pin`, escolhendo a fonte pela flag.
+async fn resumo_e_pin_do_perfil(
+    pool: &PgPool,
+    record: SecurityProfileRecord,
+) -> Result<(SecurityProfileSummary, PinDoPerfil), String> {
+    if pin_banco::ligado(pool).await? {
+        let estado = pin_banco::status(pool, record.id, record.empresa_id).await?;
+        let summary = profile_summary(record, estado.tem_pin)?;
+        return Ok((summary, PinDoPerfil::Banco(estado)));
+    }
+    let (summary, stored) = resumo_e_pin(record).await?;
+    Ok((summary, PinDoPerfil::Local(stored)))
+}
+
+/// Confere o PIN no banco (o contador central substitui o da memória). `Ok(true)` certo,
+/// `Ok(false)` errado (a tentativa já foi contada e auditada no banco); bloqueio e perfil sem PIN
+/// no banco viram erro.
+async fn conferir_pin_no_banco(
+    pool: &PgPool,
+    profile_id: i32,
+    empresa_id: i32,
+    pin: &str,
+    sem_pin: impl FnOnce() -> String,
+) -> Result<bool, String> {
+    match pin_banco::verificar(pool, profile_id, empresa_id, pin.trim()).await? {
+        pin_banco::Verificacao::Certo => Ok(true),
+        pin_banco::Verificacao::Errado { .. } => Ok(false),
+        pin_banco::Verificacao::Bloqueado { ate } => Err(pin_banco::mensagem_bloqueio(ate)),
+        pin_banco::Verificacao::SemPin => Err(sem_pin()),
+    }
+}
+
+/// PIN do administrador da sessão em ações de gestão (editar, excluir perfil). `None` com a flag
+/// desligada: o chamador segue com a conferência local de sempre.
+async fn conferir_pin_admin_no_banco(
+    actor: &SecurityProfileSummary,
+    admin_pin: &str,
+    sem_pin: &str,
+) -> Result<Option<bool>, String> {
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    if !pin_banco::ligado(&pool).await? {
+        return Ok(None);
+    }
+    let record = fetch_profile_record_by_id(actor.id).await?;
+    let sem_pin = sem_pin.to_string();
+    conferir_pin_no_banco(&pool, record.id, record.empresa_id, admin_pin, move || sem_pin)
+        .await
+        .map(Some)
+}
+
+/// Para o PR 2 (migração silenciosa): envia ao banco o hash Argon2 que este computador guarda
+/// para o perfil. Grava só se o perfil ainda não tem PIN no banco (o primeiro vence). `Ok(None)`
+/// sem PIN local. Hash SHA-256 legado não é enviado: o desbloqueio certo o regrava em Argon2 antes.
+#[allow(dead_code)] // PR 2 (migração silenciosa) e `test_pin_no_banco`.
+pub(crate) async fn migrar_pin_local_para_o_banco(profile_id: i32) -> Result<Option<pin_banco::Migracao>, String> {
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let record = query_profile_by_id(&pool, None, profile_id, false).await?;
+    let Some(stored) = load_profile_pin_for_record_async(&record).await? else {
+        return Ok(None);
+    };
+    if !stored.pin_hash.starts_with("$argon2id$") {
+        return Err("O PIN deste computador está num formato antigo. Desbloqueie o perfil uma vez para atualizá-lo antes de enviar ao banco.".to_string());
+    }
+    let migracao = pin_banco::migrar_hash(&pool, record.id, record.empresa_id, &stored.pin_hash).await?;
+    Ok(Some(migracao))
 }
 
 /// Resumo do perfil sem consultar o cofre: `pin_configured` vem de quem já o consultou.
@@ -1444,16 +1534,23 @@ async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveA
     let active_profile = selecionar_perfil_ativo(&records, selected_at_start)?.clone();
     let active_id = active_profile.id;
 
-    // O cofre é consultado uma única vez por status, fora do worker async e com limite de tempo.
-    // Se estiver travado, o status sai marcado em vez de repetir um prompt do sistema por perfil.
-    let records_para_o_cofre = records.clone();
-    let consulta = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || consultar_cofre(&records_para_o_cofre, active_id)).await;
-    let consulta = migrar_pin_legado_se_pendente(consulta, &active_profile).await?;
-    let (com_pin, keyring_bloqueado) = match consulta {
-        Ok(consulta) => (consulta.com_pin, false),
-        Err(motivo) => {
-            warn!("Cofre de senhas indisponível ao montar o status: {}", motivo);
-            (std::collections::HashSet::new(), true)
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let (com_pin, keyring_bloqueado) = if pin_banco::ligado(&pool).await? {
+        // PIN no banco: o cofre deste computador não é consultado.
+        let empresas: Vec<i32> = records.iter().map(|record| record.empresa_id).collect();
+        (pin_banco::perfis_com_pin(&pool, &empresas).await?, false)
+    } else {
+        // O cofre é consultado uma única vez por status, fora do worker async e com limite de tempo.
+        // Se estiver travado, o status sai marcado em vez de repetir um prompt do sistema por perfil.
+        let records_para_o_cofre = records.clone();
+        let consulta = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || consultar_cofre(&records_para_o_cofre, active_id)).await;
+        let consulta = migrar_pin_legado_se_pendente(consulta, &active_profile).await?;
+        match consulta {
+            Ok(consulta) => (consulta.com_pin, false),
+            Err(motivo) => {
+                warn!("Cofre de senhas indisponível ao montar o status: {}", motivo);
+                (std::collections::HashSet::new(), true)
+            }
         }
     };
 
@@ -1597,6 +1694,18 @@ pub struct PreparoDesbloqueio {
 pub async fn preparar_desbloqueio() -> Result<PreparoDesbloqueio, String> {
     let record = fetch_active_profile_record().await?;
     let active_id = record.id;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    if pin_banco::ligado(&pool).await? {
+        let estado = pin_banco::status(&pool, active_id, record.empresa_id).await?;
+        return Ok(PreparoDesbloqueio {
+            active_profile_id: active_id,
+            nome: record.nome,
+            role: record.role,
+            pin_configured: estado.tem_pin,
+            pin_required: record.pin_required,
+            keyring_bloqueado: false,
+        });
+    }
     let so_o_ativo = vec![record.clone()];
     let consulta = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || consultar_cofre(&so_o_ativo, active_id)).await;
     let legado_pendente = matches!(&consulta, Ok(consulta) if consulta.legado_pendente);
@@ -1625,6 +1734,10 @@ pub async fn configure_sensitive_pin(pin: String, current_pin: Option<String>) -
 
     let records = fetch_profile_records().await?;
     let active_record = perfil_selecionado_para_pin(&records, SELECTED_PROFILE_ID.load(Ordering::Relaxed))?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    if pin_banco::ligado(&pool).await? {
+        return configurar_pin_no_banco(&pool, &records, active_record, &pin, current_pin).await;
+    }
     let (active_profile, stored) = resumo_e_pin(active_record.clone()).await?;
     let algum_pin = if stored.is_some() || active_record.pin_required { true } else { any_profile_has_pin().await? };
     match exigencia_para_configurar_pin(stored.is_some(), active_record.pin_required, algum_pin) {
@@ -1661,11 +1774,101 @@ pub async fn configure_sensitive_pin(pin: String, current_pin: Option<String>) -
     status_snapshot().await
 }
 
+/// `configure_sensitive_pin` com o PIN no banco: mesmas exigências, mas "tem PIN" e o PIN atual
+/// vêm do banco (a conferência do PIN atual conta tentativa no contador central) e o PIN novo é
+/// gravado pela RPC na mesma transação que marca `pin_required`.
+async fn configurar_pin_no_banco(
+    pool: &PgPool,
+    records: &[SecurityProfileRecord],
+    active_record: SecurityProfileRecord,
+    pin: &str,
+    current_pin: Option<String>,
+) -> Result<SensitiveAccessStatus, String> {
+    let profile_id = active_record.id;
+    let empresa_id = active_record.empresa_id;
+    let estado = pin_banco::status(pool, profile_id, empresa_id).await?;
+    let active_profile = profile_summary(active_record.clone(), estado.tem_pin)?;
+    let algum_pin = if estado.tem_pin || active_record.pin_required {
+        true
+    } else {
+        let empresas: Vec<i32> = records.iter().map(|record| record.empresa_id).collect();
+        let com_pin = pin_banco::perfis_com_pin(pool, &empresas).await?;
+        records.iter().any(|record| com_pin.contains(&record.id))
+    };
+    let mut ator = profile_id;
+    match exigencia_para_configurar_pin(estado.tem_pin, active_record.pin_required, algum_pin) {
+        ExigenciaDoPin::PinAtual => {
+            let provided_pin = current_pin.ok_or_else(|| "Informe o PIN atual para alterar o acesso sensível.".to_string())?;
+            let sem_pin = || "Este perfil não possui PIN configurado no banco.".to_string();
+            if !conferir_pin_no_banco(pool, profile_id, empresa_id, &provided_pin, sem_pin).await? {
+                warn!("Tentativa de alteração de PIN com credencial inválida");
+                record_security_event("PIN_CHANGE_FAILED", Some(&active_profile), "PIN atual inválido", false).await;
+                return Err(format!(
+                    "Não foi possível criar um PIN novo porque o perfil \"{}\" (ID {}) já possui um PIN configurado. O PIN atual informado não confere. Use \"Esqueci minha senha\" para redefini-lo ou peça um código ao administrador.",
+                    active_profile.nome, active_profile.id
+                ));
+            }
+        }
+        ExigenciaDoPin::GerenciarPerfis => {
+            ator = require_permission(PERMISSION_MANAGE_PROFILES)?.id;
+        }
+        ExigenciaDoPin::Nenhuma => {}
+    }
+
+    if pin.trim().is_empty() {
+        return Err("Informe um PIN de 4 a 8 dígitos.".to_string());
+    }
+    let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    let primeiro_pin = !active_record.pin_required && !estado.tem_pin;
+    mark_profile_pin_required(&mut tx, empresa_id, profile_id, primeiro_pin).await?;
+    pin_banco::definir(&mut tx, profile_id, empresa_id, pin, pin_banco::OrigemDefinicao::Definido, Some(ator)).await?;
+    tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
+    let mut active_profile = active_profile;
+    active_profile.pin_configured = true;
+    unlock_session(active_profile.clone())?;
+    record_security_event("PIN_CHANGED", Some(&active_profile), "PIN do perfil ativo atualizado no banco", true).await;
+    status_snapshot().await
+}
+
+/// `unlock_sensitive_access` com o PIN no banco. Sem banco não há desbloqueio.
+async fn desbloquear_com_pin_no_banco(
+    pool: &PgPool,
+    active_record: SecurityProfileRecord,
+    pin: &str,
+) -> Result<SensitiveAccessStatus, String> {
+    let empresa_id = active_record.empresa_id;
+    let estado = pin_banco::status(pool, active_record.id, empresa_id).await?;
+    let active_profile = profile_summary(active_record, estado.tem_pin)?;
+    let sem_pin = || format!(
+        "O perfil \"{}\" (ID {}) não possui PIN configurado. Esta tela está tentando desbloquear um PIN inexistente; feche e abra o AutoOS novamente para iniciar a criação do PIN.",
+        active_profile.nome, active_profile.id
+    );
+    if !estado.tem_pin {
+        return Err(sem_pin());
+    }
+    if !conferir_pin_no_banco(pool, active_profile.id, empresa_id, pin, sem_pin).await? {
+        warn!("Tentativa de desbloqueio sensível com PIN inválido");
+        record_security_event("UNLOCK_FAILED", Some(&active_profile), "PIN inválido", false).await;
+        return Err(format!(
+            "O PIN informado não corresponde ao PIN já configurado para o perfil \"{}\" (ID {}). Esta ação é um desbloqueio, não a criação de um PIN novo. Se você não reconhece esse PIN, use \"Esqueci minha senha\" para redefini-lo.",
+            active_profile.nome, active_profile.id
+        ));
+    }
+    debug!("Acesso sensível desbloqueado para perfil {}", active_profile.nome);
+    unlock_session(active_profile.clone())?;
+    record_security_event("UNLOCK_SUCCESS", Some(&active_profile), "Sessão sensível desbloqueada", true).await;
+    status_snapshot().await
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn unlock_sensitive_access(pin: String) -> Result<SensitiveAccessStatus, String> {
     validate_pin_format(&pin)?;
     let active_record = fetch_active_profile_record().await?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    if pin_banco::ligado(&pool).await? {
+        return desbloquear_com_pin_no_banco(&pool, active_record, &pin).await;
+    }
     let (active_profile, stored) = resumo_e_pin(active_record).await?;
     check_unlock_lockout(active_profile.id)?;
     let stored = stored.ok_or_else(|| format!(
@@ -1699,6 +1902,23 @@ pub(crate) async fn confirm_authenticated_profile_pin(
     pin: &str,
 ) -> Result<(), String> {
     validate_pin_format(pin)?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    if pin_banco::ligado(&pool).await? {
+        let record = fetch_profile_record_by_id(profile.id).await?;
+        let sem_pin = || "O perfil administrador não possui PIN configurado.".to_string();
+        if !conferir_pin_no_banco(&pool, record.id, record.empresa_id, pin, sem_pin).await? {
+            warn!("Confirmação administrativa em lote com PIN inválido");
+            record_security_event(
+                "ADMIN_CONFIRMATION_FAILED",
+                Some(profile),
+                "PIN inválido em operação persistente em lote",
+                false,
+            )
+            .await;
+            return Err("PIN do administrador inválido.".to_string());
+        }
+        return Ok(());
+    }
     check_unlock_lockout(profile.id)?;
     let record = fetch_profile_record_by_id(profile.id).await?;
     let stored = load_profile_pin_for_record_async(&record).await?
@@ -1726,8 +1946,9 @@ pub(crate) async fn confirm_authenticated_profile_pin(
 #[instrument(skip_all)]
 pub async fn unlock_session_without_pin() -> Result<SensitiveAccessStatus, String> {
     let active_record = fetch_active_profile_record().await?;
-    let (active_profile, stored) = resumo_e_pin(active_record).await?;
-    if stored.is_some() {
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let (active_profile, pin_do_perfil) = resumo_e_pin_do_perfil(&pool, active_record).await?;
+    if pin_do_perfil.configurado() {
         return Err(format!(
             "O perfil \"{}\" (ID {}) possui um PIN local configurado. Informe esse PIN para desbloquear ou use \"Esqueci minha senha\" para redefini-lo.",
             active_profile.nome, active_profile.id
@@ -1758,9 +1979,15 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     let actor = current_session_profile()?.map(|(_, profile)| profile);
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let profile = query_profile_by_id(&pool, None, profile_id, false).await?;
-    let (summary, stored) = resumo_e_pin(profile.clone()).await?;
-    let provision_admin_pin = stored.is_none() && summary.role == "ADMIN" && !profile.pin_required;
-    if stored.is_none() && profile.pin_required {
+    let (summary, pin_do_perfil) = resumo_e_pin_do_perfil(&pool, profile.clone()).await?;
+    let tem_pin = pin_do_perfil.configurado();
+    let pin_no_banco = matches!(pin_do_perfil, PinDoPerfil::Banco(_));
+    let stored = match pin_do_perfil {
+        PinDoPerfil::Local(stored) => stored,
+        PinDoPerfil::Banco(_) => None,
+    };
+    let provision_admin_pin = !tem_pin && summary.role == "ADMIN" && !profile.pin_required;
+    if !tem_pin && profile.pin_required {
         return Err("Este perfil exige PIN, mas ele não está configurado neste computador. Peça a um administrador para configurar o PIN em Equipe e acessos, ou use a recuperação de acesso.".to_string());
     }
     if let Some(ref stored_pin) = stored {
@@ -1772,6 +1999,13 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
             return Err("PIN do perfil selecionado inválido".to_string());
         }
         upgrade_pin_hash_if_legacy(profile_id, pin.trim(), stored_pin)?;
+    } else if pin_no_banco && tem_pin {
+        validate_pin_format(&pin)?;
+        let sem_pin = || "Este perfil não possui PIN configurado".to_string();
+        if !conferir_pin_no_banco(&pool, profile_id, profile.empresa_id, &pin, sem_pin).await? {
+            record_security_event("PROFILE_SWITCH_FAILED", actor.as_ref(), "PIN do perfil de destino inválido", false).await;
+            return Err("PIN do perfil selecionado inválido".to_string());
+        }
     } else if provision_admin_pin {
         validate_new_pin(&pin)?;
         if pin.trim().is_empty() {
@@ -1790,11 +2024,19 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     if provision_admin_pin {
         let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
         mark_profile_pin_required(&mut tx, profile.empresa_id, profile_id, true).await?;
-        store_profile_pin(profile_id, &pin)?;
+        if pin_no_banco {
+            pin_banco::definir(&mut tx, profile_id, profile.empresa_id, &pin, pin_banco::OrigemDefinicao::Definido, Some(profile_id)).await?;
+        } else {
+            store_profile_pin(profile_id, &pin)?;
+        }
         tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
     }
 
     reset_unlock_attempts(profile_id);
+    let mut summary = summary;
+    if provision_admin_pin && pin_no_banco {
+        summary.pin_configured = true;
+    }
     unlock_session(summary.clone())?;
     if provision_admin_pin {
         record_security_event("PIN_CONFIGURED_ON_SWITCH", Some(&summary), "PIN inicial do perfil configurado", true).await;
@@ -1831,6 +2073,7 @@ pub async fn create_security_profile(input: SecurityProfileInput, pin: String) -
 
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = company_id_for_profile(&pool, &actor).await?;
+    let pin_no_banco = pin_banco::ligado(&pool).await?;
     let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
     let row = sqlx::query(
         "INSERT INTO security_profiles (nome, role, permissions, ativo, is_default, pin_required, empresa_id, email_profissional, atende_tecnico, atualizado_em)
@@ -1856,7 +2099,11 @@ pub async fn create_security_profile(input: SecurityProfileInput, pin: String) -
 
     let profile_id: i32 = row.try_get("id").map_err(super::operator_errors::mapear_erro_sql)?;
     if !pin.trim().is_empty() {
-        store_profile_pin(profile_id, &pin)?;
+        if pin_no_banco {
+            pin_banco::definir(&mut tx, profile_id, empresa_id, &pin, pin_banco::OrigemDefinicao::Definido, Some(actor.id)).await?;
+        } else {
+            store_profile_pin(profile_id, &pin)?;
+        }
     }
     tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
 
@@ -1876,14 +2123,23 @@ pub async fn create_security_profile(input: SecurityProfileInput, pin: String) -
 pub async fn update_security_profile(profile_id: i32, input: SecurityProfileInput, admin_pin: String) -> Result<SensitiveAccessStatus, String> {
     let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
 
-    let stored = load_profile_pin_async(actor.id).await?;
-    if let Some(ref stored_pin) = stored {
-        if !verify_pin_async(admin_pin.trim(), stored_pin).await {
+    match conferir_pin_admin_no_banco(&actor, &admin_pin, "Seu perfil não possui PIN configurado").await? {
+        Some(true) => {}
+        Some(false) => {
             spawn_security_event("PROFILE_UPDATE_FAILED", Some(actor.clone()), "PIN do administrador inválido".to_string(), false);
             return Err("PIN do administrador inválido".to_string());
         }
-    } else {
-        return Err("Seu perfil não possui PIN configurado".to_string());
+        None => {
+            let stored = load_profile_pin_async(actor.id).await?;
+            if let Some(ref stored_pin) = stored {
+                if !verify_pin_async(admin_pin.trim(), stored_pin).await {
+                    spawn_security_event("PROFILE_UPDATE_FAILED", Some(actor.clone()), "PIN do administrador inválido".to_string(), false);
+                    return Err("PIN do administrador inválido".to_string());
+                }
+            } else {
+                return Err("Seu perfil não possui PIN configurado".to_string());
+            }
+        }
     }
 
     let current = to_profile_summary(fetch_profile_record_by_id(profile_id).await?).await?;
@@ -2096,9 +2352,14 @@ pub async fn redefinir_pin_via_db(
         }
     };
     let profile = to_profile_summary(record.clone()).await?;
+    let pin_no_banco = pin_banco::ligado(&pool).await?;
     let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
     mark_profile_pin_required(&mut tx, record.empresa_id, profile_id, false).await?;
-    store_profile_pin(profile_id, &new_pin)?;
+    if pin_no_banco {
+        pin_banco::definir(&mut tx, profile_id, record.empresa_id, &new_pin, pin_banco::OrigemDefinicao::Recuperacao, None).await?;
+    } else {
+        store_profile_pin(profile_id, &new_pin)?;
+    }
     tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
 
     record_security_event(
@@ -2124,6 +2385,18 @@ pub async fn list_security_profiles(include_inactive: Option<bool>) -> Result<Ve
 /// Resumos de vários perfis com uma só passagem pelo cofre (um limite de tempo, e para na primeira
 /// falha), em vez de uma leitura com limite próprio por perfil.
 async fn resumos_lendo_o_cofre_uma_vez(records: Vec<SecurityProfileRecord>) -> Result<Vec<SecurityProfileSummary>, String> {
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    if pin_banco::ligado(&pool).await? {
+        let empresas: Vec<i32> = records.iter().map(|record| record.empresa_id).collect();
+        let com_pin = pin_banco::perfis_com_pin(&pool, &empresas).await?;
+        return records
+            .into_iter()
+            .map(|record| {
+                let pin_configured = com_pin.contains(&record.id);
+                profile_summary(record, pin_configured)
+            })
+            .collect();
+    }
     let para_o_cofre = records.clone();
     let com_pin = run_keyring_blocking(KEYRING_READ_TIMEOUT, move || {
         com_passagem(KEYRING_SERVICE, |passagem| {
@@ -2254,9 +2527,9 @@ pub async fn deletar_perfil(
 ) -> Result<bool, String> {
     let actor = require_permission(PERMISSION_MANAGE_PROFILES)?;
 
-    let stored = load_profile_pin_async(actor.id).await?;
-    if let Some(ref stored_pin) = stored {
-        if !verify_pin_async(admin_pin.trim(), stored_pin).await {
+    match conferir_pin_admin_no_banco(&actor, &admin_pin, "O perfil administrador não possui PIN configurado").await? {
+        Some(true) => {}
+        Some(false) => {
             spawn_security_event(
                 "PROFILE_DELETE_FAILED",
                 Some(actor.clone()),
@@ -2265,8 +2538,22 @@ pub async fn deletar_perfil(
             );
             return Err("PIN do administrador inválido".to_string());
         }
-    } else {
-        return Err("O perfil administrador não possui PIN configurado".to_string());
+        None => {
+            let stored = load_profile_pin_async(actor.id).await?;
+            if let Some(ref stored_pin) = stored {
+                if !verify_pin_async(admin_pin.trim(), stored_pin).await {
+                    spawn_security_event(
+                        "PROFILE_DELETE_FAILED",
+                        Some(actor.clone()),
+                        "PIN do administrador inválido".to_string(),
+                        false,
+                    );
+                    return Err("PIN do administrador inválido".to_string());
+                }
+            } else {
+                return Err("O perfil administrador não possui PIN configurado".to_string());
+            }
+        }
     }
 
     // A prova vale só para o banco ativo do aplicativo: nunca abrimos conexão para um destino
@@ -2594,6 +2881,7 @@ pub async fn provision_pin_with_enrollment(
     .await?;
     let empresa_nuvem = validation["empresa_id"].as_str();
     let empresa_id = empresa_local_do_codigo(empresa_nuvem, &ativas)?;
+    let pin_no_banco = pin_banco::ligado(&pool).await?;
 
     let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
     let profile_id: i32 = sqlx::query_scalar(INSERIR_PERFIL_MATRICULADO_SQL)
@@ -2607,8 +2895,13 @@ pub async fn provision_pin_with_enrollment(
         })?
         .ok_or_else(|| "A empresa do código não está mais ativa neste computador.".to_string())?;
 
-    // Store PIN in keyring; se falhar, o perfil não fica órfão (a transação é desfeita).
-    store_profile_pin(profile_id, &pin)?;
+    // Store PIN in keyring (ou no banco, com a flag); se falhar, o perfil não fica órfão (a
+    // transação é desfeita).
+    if pin_no_banco {
+        pin_banco::definir(&mut tx, profile_id, empresa_id, &pin, pin_banco::OrigemDefinicao::Definido, None).await?;
+    } else {
+        store_profile_pin(profile_id, &pin)?;
+    }
     tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
 
     // Audit event (fire-and-forget)
@@ -3034,6 +3327,25 @@ pub async fn ativar_perfil_com_codigo(
     let codigo = normalizar_codigo_acesso(&codigo);
 
     let codigo_id = conferir_codigo_primeiro_acesso(&pool, &summary, &codigo).await?;
+
+    if pin_banco::ligado(&pool).await? {
+        // PIN no banco: consumir o código e gravar o PIN acontecem na mesma transação, então não
+        // há keyring a desfazer. O PIN novo vale em todos os computadores e zera o bloqueio.
+        let mut tx = pool.begin().await.map_err(super::operator_errors::mapear_erro_sql)?;
+        if !pin_banco::redefinir_com_codigo(&mut tx, profile_id, empresa_id, codigo_id, &pin).await? {
+            // Mantém a auditoria gravada pela RPC.
+            tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
+            record_security_event("ACCESS_CODE_FAILED", Some(&summary), "O código deixou de valer durante a ativação", false).await;
+            return Err("Este código não vale mais (já foi usado, revogado ou expirou). Peça um novo código ao administrador.".to_string());
+        }
+        mark_profile_pin_required(&mut tx, empresa_id, profile_id, false).await?;
+        tx.commit().await.map_err(super::operator_errors::mapear_erro_sql)?;
+        drop(ativacao);
+        let summary = to_profile_summary(query_profile_by_id(&pool, Some(empresa_id), profile_id, false).await?).await?;
+        unlock_session(summary.clone())?;
+        record_security_event("ACCESS_CODE_REDEEMED", Some(&summary), "PIN criado no banco com código de uso único", true).await;
+        return status_snapshot().await;
+    }
 
     // Uma única chamada ao keyring, com um só limite de tempo: guarda o PIN anterior (recuperação
     // de PIN) para voltar se o código não puder ser consumido e grava o novo.
