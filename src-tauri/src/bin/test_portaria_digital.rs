@@ -665,8 +665,7 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ).bind(s3).fetch_one(&ctx.pool).await?;
     ensure!(marcas_s3 == (None, None), "eco falso não deixa marcas humanas: {marcas_s3:?}");
 
-    // Formulário já recebido enquanto o eco falso deixa a sessão temporariamente humana:
-    // a resposta é registrada, mas o lembrete cancelado não pode voltar na reconciliação.
+    // Formulário recebido durante o eco provisório é reprocessado após confirmar que era o bot.
     let (_, s6, _) = ctx.msg(NUMERO_A, "5571999990026").await?;
     let s6 = s6.unwrap();
     let r6 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s6).context("reserva formulário antes")?;
@@ -675,12 +674,48 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     let (eco6, _) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT resultado, sessao_id FROM portaria_registrar_eco($1, $2, '5571999990026', NULL, 'text', NULL)")
         .bind(NUMERO_A).bind(&w6).fetch_one(&ctx.pool).await?;
     ensure!(eco6 == "HUMANO", "eco antes da conclusão deixa sessão humana provisória");
-    let (flow6, _, _) = ctx.flow(NUMERO_A, "5571999990026", &token6, serde_json::json!({"sem_cnpj": true})).await?;
-    ensure!(flow6 == "HUMANO", "resposta do Flow é registrada durante a janela humana provisória");
+    let (flow6, _, _) = ctx.flow(NUMERO_A, "5571999990026", &token6, serde_json::json!({"sem_cnpj": true, "nome_contato": "Contato recuperado"})).await?;
+    ensure!(flow6 == "HUMANO", "resposta do Flow aguarda reconciliação na janela humana provisória");
     ctx.concluir(r6.acao_id, "ENVIADA", Some(&w6)).await?;
     let estado_lembrete6: String = sqlx::query_scalar("SELECT estado FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'")
         .bind(s6).fetch_one(&ctx.pool).await?;
-    ensure!(estado_lembrete6 == "CANCELADA", "resposta já recebida impede restauração do lembrete");
+    ensure!(estado_lembrete6 == "CANCELADA", "formulário recuperado impede restauração do lembrete");
+    let (contato, nome, marcas): (Option<i64>, Option<String>, Vec<String>) = sqlx::query_as(
+        "SELECT s.contato_id, pc.nome_contato, s.marcacoes FROM portaria_sessoes s LEFT JOIN portaria_contatos pc ON pc.id = s.contato_id WHERE s.id = $1",
+    ).bind(s6).fetch_one(&ctx.pool).await?;
+    ensure!(contato.is_some() && nome.as_deref() == Some("Contato recuperado") && marcas.contains(&"SEM_CNPJ".to_string()), "campos do Flow recuperados: {contato:?} {nome:?} {marcas:?}");
+    ensure!(ctx.estado(s6).await? == "AGUARDANDO_CONFIRMACAO", "Flow recuperado avança para confirmação");
+    ensure!(ctx.pendentes(s6).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "próxima ação do Flow recuperado enfileirada");
+    let pendentes_eco: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(s6).fetch_one(&ctx.pool).await?;
+    ensure!(pendentes_eco == 0, "entrada pendente removida após processamento");
+
+    // Texto livre e botão/lista também devem atravessar a janela falsa na ordem recebida.
+    let (_, s7, _) = ctx.msg(NUMERO_A, "5571999990027").await?;
+    let s7 = s7.unwrap();
+    let r7 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s7).context("reserva texto durante corrida")?;
+    let w7 = ctx.wamid("race_text_bot");
+    sqlx::query("SELECT * FROM portaria_registrar_eco($1, $2, '5571999990027', NULL, 'text', NULL)").bind(NUMERO_A).bind(&w7).execute(&ctx.pool).await?;
+    let (texto7, _, _) = ctx.msg(NUMERO_A, "5571999990027").await?;
+    ensure!(texto7 == "HUMANO", "texto aguarda reconciliação do eco falso");
+    ctx.concluir(r7.acao_id, "ENVIADA", Some(&w7)).await?;
+    ensure!(ctx.estado(s7).await? == "AGUARDANDO_FORMULARIO", "texto recuperado mantém a etapa do formulário");
+    let lembrete_texto: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'TEXTO' AND estado = 'PENDENTE'")
+        .bind(s7).fetch_one(&ctx.pool).await?;
+    ensure!(lembrete_texto == 1, "texto recuperado antecipa o lembrete exatamente uma vez");
+
+    let (_, s8, _) = ctx.msg(NUMERO_A, "5571999990028").await?;
+    let s8 = s8.unwrap();
+    let r8 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s8).context("reserva botão durante corrida")?;
+    let w8 = ctx.wamid("race_button_bot");
+    sqlx::query("SELECT * FROM portaria_registrar_eco($1, $2, '5571999990028', NULL, 'text', NULL)").bind(NUMERO_A).bind(&w8).execute(&ctx.pool).await?;
+    let (botao8, _, _) = sqlx::query_as::<_, (String, Option<i64>, Option<String>)>("SELECT resultado, sessao_id, acao FROM portaria_registrar_botao($1, $2, '5571999990028', NULL, 'confirmo', NULL)")
+        .bind(NUMERO_A).bind(ctx.wamid("button_pending")).fetch_one(&ctx.pool).await?;
+    ensure!(botao8 == "HUMANO", "botão aguarda reconciliação do eco falso");
+    ctx.concluir(r8.acao_id, "ENVIADA", Some(&w8)).await?;
+    ensure!(ctx.estado(s8).await? == "AGUARDANDO_FORMULARIO", "botão fora de etapa é processado como entrada comum");
+    let lembrete_botao: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'TEXTO' AND estado = 'PENDENTE'")
+        .bind(s8).fetch_one(&ctx.pool).await?;
+    ensure!(lembrete_botao == 1, "botão recuperado processado uma vez");
 
     // O atendente pode responder enquanto o envio está em andamento e antes do eco do bot.
     let (_, s5, _) = ctx.msg(NUMERO_A, "5571999990024").await?;
@@ -705,20 +740,30 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     let (_, s4, _) = ctx.msg(NUMERO_A, "5571999990023").await?;
     let s4 = s4.unwrap();
     let r4 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s4).context("reserva eco humano posterior")?;
+    let token4 = r4.flow_token.clone().context("token de s4")?;
     let w4 = ctx.wamid("race_bot_human");
     sqlx::query("SELECT * FROM portaria_registrar_eco($1, $2, '5571999990023', NULL, 'text', NULL)").bind(NUMERO_A).bind(&w4).execute(&ctx.pool).await?;
+    let (flow_humano, _, _) = ctx.flow(NUMERO_A, "5571999990023", &token4, serde_json::json!({"sem_cnpj": true})).await?;
+    ensure!(flow_humano == "HUMANO", "Flow aguarda enquanto há eco humano real após o envio");
     ctx.eco(NUMERO_A, "5571999990023", Some(Utc::now() + chrono::Duration::milliseconds(1))).await?;
     ctx.concluir(r4.acao_id, "ENVIADA", Some(&w4)).await?;
     ensure!(ctx.estado(s4).await? == "EM_ATENDIMENTO_HUMANO", "eco humano posterior mantém silêncio");
     let lembrete_s4: String = sqlx::query_scalar("SELECT estado FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'")
         .bind(s4).fetch_one(&ctx.pool).await?;
     ensure!(lembrete_s4 == "CANCELADA", "eco humano real mantém lembrete cancelado");
+    ensure!(ctx.estado(s4).await? == "EM_ATENDIMENTO_HUMANO", "entrada não é recuperada após eco humano real");
+    let recuperadas_humano: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_contatos WHERE empresa_id = $1 AND telefone_chave = '5571999990023'").bind(ctx.empresa_a).fetch_one(&ctx.pool).await?;
+    ensure!(recuperadas_humano == 0, "Flow pendente não processado após takeover real");
+    let pendentes_humano: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(s4).fetch_one(&ctx.pool).await?;
+    ensure!(pendentes_humano == 0, "entrada pendente apagada após takeover real");
     ctx.encerrar(sessao).await?;
     ctx.encerrar(s2).await?;
     ctx.encerrar(s3).await?;
     ctx.encerrar(s4).await?;
     ctx.encerrar(s5).await?;
     ctx.encerrar(s6).await?;
+    ctx.encerrar(s7).await?;
+    ctx.encerrar(s8).await?;
     Ok(())
 }
 

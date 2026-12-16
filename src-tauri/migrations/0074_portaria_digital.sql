@@ -233,6 +233,23 @@ CREATE INDEX IF NOT EXISTS idx_portaria_eventos_numero
 CREATE INDEX IF NOT EXISTS idx_portaria_eventos_sessao ON portaria_eventos (sessao_id) WHERE sessao_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_portaria_eventos_recebido ON portaria_eventos (recebido_em);
 
+-- Entradas recebidas durante o eco provisório de uma ação do bot. O conteúdo fica
+-- apenas até a reconciliação, para reprocessar em ordem ou descartar se houve humano real.
+CREATE TABLE IF NOT EXISTS portaria_entradas_pendentes_eco (
+    wamid TEXT PRIMARY KEY REFERENCES portaria_eventos(wamid) ON DELETE CASCADE,
+    empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+    sessao_id BIGINT NOT NULL REFERENCES portaria_sessoes(id) ON DELETE CASCADE,
+    phone_number_id TEXT NOT NULL,
+    de TEXT,
+    wa_user_id TEXT,
+    tipo TEXT NOT NULL CHECK (tipo IN ('entrada', 'botao', 'flow')),
+    argumento JSONB NOT NULL,
+    momento TIMESTAMPTZ NOT NULL,
+    recebido_em TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp()
+);
+CREATE INDEX IF NOT EXISTS idx_portaria_entradas_pendentes_eco_sessao
+    ON portaria_entradas_pendentes_eco (sessao_id, recebido_em, wamid);
+
 -- ─── Fila de ações do bot ───────────────────────────────────────────────────
 -- CONSULTAR_CNPJ não é mensagem: o motor consulta a internet e responde com
 -- `portaria_registrar_consulta_cnpj`. Os demais tipos são mensagens para o cliente.
@@ -1189,6 +1206,15 @@ BEGIN
             nome_perfil = COALESCE(v_nome, s.nome_perfil), atualizado_em = statement_timestamp()
         WHERE s.id = v_sessao;
         UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
+        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sessao AND s.estado = 'EM_ATENDIMENTO_HUMANO') THEN
+            INSERT INTO public.portaria_entradas_pendentes_eco
+                (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
+            VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
+                    'entrada', jsonb_build_object('nome_perfil', p_nome_perfil, 'tipo', p_tipo), v_momento)
+            ON CONFLICT (wamid) DO NOTHING;
+            RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
+            RETURN;
+        END IF;
         SELECT * INTO v_res FROM public.portaria_tratar_mensagem(v_sessao, v_momento);
         RETURN QUERY SELECT v_res.resultado, v_sessao, v_res.acao;
         RETURN;
@@ -1396,6 +1422,11 @@ BEGIN
         RETURN;
     END IF;
     IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' THEN
+        INSERT INTO public.portaria_entradas_pendentes_eco
+            (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
+        VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
+                'flow', jsonb_build_object('flow_token', v_token, 'resposta', p_resposta), v_momento)
+        ON CONFLICT (wamid) DO NOTHING;
         RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
         RETURN;
     END IF;
@@ -1591,12 +1622,46 @@ BEGIN
         END IF;
     END IF;
 
+    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' THEN
+        INSERT INTO public.portaria_entradas_pendentes_eco
+            (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
+        VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
+                'botao', jsonb_build_object('id_botao', p_id_botao), v_momento)
+        ON CONFLICT (wamid) DO NOTHING;
+        RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
+        RETURN;
+    END IF;
     SELECT * INTO v_res FROM public.portaria_tratar_mensagem(v_sessao, v_momento);
     RETURN QUERY SELECT v_res.resultado, v_sessao, v_res.acao;
 END;
 $$;
 
 -- ═══ RPCs do motor (service_role) ═══════════════════════════════════════════
+
+CREATE OR REPLACE FUNCTION public.portaria_reprocessar_entradas_eco(p_sessao BIGINT)
+RETURNS VOID
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public
+AS $$
+DECLARE v_p public.portaria_entradas_pendentes_eco%ROWTYPE;
+BEGIN
+    FOR v_p IN SELECT * FROM public.portaria_entradas_pendentes_eco
+               WHERE sessao_id = p_sessao ORDER BY recebido_em, wamid FOR UPDATE
+    LOOP
+        DELETE FROM public.portaria_eventos WHERE wamid = v_p.wamid;
+        DELETE FROM public.portaria_entradas_pendentes_eco WHERE wamid = v_p.wamid;
+        IF v_p.tipo = 'flow' THEN
+            PERFORM * FROM public.portaria_registrar_resposta_flow(v_p.phone_number_id, v_p.wamid, v_p.de,
+                v_p.wa_user_id, v_p.argumento ->> 'flow_token', v_p.argumento -> 'resposta', v_p.momento);
+        ELSIF v_p.tipo = 'botao' THEN
+            PERFORM * FROM public.portaria_registrar_botao(v_p.phone_number_id, v_p.wamid, v_p.de,
+                v_p.wa_user_id, v_p.argumento ->> 'id_botao', v_p.momento);
+        ELSE
+            PERFORM * FROM public.portaria_registrar_entrada(v_p.phone_number_id, v_p.wamid, v_p.de,
+                v_p.wa_user_id, v_p.argumento ->> 'nome_perfil', v_p.argumento ->> 'tipo', v_p.momento);
+        END IF;
+    END LOOP;
+END;
+$$;
 
 -- Reserva ações vencidas (FOR UPDATE SKIP LOCKED). Antes de entregar, reconfere a sessão: atendimento
 -- humano, sessão fechada, eco depois da criação, estado incompatível, portaria desligada ou ação
@@ -1804,7 +1869,13 @@ BEGIN
                     ELSE estado END,
                 atualizado_em = statement_timestamp()
             WHERE id = v_a.sessao_id AND estado = 'EM_ATENDIMENTO_HUMANO';
+            PERFORM public.portaria_reprocessar_entradas_eco(v_a.sessao_id);
         END IF;
+    END IF;
+    -- Se um eco humano genuíno venceu a corrida, as entradas ficam silenciosas e são
+    -- descartadas. Nunca persistimos o conteúdo para além desta decisão.
+    IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO') THEN
+        DELETE FROM public.portaria_entradas_pendentes_eco WHERE sessao_id = v_a.sessao_id;
     END IF;
     RETURN 'CONCLUIDA';
 END;
