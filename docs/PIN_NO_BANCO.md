@@ -1,12 +1,12 @@
 # PIN de cada perfil no banco
 
-Estado: **PR 2 de 3** (app verifica no servidor e migra o PIN local em silêncio, ainda atrás da flag **desligada**). Aprovado pelo Paulo em 16/12/2026 a partir do diagnóstico de 15/12/2026.
+Estado: **PR 3 de 3** (limpeza do keyring com a flag ligada e regra nova no AGENTS.md; a flag continua **desligada** por padrão e ligá-la em produção depende do Paulo). Aprovado pelo Paulo em 16/12/2026 a partir do diagnóstico de 15/12/2026.
 
 | PR | O que entra |
 |----|-------------|
 | 1 | Migration `0073`, `src-tauri/src/commands/pin_banco.rs`, uso das RPCs em `auth.rs` com a flag ligada, `test_pin_no_banco` |
-| 2 (este) | Migração silenciosa do keyring no primeiro uso certo, conflito entre computadores, mensagens (bloqueio com horário, sem PIN, sem banco). Sem migration; a flag continua desligada |
-| 3 | Remove o PIN do keyring e atualiza a regra "PIN nunca no banco" do AGENTS.md |
+| 2 | Migração silenciosa do keyring no primeiro uso certo, conflito entre computadores, mensagens (bloqueio com horário, sem PIN, sem banco). Sem migration; a flag continua desligada |
+| 3 (este) | Com a flag ligada, nenhuma gravação de PIN no keyring; excluir perfil apaga o PIN local; keyring só como origem da migração e volta da flag; regra nova no AGENTS.md. Sem migration |
 
 ## Flag
 
@@ -45,7 +45,7 @@ Com a flag ligada, toda conferência de PIN (desbloqueio, troca de perfil, confi
 3. **O primeiro vence:** se outro computador migrou antes (a RPC responde `EXISTENTE`), o PIN é conferido no servidor. Se o servidor recusa e o PIN digitado é o deste computador, a mensagem é de conflito (abaixo) e a tentativa conta no bloqueio. Nunca se desbloqueia pelo keyring com a flag ligada.
 4. **Sem PIN no banco nem neste computador:** o caminho é o código do administrador ("Ativar neste computador"). O PIN criado com o código (`autoos_pin_redefinir_com_codigo`) vale em todos os computadores.
 
-O keyring fica **intacto**: as leituras desta fase não apagam nada (nem o PIN órfão de um ID reaproveitado, que só é ignorado). A limpeza é o PR 3. Status, tela de entrar (`preparar_desbloqueio`) e lista da Equipe mostram com PIN quem tem PIN no banco **ou** ainda só neste computador; o cofre só é lido para os perfis sem PIN no banco. Cofre travado não impede quem já tem PIN no banco; o aviso do cofre aparece para quem ainda depende do PIN local e oferece acesso pelo código do administrador.
+O keyring fica **intacto**: as leituras desta fase não apagam nada (nem o PIN órfão de um ID reaproveitado, que só é ignorado). Ver "Limpeza (PR 3)". Status, tela de entrar (`preparar_desbloqueio`) e lista da Equipe mostram com PIN quem tem PIN no banco **ou** ainda só neste computador; o cofre só é lido para os perfis sem PIN no banco. Cofre travado não impede quem já tem PIN no banco; o aviso do cofre aparece para quem ainda depende do PIN local e oferece acesso pelo código do administrador.
 
 ### O que a pessoa vê
 
@@ -58,6 +58,21 @@ O keyring fica **intacto**: as leituras desta fase não apagam nada (nem o PIN �
 | Cofre travado com o PIN ainda só neste computador | "Não foi possível consultar o PIN guardado neste computador. Desbloqueie o cofre de senhas do sistema e tente de novo, ou peça ao administrador um código de acesso." |
 | Bloqueio | "Muitas tentativas inválidas. Tente novamente em N minuto(s), às HH:MM." (horário do computador da pessoa) |
 | Sem banco | "Sem conexão com o banco, não foi possível conferir o PIN. Verifique a conexão e tente de novo." |
+
+## Limpeza (PR 3)
+
+Com a flag **ligada**, o keyring do PIN deixa de ser fonte de verdade e vira só leitura:
+
+- **Removido:** a última gravação de PIN no keyring com a flag ligada. Na migração de um SHA-256 legado (ou Argon2 fora dos custos aceitos), o app gera um Argon2id novo do PIN conferido e o envia ao banco **sem regravar o keyring** (antes ele regravava). Todos os outros comandos já gravavam só no banco desde o PR 1.
+- **Novo:** excluir um perfil com a flag ligada apaga também a entrada dele no keyring deste computador (a linha do banco sai em cascata). Sem perfil, ela não serve para migrar nem para voltar a flag. A remoção espera no máximo 3 s pelo cofre; se falhar, fica só o órfão, que nenhuma leitura usa.
+- **Mantido:** a leitura do keyring para os perfis ainda **sem** PIN no banco (migração silenciosa e status "com PIN"), e para escolher a mensagem de conflito quando o banco recusa o PIN. Depois que o perfil tem PIN no banco, apagar ou trocar a entrada local não muda nada: vale o banco.
+- **Não apagado de propósito:** a entrada do keyring de um perfil já migrado. Ela é o plano de volta: se a flag for desligada (bug, rede, decisão do Paulo), o app volta ao keyring, e quem tem PIN exigido precisa encontrar o PIN lá. Apagar depois da confirmação no banco trancaria essas pessoas na volta, inclusive o administrador, que teria de usar a recuperação com as credenciais do banco. Versões antigas do app, que ignoram a flag, também leem só o keyring. O custo é o hash Argon2 continuar no cofre do computador como já estava antes; ele não é lido para decidir nada com a flag ligada.
+
+Com a flag **desligada**, nada mudou: keyring, contador em memória, regravação do legado em Argon2 no desbloqueio certo e remoção do PIN local ao excluir perfil, como antes do PR 1.
+
+Na volta da flag, o keyring tem o PIN que a pessoa tinha **antes** da migração. Uma troca, reset ou recuperação feita no banco com a flag ligada não volta para o keyring; quem trocou o PIN nesse período usa o antigo ou pede um código ao administrador.
+
+**Depois (fora destes 3 PRs):** quando a flag estiver ligada em produção e todos os computadores tiverem migrado (`autoos_pin_perfis_com_pin` cobre todos os perfis com `pin_required`), um PR à parte pode remover o código do keyring para PIN, a flag e as entradas locais.
 
 ## Tentativas e bloqueio
 
@@ -88,4 +103,4 @@ Tabela `autoos_privado.pins_perfil` (schema fora da API do Supabase):
 
 ## Testes
 
-`cargo run --manifest-path src-tauri/Cargo.toml --bin test_pin_no_banco` (Postgres com senha; keyring em memória, roda no CI): definir/verificar, contagem, bloqueio entre dois pools, sucesso zera, isolamento, migração "primeiro vence", nenhuma RPC devolve hash, reset por código, recuperação, comandos do app com a flag ligada, RLS/REVOKE para `anon`/`authenticated` e flag desligada sem efeito. PR 2: migração silenciosa na troca de perfil e no desbloqueio (origem `MIGRADO`, keyring intacto), SHA-256 legado, conflito entre duas "máquinas" (a tentativa conta), reset por código valendo nas duas, sem PIN em lugar nenhum, acesso pelo PIN do banco com cofre indisponível, bloqueio central somando troca do próprio PIN e PIN do administrador ao editar/excluir perfil, e sem banco (o pool do app é fechado no último cenário).
+`cargo run --manifest-path src-tauri/Cargo.toml --bin test_pin_no_banco` (Postgres com senha; keyring em memória, roda no CI): definir/verificar, contagem, bloqueio entre dois pools, sucesso zera, isolamento, migração "primeiro vence", nenhuma RPC devolve hash, reset por código, recuperação, comandos do app com a flag ligada, RLS/REVOKE para `anon`/`authenticated` e flag desligada sem efeito. PR 2: migração silenciosa na troca de perfil e no desbloqueio (origem `MIGRADO`, keyring intacto), SHA-256 legado, conflito entre duas "máquinas" (a tentativa conta), reset por código valendo nas duas, sem PIN em lugar nenhum, acesso pelo PIN do banco com cofre indisponível, bloqueio central somando troca do próprio PIN e PIN do administrador ao editar/excluir perfil, e sem banco (o pool do app é fechado no último cenário). PR 3: a migração do SHA-256 legado não regrava o keyring; depois de migrado, apagar a entrada local ou gravar outro PIN nela não muda nada (vale o banco, o outro PIN dá conflito e conta tentativa); excluir perfil com a flag ligada apaga o PIN local; desligar a flag de volta encontra o keyring como estava (o PIN de antes vale, a tabela não muda) e religar faz valer o banco de novo.

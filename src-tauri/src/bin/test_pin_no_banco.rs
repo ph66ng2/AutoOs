@@ -15,6 +15,11 @@
 //! somando troca do próprio PIN e PIN do administrador ao editar/excluir perfil; sem banco não há
 //! desbloqueio.
 //!
+//! PR 3 (limpeza): com a flag ligada nenhum comando grava no keyring do PIN (nem o SHA-256 legado
+//! na migração); depois de migrado, o keyring não decide nada (apagado ou com outro PIN, vale o
+//! banco); excluir um perfil apaga também o PIN local dele; desligar a flag de volta encontra o
+//! keyring como estava e o comportamento de antes, sem tocar na tabela.
+//!
 //! O keyring é o em memória (`test_support/memory_keyring.rs`), então não precisa de Secret Service
 //! e roda no CI. Os cenários com a flag desligada e a migração do keyring usam esse backend.
 //! Requer `DATABASE_URL` com senha (a recuperação prova as credenciais do banco). Sucesso = saída 0.
@@ -216,6 +221,9 @@ async fn main() -> Result<()> {
         cenario_sem_pin(&pool).await.context("sem PIN em lugar nenhum")?;
         cenario_cofre_indisponivel(&pool).await.context("PIN no banco com cofre indisponível")?;
         cenario_bloqueio_nos_comandos(&pool).await.context("bloqueio central nos comandos de gestão")?;
+        cenario_keyring_nao_decide_depois_de_migrar(&pool).await.context("keyring não decide depois da migração")?;
+        cenario_exclusao_apaga_pin_local(&pool).await.context("excluir perfil apaga o PIN local")?;
+        cenario_volta_da_flag(&pool).await.context("flag desligada de volta")?;
         cenario_sem_banco(&pool).await.context("sem banco")?;
         Ok::<(), anyhow::Error>(())
     }
@@ -797,9 +805,8 @@ async fn cenario_migracao_legado(pool: &PgPool) -> Result<()> {
     tauri_result(auth::set_active_security_profile(perfil, "3859".into(), None).await, "troca com PIN legado")?;
     ensure!(linha(pool, perfil).await?.map(|l| l.0) == Some("MIGRADO".into()), "o legado migrou");
     ensure!(verificar(pool, perfil, empresa_a, "3859").await? == pin_banco::Verificacao::Certo, "o PIN legado vale no banco");
-    let novo = hash_local(perfil).ok_or_else(|| anyhow!("keyring perdeu o PIN"))?;
-    ensure!(novo.starts_with("$argon2id$"), "o keyring foi atualizado para Argon2 como antes do PR");
-    ensure!(pin_banco::phc_aceito_pelo_banco(&novo), "o hash regravado é aceito pelo banco");
+    // PR 3: com a flag ligada o keyring não recebe gravação nenhuma; o legado fica como estava.
+    ensure!(hash_local(perfil) == Some(sha256_legado("3859")), "o keyring fica intacto (sem regravar o legado)");
     tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
     Ok(())
 }
@@ -956,6 +963,93 @@ async fn cenario_bloqueio_nos_comandos(pool: &PgPool) -> Result<()> {
     tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
     let erro = auth::set_active_security_profile(admin, "2468".into(), None).await.expect_err("bloqueado na troca de perfil");
     ensure!(erro.contains("Muitas tentativas"), "troca de perfil bloqueada: {erro}");
+    Ok(())
+}
+
+/// PR 3: depois de migrado, o keyring deixa de ser a fonte. Com a entrada apagada o perfil continua
+/// com PIN e entra pelo banco; com outro PIN gravado nela, esse PIN não abre nada (conflito).
+async fn cenario_keyring_nao_decide_depois_de_migrar(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let perfil = criar_perfil(pool, "keyring nao decide", EMPRESA_A, "TECNICO", &[]).await?;
+    gravar_local(perfil, &phc("6158"))?;
+    selecionar_bloqueado(perfil).await?;
+    tauri_result(auth::unlock_sensitive_access("6158".into()).await, "desbloqueio que migra")?;
+    ensure!(linha(pool, perfil).await?.map(|l| l.0) == Some("MIGRADO".into()), "migrou");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+
+    limpar_keyring(perfil);
+    let status = tauri_result(auth::get_sensitive_access_status().await, "status sem PIN local")?;
+    ensure!(status.profiles.iter().any(|p| p.id == perfil && p.pin_configured), "sem PIN local o perfil continua com PIN (banco)");
+    let preparo = tauri_result(auth::preparar_desbloqueio().await, "preparo sem PIN local")?;
+    ensure!(preparo.pin_configured && !preparo.keyring_bloqueado, "preparo lê o banco: {preparo:?}");
+    tauri_result(auth::unlock_sensitive_access("6158".into()).await, "desbloqueio sem PIN local")?;
+    ensure!(hash_local(perfil).is_none(), "o desbloqueio não regrava o keyring");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+
+    gravar_local(perfil, &phc("9417"))?;
+    let erro = auth::unlock_sensitive_access("9417".into()).await.expect_err("o PIN do keyring não vale");
+    ensure!(erro.contains("O seu PIN mudou"), "conflito com o keyring: {erro}");
+    ensure!(linha(pool, perfil).await?.map(|l| l.2) == Some(1), "a tentativa conta no banco");
+    ensure!(verificar(pool, perfil, empresa_a, "6158").await? == pin_banco::Verificacao::Certo, "o banco continua com o PIN migrado");
+    tauri_result(auth::unlock_sensitive_access("6158".into()).await, "PIN do banco")?;
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    limpar_keyring(perfil);
+    Ok(())
+}
+
+/// PR 3: com a flag ligada, excluir um perfil apaga a linha do banco (cascata) e o PIN local dele.
+async fn cenario_exclusao_apaga_pin_local(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let admin = criar_perfil(pool, "admin exclusao", EMPRESA_A, "ADMIN", &[auth::PERMISSION_MANAGE_PROFILES]).await?;
+    let alvo = criar_perfil(pool, "alvo exclusao", EMPRESA_A, "TECNICO", &[]).await?;
+    definir(pool, admin, empresa_a, "2468").await?;
+    definir(pool, alvo, empresa_a, "5937").await?;
+    gravar_local(alvo, &phc("5937"))?;
+    sessao(admin, "ADMIN", &[auth::PERMISSION_MANAGE_PROFILES])?;
+    let (host, port, database, username, password) = parse_db_url(&database_url()?)?;
+
+    ensure!(
+        tauri_result(auth::deletar_perfil(alvo, "2468".into(), username, password, host, port, database).await, "excluir perfil")?,
+        "perfil excluído"
+    );
+    ensure!(linha(pool, alvo).await?.is_none(), "a linha do PIN saiu em cascata");
+    ensure!(hash_local(alvo).is_none(), "o PIN local do perfil excluído saiu do keyring");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    Ok(())
+}
+
+/// PR 3: por que o keyring não é apagado depois da migração. Desligar a flag de volta encontra o
+/// keyring como estava (o PIN de antes vale, contador em memória) e não mexe na tabela; ao religar,
+/// vale de novo o banco.
+async fn cenario_volta_da_flag(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let perfil = criar_perfil(pool, "volta da flag", EMPRESA_A, "TECNICO", &[]).await?;
+    let local = phc("3826");
+    gravar_local(perfil, &local)?;
+    tauri_result(auth::set_active_security_profile(perfil, "3826".into(), None).await, "troca que migra")?;
+    ensure!(linha(pool, perfil).await?.map(|l| l.0) == Some("MIGRADO".into()), "migrou");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+
+    definir_flag(pool, false).await?;
+    let resultado = async {
+        let antes = linha(pool, perfil).await?;
+        let preparo = tauri_result(auth::preparar_desbloqueio().await, "preparo com a flag desligada")?;
+        ensure!(preparo.pin_configured, "com a flag desligada o PIN vem do keyring");
+        auth::unlock_sensitive_access("1357".into()).await.expect_err("PIN errado com a flag desligada");
+        tauri_result(auth::unlock_sensitive_access("3826".into()).await, "desbloqueio pelo keyring")?;
+        ensure!(hash_local(perfil).as_deref() == Some(local.as_str()), "keyring intacto");
+        ensure!(linha(pool, perfil).await? == antes, "com a flag desligada a tabela não muda (nem o contador)");
+        tauri_result(auth::lock_sensitive_access().await, "bloquear")
+    }
+    .await;
+    definir_flag(pool, true).await?;
+    resultado?;
+
+    definir(pool, perfil, empresa_a, "7154").await?;
+    auth::unlock_sensitive_access("3826".into()).await.expect_err("religada, o PIN antigo do keyring não vale");
+    tauri_result(auth::unlock_sensitive_access("7154".into()).await, "religada, vale o banco")?;
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    limpar_keyring(perfil);
     Ok(())
 }
 

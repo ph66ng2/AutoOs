@@ -76,7 +76,7 @@ A 0.5.6 recusa, ao montar a lista de perfis, qualquer perfil não-administrador 
 Ao aceitar um PIN, o seletor mantém o campo com o cadeadinho verde até fechar. Fechar ou reabrir a confirmação durante essa animação conclui apenas o pedido já aceito e cancela seu temporizador; um pedido novo continua exigindo sua própria confirmação. Com movimento reduzido, o fechamento é imediato.
 
 - A pessoa e suas permissões continuam no PostgreSQL compartilhado.
-- O PIN e seu hash permanecem no cofre do sistema operacional. Não são sincronizados entre computadores.
+- Com a flag `pin_no_banco` desligada (padrão), o PIN e seu hash permanecem no cofre do sistema operacional e não são sincronizados entre computadores. Com ela ligada, o PIN é conferido no banco e vale em todos os computadores; o cofre só serve de origem da migração (ver [PIN_NO_BANCO.md](./PIN_NO_BANCO.md)).
 - A migration `0030` adiciona somente a política `pin_required`. Um perfil protegido sem segredo local fica bloqueado; ausência do cofre não equivale a autorização para entrar sem PIN.
 - Um administrador autenticado naquele PC pode configurar o PIN do colaborador em Equipe e acessos. Se nenhum administrador tiver PIN local, use a recuperação existente com credenciais PostgreSQL.
 - A exceção de primeiro acesso é apenas o administrador inicial sem histórico de segurança e com um único perfil. Configurar o primeiro PIN marca a identidade como protegida. O comando de desbloqueio sem PIN não libera administradores.
