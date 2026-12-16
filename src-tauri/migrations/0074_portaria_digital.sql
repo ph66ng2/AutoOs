@@ -18,6 +18,14 @@
 --
 -- Idempotente: pode rodar de novo no mesmo banco sem erro e sem apagar dados.
 
+-- A chave primária de clientes(id) não basta para FKs que também carregam empresa_id.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.clientes'::regclass
+                   AND conname = 'uq_clientes_id_empresa') THEN
+        ALTER TABLE public.clientes ADD CONSTRAINT uq_clientes_id_empresa UNIQUE (id, empresa_id);
+    END IF;
+END $$;
+
 -- ─── Configuração por empresa ───────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS portaria_config (
     empresa_id INTEGER PRIMARY KEY REFERENCES empresas(id) ON DELETE CASCADE,
@@ -94,7 +102,7 @@ CREATE TABLE IF NOT EXISTS portaria_contatos (
     empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
     telefone_chave TEXT NOT NULL,
     wa_user_id TEXT,
-    cliente_id INTEGER REFERENCES clientes(id) ON DELETE SET NULL,
+    cliente_id INTEGER,
     cnpj TEXT,
     razao_social TEXT,
     nome_fantasia TEXT,
@@ -107,6 +115,8 @@ CREATE TABLE IF NOT EXISTS portaria_contatos (
     atualizado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_portaria_contatos_telefone UNIQUE (empresa_id, telefone_chave),
     CONSTRAINT uq_portaria_contatos_id_empresa UNIQUE (id, empresa_id),
+    CONSTRAINT fk_portaria_contatos_cliente FOREIGN KEY (cliente_id, empresa_id)
+        REFERENCES clientes (id, empresa_id) ON DELETE SET NULL (cliente_id),
     CONSTRAINT chk_portaria_contatos_chave CHECK (telefone_chave ~ '^([0-9]{8,20}|u:[A-Za-z0-9._:-]{1,100})$'),
     CONSTRAINT chk_portaria_contatos_cnpj CHECK (cnpj IS NULL OR cnpj ~ '^[0-9]{14}$'),
     CONSTRAINT chk_portaria_contatos_whatsapp CHECK (whatsapp_contato IS NULL OR whatsapp_contato ~ '^[0-9]{8,20}$'),
@@ -127,7 +137,7 @@ CREATE TABLE IF NOT EXISTS portaria_sessoes (
     protocolo TEXT NOT NULL,
     estado TEXT NOT NULL DEFAULT 'NOVA',
     contato_id BIGINT,
-    cliente_id INTEGER REFERENCES clientes(id) ON DELETE SET NULL,
+    cliente_id INTEGER,
     reconhecido_por TEXT,
     reconhecido_autoos BOOLEAN NOT NULL DEFAULT false,
     nome_tratamento TEXT,
@@ -154,6 +164,8 @@ CREATE TABLE IF NOT EXISTS portaria_sessoes (
     atualizado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_portaria_sessoes_protocolo UNIQUE (empresa_id, protocolo),
     CONSTRAINT uq_portaria_sessoes_id_empresa UNIQUE (id, empresa_id),
+    CONSTRAINT fk_portaria_sessoes_cliente FOREIGN KEY (cliente_id, empresa_id)
+        REFERENCES clientes (id, empresa_id) ON DELETE SET NULL (cliente_id),
     CONSTRAINT chk_portaria_sessoes_estado CHECK (estado IN (
         'NOVA', 'AGUARDANDO_FORMULARIO', 'AGUARDANDO_CONFIRMACAO', 'AGUARDANDO_ASSUNTO',
         'ENCAMINHADA', 'EM_ATENDIMENTO_HUMANO', 'ENCERRADA', 'EXPIRADA')),
@@ -480,6 +492,8 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
+    -- Serializa ambas as direções da configuração pelo número; evita corrida entre triggers.
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.phone_number_id, 74001));
     -- O número da portaria nunca é o do envio central (BMIBOT): os eventos não podem se misturar.
     IF EXISTS (SELECT 1 FROM public.envio_whatsapp_config_empresa c
                WHERE c.cloud_phone_number_id = NEW.phone_number_id) THEN
@@ -496,6 +510,23 @@ DROP TRIGGER IF EXISTS trg_portaria_config_validar ON portaria_config;
 CREATE TRIGGER trg_portaria_config_validar
     BEFORE INSERT OR UPDATE ON portaria_config
     FOR EACH ROW EXECUTE FUNCTION public.portaria_validar_config();
+
+CREATE OR REPLACE FUNCTION public.portaria_validar_numero_envio_central()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+BEGIN
+    IF NEW.cloud_phone_number_id IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(NEW.cloud_phone_number_id, 74001));
+        IF EXISTS (SELECT 1 FROM public.portaria_config p WHERE p.phone_number_id = NEW.cloud_phone_number_id) THEN
+            RAISE EXCEPTION 'PORTARIA_NUMERO_DO_ENVIO_CENTRAL';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_envio_central_validar_numero_portaria ON envio_whatsapp_config_empresa;
+CREATE TRIGGER trg_envio_central_validar_numero_portaria
+    BEFORE INSERT OR UPDATE ON envio_whatsapp_config_empresa
+    FOR EACH ROW EXECUTE FUNCTION public.portaria_validar_numero_envio_central();
 
 -- Roteamento inicial (decisão de 16/12/2026). Não sobrescreve o que a empresa já editou.
 CREATE OR REPLACE FUNCTION public.portaria_semear_assuntos(p_empresa INTEGER)
@@ -1270,7 +1301,8 @@ BEGIN
 END;
 $$;
 
--- Resposta do Flow (nfm_reply). `p_resposta` = response_json do Flow (cnpj, sem_cnpj,
+-- Resposta do Flow (nfm_reply). `p_wa_user_id` mantém a chave `u:<id>` quando `p_de` vem vazio.
+-- `p_resposta` = response_json do Flow (cnpj, sem_cnpj,
 -- nome_contato, whatsapp_contato). O token vale só se o hash (sha256) for de um token emitido para
 -- esta sessão. resultado: NUMERO_DESCONHECIDO, INVALIDA, DUPLICADO, SEM_SESSAO, TOKEN_INVALIDO,
 -- HUMANO, OBSERVACAO, IGNORADA (sessão em outra etapa), PEDIR_CNPJ, CONSULTAR_CNPJ, CONFIRMAR_EMPRESA.
@@ -1278,6 +1310,7 @@ CREATE OR REPLACE FUNCTION public.portaria_registrar_resposta_flow(
     p_phone_number_id TEXT,
     p_wamid TEXT,
     p_de TEXT,
+    p_wa_user_id TEXT,
     p_flow_token TEXT,
     p_resposta JSONB,
     p_momento TIMESTAMPTZ
@@ -1315,7 +1348,7 @@ BEGIN
         RETURN QUERY SELECT 'NUMERO_DESCONHECIDO'::TEXT, NULL::BIGINT, NULL::TEXT;
         RETURN;
     END IF;
-    v_chave := public.portaria_chave(v_de, NULL);
+    v_chave := public.portaria_chave(v_de, p_wa_user_id);
     IF char_length(v_wamid) NOT BETWEEN 1 AND 200 OR v_chave IS NULL
        OR p_resposta IS NULL OR jsonb_typeof(p_resposta) <> 'object' OR octet_length(p_resposta::TEXT) > 4000 THEN
         RETURN QUERY SELECT 'INVALIDA'::TEXT, NULL::BIGINT, NULL::TEXT;
@@ -1444,7 +1477,8 @@ BEGIN
 END;
 $$;
 
--- Resposta de botão ou da lista. Identificadores (definidos pelo motor ao enviar):
+-- Resposta de botão ou da lista. `p_wa_user_id` mantém a chave `u:<id>` e também segue para a
+-- entrada de fallback quando a sessão anterior já foi encerrada. Identificadores (definidos pelo motor ao enviar):
 --   `confirmo`, `corrigir` (confirmação da empresa) e `assunto:<CODIGO>` (menu de assunto).
 -- Fora de contexto vale como mensagem comum. resultado: os de `portaria_registrar_entrada` +
 -- MENU_ASSUNTO, REENVIAR_FLOW.
@@ -1452,6 +1486,7 @@ CREATE OR REPLACE FUNCTION public.portaria_registrar_botao(
     p_phone_number_id TEXT,
     p_wamid TEXT,
     p_de TEXT,
+    p_wa_user_id TEXT,
     p_id_botao TEXT,
     p_momento TIMESTAMPTZ
 )
@@ -1480,7 +1515,7 @@ BEGIN
         RETURN QUERY SELECT 'NUMERO_DESCONHECIDO'::TEXT, NULL::BIGINT, NULL::TEXT;
         RETURN;
     END IF;
-    v_chave := public.portaria_chave(v_de, NULL);
+    v_chave := public.portaria_chave(v_de, p_wa_user_id);
     IF char_length(v_wamid) NOT BETWEEN 1 AND 200 OR v_chave IS NULL OR char_length(v_id) > 60 THEN
         RETURN QUERY SELECT 'INVALIDA'::TEXT, NULL::BIGINT, NULL::TEXT;
         RETURN;
@@ -1502,7 +1537,7 @@ BEGIN
         -- Botão de uma conversa já fechada: começa como mensagem nova.
         DELETE FROM public.portaria_eventos e WHERE e.wamid = v_wamid;
         RETURN QUERY SELECT * FROM public.portaria_registrar_entrada(
-            p_phone_number_id, v_wamid, v_de, NULL, NULL, 'botao', v_momento);
+            p_phone_number_id, v_wamid, v_de, p_wa_user_id, NULL, 'botao', v_momento);
         RETURN;
     END IF;
     UPDATE public.portaria_sessoes s
@@ -1709,6 +1744,27 @@ BEGIN
         INSERT INTO public.portaria_eventos (wamid, empresa_id, sessao_id, telefone_chave, origem, tipo, momento)
         VALUES (v_wamid, v_a.empresa_id, v_a.sessao_id, v_chave, 'BOT', lower(v_a.tipo), statement_timestamp())
         ON CONFLICT (wamid) DO NOTHING;
+        -- O eco SMB pode chegar antes desta conclusão. Nesse caso o evento existe como equipe;
+        -- reconcilia-o somente se não houve outro eco humano posterior na mesma sessão.
+        IF EXISTS (SELECT 1 FROM public.portaria_eventos e
+                   WHERE e.wamid = v_wamid AND e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP')
+           AND NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
+                           WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP'
+                             AND e.wamid <> v_wamid
+                             AND e.recebido_em > (SELECT x.recebido_em FROM public.portaria_eventos x WHERE x.wamid = v_wamid)) THEN
+            UPDATE public.portaria_eventos SET origem = 'BOT', tipo = lower(v_a.tipo) WHERE wamid = v_wamid;
+            UPDATE public.portaria_sessoes
+            SET estado = CASE v_a.tipo
+                    WHEN 'SAUDACAO_FLOW' THEN 'AGUARDANDO_FORMULARIO'
+                    WHEN 'LEMBRETE' THEN 'AGUARDANDO_FORMULARIO'
+                    WHEN 'REENVIAR_FLOW' THEN 'AGUARDANDO_FORMULARIO'
+                    WHEN 'MENU_ASSUNTO' THEN 'AGUARDANDO_ASSUNTO'
+                    WHEN 'REPETIR_MENU' THEN 'AGUARDANDO_ASSUNTO'
+                    WHEN 'CONFIRMAR_EMPRESA' THEN 'AGUARDANDO_CONFIRMACAO'
+                    ELSE estado END,
+                humano_assumiu_em = NULL, ultimo_humano_em = NULL, atualizado_em = statement_timestamp()
+            WHERE id = v_a.sessao_id AND estado = 'EM_ATENDIMENTO_HUMANO';
+        END IF;
     END IF;
     RETURN 'CONCLUIDA';
 END;
@@ -1762,10 +1818,12 @@ END;
 $$;
 
 -- Resultado da consulta de CNPJ feita pelo motor para uma sessão (ação CONSULTAR_CNPJ).
+-- `p_cnpj_consultado` é o valor da ação original; se o contato já mudou de CNPJ, o retorno é ignorado.
 -- p_resultado: ENCONTRADO (grava também o cache, se a fonte vier), NAO_ENCONTRADO ou INDISPONIVEL.
 -- resultado: CONFIRMAR_EMPRESA, IGNORADA (sessão em outra etapa ou sem CNPJ) ou SEM_SESSAO.
 CREATE OR REPLACE FUNCTION public.portaria_registrar_consulta_cnpj(
     p_sessao BIGINT,
+    p_cnpj_consultado TEXT,
     p_resultado TEXT,
     p_razao_social TEXT DEFAULT NULL,
     p_nome_fantasia TEXT DEFAULT NULL,
@@ -1793,8 +1851,8 @@ BEGIN
     END IF;
     PERFORM public.portaria_travar_conversa(v_s.empresa_id, v_s.telefone_chave);
     SELECT * INTO v_s FROM public.portaria_sessoes WHERE id = p_sessao FOR UPDATE;
-    SELECT pc.cnpj INTO v_cnpj FROM public.portaria_contatos pc WHERE pc.id = v_s.contato_id;
-    IF v_cnpj IS NULL THEN
+    SELECT pc.cnpj INTO v_cnpj FROM public.portaria_contatos pc WHERE pc.id = v_s.contato_id AND pc.empresa_id = v_s.empresa_id;
+    IF v_cnpj IS NULL OR v_cnpj IS DISTINCT FROM regexp_replace(COALESCE(p_cnpj_consultado, ''), '[^0-9]', '', 'g') THEN
         RETURN 'IGNORADA';
     END IF;
     IF p_resultado = 'ENCONTRADO' AND p_fonte IS NOT NULL THEN

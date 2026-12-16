@@ -2,7 +2,7 @@
 
 Bot de triagem no número do suporte, que fica em coexistência com o app WhatsApp Business: identifica quem escreve, pergunta o assunto e passa a conversa para a pessoa certa, com alerta no sino. Quando alguém da equipe responde pelo app ou pelo WhatsApp Web, o bot se cala.
 
-Esta parte (PR 1) é só o banco: migration `src-tauri/migrations/0074_portaria_digital.sql`. O webhook (PR 2), o motor que envia as mensagens (PR 3), a tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`, e `portaria_config` recusa um número que já esteja em `envio_whatsapp_config_empresa`.
+Esta parte (PR 1) é só o banco: migration `src-tauri/migrations/0074_portaria_digital.sql`. O webhook (PR 2), o motor que envia as mensagens (PR 3), a tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
 
 ## Tabelas
 
@@ -59,7 +59,7 @@ Marcações: `CNPJ_INVALIDO`, `CNPJ_NAO_ENCONTRADO`, `CNPJ_INATIVO`, `CONCORRENT
 
 ## Silêncio do bot
 
-1. Eco da equipe (`portaria_registrar_eco`, vindo de `smb_message_echoes`, inclusive `edit` e `revoke`): a sessão vai para `EM_ATENDIMENTO_HUMANO`, grava `humano_assumiu_em` (o primeiro eco) e `ultimo_humano_em`, e todas as ações `PENDENTE` são canceladas. Um `wamid` que o próprio bot enviou é ignorado.
+1. Eco da equipe (`portaria_registrar_eco`, vindo de `smb_message_echoes`, inclusive `edit` e `revoke`): a sessão vai para `EM_ATENDIMENTO_HUMANO`, grava `humano_assumiu_em` (o primeiro eco) e `ultimo_humano_em`, e todas as ações `PENDENTE` são canceladas. Um `wamid` que o próprio bot enviou é ignorado. Se o eco chegar antes de `portaria_concluir_acao`, a conclusão reconcilia o mesmo `wamid` como BOT e restaura o estado compatível com a ação somente se não houver um eco humano posterior na sessão; um eco humano posterior sempre mantém o silêncio.
 2. A reserva (`portaria_reservar_acoes`) confere de novo antes de cada envio e cancela a ação nestes casos:
    - a sessão está em atendimento humano, encerrada ou expirada;
    - chegou eco depois de a ação ser criada;
@@ -81,8 +81,8 @@ O formulário é marcado como abandonado (`FORMULARIO_ABANDONADO`, com o alerta 
 
 | Quem chama | Funções |
 | --- | --- |
-| Webhook (service_role) | `portaria_empresa_do_numero`, `portaria_registrar_entrada`, `portaria_registrar_eco`, `portaria_registrar_resposta_flow`, `portaria_registrar_botao`, `portaria_marcar_offboarded` |
-| Motor (service_role) | `portaria_reservar_acoes(limite, abandono_min)`, `portaria_concluir_acao(acao, estado, wamid, erro)`, `portaria_cnpj_cache_obter`, `portaria_cnpj_cache_gravar`, `portaria_registrar_consulta_cnpj(sessao, ENCONTRADO/NAO_ENCONTRADO/INDISPONIVEL, ...)` |
+| Webhook (service_role) | `portaria_empresa_do_numero`, `portaria_registrar_entrada`, `portaria_registrar_eco`, `portaria_registrar_resposta_flow(phone_number_id, wamid, de, wa_user_id, flow_token, resposta, momento)`, `portaria_registrar_botao(phone_number_id, wamid, de, wa_user_id, id_botao, momento)`, `portaria_marcar_offboarded` |
+| Motor (service_role) | `portaria_reservar_acoes(limite, abandono_min)`, `portaria_concluir_acao(acao, estado, wamid, erro)`, `portaria_cnpj_cache_obter`, `portaria_cnpj_cache_gravar`, `portaria_registrar_consulta_cnpj(sessao, cnpj_consultado, resultado, ...)` (a conclusão precisa devolver o CNPJ da ação; resultados de consultas antigas são ignorados) |
 | Manutenção (service_role) | `portaria_expirar_sessoes()`, `portaria_limpar_retencao()` |
 | Tela (dono; o comando Rust confere a permissão e passa a empresa da sessão) | `portaria_encerrar_sessao(empresa, sessao, perfil)`. O CRUD de concorrentes, assuntos e feriados fica para o PR 4 |
 
