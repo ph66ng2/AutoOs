@@ -93,6 +93,7 @@ import type {
   PaginatedResult,
   Produto,
   OrcamentoInsumosDetalhe,
+  WhatsappVendaStatus,
   OrcamentoInsumos,
   OrcamentoInsumosInput,
   FiltrosOrcamentosInsumos,
@@ -764,6 +765,18 @@ export const db = {
 
   async atualizarOrcamentoInsumos(id: number, input: OrcamentoInsumosInput): Promise<OrcamentoInsumosDetalhe> {
     return invoke<OrcamentoInsumosDetalhe>("atualizar_orcamento_insumos", { id, input });
+  },
+
+  async obterWhatsappVenda(id: number, segundoPlano = false): Promise<WhatsappVendaStatus> {
+    return invoke<WhatsappVendaStatus>("obter_whatsapp_venda", { id, ...seSegundoPlano(segundoPlano) });
+  },
+
+  async solicitarWhatsappVenda(
+    id: number, atualizadoEm: string, texto: string, tentativaVista: number | null, confirmarIncerta: boolean,
+  ): Promise<number> {
+    return invoke<number>("solicitar_whatsapp_venda", {
+      input: { id, atualizado_em: atualizadoEm, texto, tentativa_vista: tentativaVista, confirmar_incerta: confirmarIncerta },
+    });
   },
 
   /** Marca como enviado ao cliente (o canal só vai para a auditoria). */

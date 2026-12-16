@@ -302,6 +302,8 @@ fn main() {
             commands::orcamentos_insumos::obter_orcamento_insumos,
             commands::orcamentos_insumos::criar_orcamento_insumos,
             commands::orcamentos_insumos::atualizar_orcamento_insumos,
+            commands::orcamentos_insumos::obter_whatsapp_venda,
+            commands::orcamentos_insumos::solicitar_whatsapp_venda,
             commands::orcamentos_insumos::marcar_orcamento_insumos_enviado,
             commands::orcamentos_insumos::aprovar_orcamento_insumos,
             commands::orcamentos_insumos::reprovar_orcamento_insumos,

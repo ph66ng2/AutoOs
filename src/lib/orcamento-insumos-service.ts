@@ -1,13 +1,8 @@
 /**
  * Envio do orçamento de insumos (OI-<n>) por e-mail e WhatsApp.
  *
- * O e-mail usa o SMTP já configurado (`enviar_email`) e o PDF do `PdfService`. O WhatsApp abre
- * o `wa.me` com o texto pronto e a pessoa aperta enviar; nada sai por API. O texto é próprio do orçamento de insumos. O histórico de
- * comunicações (`comunicacoes`) é por equipamento e a venda avulsa não tem equipamento, então
- * o registro do envio fica no próprio orçamento (status ENVIADO, `enviado_em`) e na auditoria.
- *
- * Os serviços de e-mail e WhatsApp existentes não consultam `receber_email`/`receber_whatsapp`
- * do cliente; aqui também não: o envio é uma ação manual da pessoa na tela, que vê o aviso.
+ * O e-mail usa SMTP e o PDF do orçamento. A abertura manual do WhatsApp usa wa.me
+ * com a mensagem revisada pelo operador. O envio automático passa pela fila central.
  */
 import { db } from "@/lib/db";
 import { montarCcs } from "@/lib/email-service";
@@ -65,12 +60,16 @@ export const OrcamentoInsumosService = {
   },
 
   /** Abre o WhatsApp (wa.me) com o texto do orçamento para o telefone do contato (ou do cliente). */
-  async enviarWhatsapp(orcamento: OrcamentoInsumosDetalhe): Promise<ResultadoEnvioOrcamentoInsumos> {
-    const telefone = telefoneDestinatario(orcamento);
-    if (!telefone) {
+  async enviarWhatsapp(
+    orcamento: OrcamentoInsumosDetalhe,
+    manual?: { texto: string; telefone: string | null },
+  ): Promise<ResultadoEnvioOrcamentoInsumos> {
+    const telefone = manual ? manual.telefone : telefoneDestinatario(orcamento);
+    if (!telefone && !manual) {
       return { sucesso: false, erro: "O cliente e o contato não têm telefone cadastrado." };
     }
-    const link = montarLinkWhatsapp(telefone, montarMensagemWhatsappOrcamentoInsumos(orcamento));
+    const texto = manual?.texto ?? montarMensagemWhatsappOrcamentoInsumos(orcamento);
+    const link = manual && !telefone ? `https://wa.me/?text=${encodeURIComponent(texto)}` : montarLinkWhatsapp(telefone, texto);
     if (!link) {
       return { sucesso: false, erro: "O telefone cadastrado não é um celular válido para o WhatsApp." };
     }
