@@ -97,7 +97,10 @@ export function useAcoesOrcamentoInsumos({
   }
 
   /** Pede o PIN, envia e marca como enviado. Devolve true quando a mensagem saiu. */
-  async function enviar(canal: "EMAIL" | "WHATSAPP"): Promise<boolean> {
+  async function enviar(
+    canal: "EMAIL" | "WHATSAPP",
+    manual?: { texto: string; telefone: string | null; versao: string },
+  ): Promise<boolean> {
     if (!detalhe || bloqueadoPorEdicao) return false;
     if (!(await liberar("Enviar orçamento", "Informe o PIN para enviar o orçamento ao cliente."))) return false;
     setOcupado(true);
@@ -105,14 +108,14 @@ export function useAcoesOrcamentoInsumos({
     const resultado =
       canal === "EMAIL"
         ? await OrcamentoInsumosService.enviarEmail(detalhe)
-        : await OrcamentoInsumosService.enviarWhatsapp(detalhe);
+        : await OrcamentoInsumosService.enviarWhatsapp(detalhe, manual);
     setOcupado(false);
     if (!resultado.sucesso) {
       setErro(resultado.erro ?? "Não foi possível enviar o orçamento.");
       return false;
     }
     const falha = await executar(
-      () => db.marcarOrcamentoInsumosEnviado(detalhe.id, detalhe.atualizado_em, canal),
+      () => db.marcarOrcamentoInsumosEnviado(detalhe.id, manual?.versao ?? detalhe.atualizado_em, canal),
       canal === "EMAIL" ? "Orçamento enviado por e-mail." : "WhatsApp aberto com o orçamento. Marcado como enviado.",
       "Marcar como enviado",
     );

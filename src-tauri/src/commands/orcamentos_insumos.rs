@@ -944,6 +944,61 @@ async fn mudar_status_simples(
     carregar_detalhe(&pool, empresa_id, input.id).await
 }
 
+/// Pedido de envio do orçamento de venda pela fila central. `tentativa_vista` é a última
+/// tentativa que a tela mostrou: um reenvio só entra se ninguém criou outra nesse meio-tempo.
+#[derive(Deserialize)]
+pub struct SolicitarWhatsappVendaInput {
+    pub id: i32,
+    pub atualizado_em: String,
+    pub texto: String,
+    pub tentativa_vista: Option<i64>,
+    pub confirmar_incerta: bool,
+}
+
+/// Situação do envio por WhatsApp do orçamento de venda: motivo do fallback manual, janela de
+/// atendimento e a última tentativa (caminho usado, resultado, entrega).
+#[tauri::command]
+pub async fn obter_whatsapp_venda(id: i32, segundo_plano: Option<bool>) -> Result<serde_json::Value, String> {
+    super::auth::require_permission_para_leitura(PERMISSION_FINANCIAL_ACTIONS, segundo_plano)?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = super::auth::empresa_da_sessao(&pool, segundo_plano).await?;
+    let leitura: Option<serde_json::Value> = sqlx::query_scalar("SELECT whatsapp_venda_status($1, $2)")
+        .bind(empresa_id)
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .map_err(super::operator_errors::mapear_erro_sql)?;
+    leitura.ok_or_else(|| "Orçamento não encontrado nesta empresa.".into())
+}
+
+#[tauri::command]
+#[instrument(skip_all, fields(id = input.id))]
+pub async fn solicitar_whatsapp_venda(input: SolicitarWhatsappVendaInput) -> Result<i64, String> {
+    let actor = require_permission(PERMISSION_FINANCIAL_ACTIONS)?;
+    let token = exigir_token(&input.atualizado_em)?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    let resultado: serde_json::Value = sqlx::query_scalar(
+        "SELECT solicitar_whatsapp_venda($1, $2, $3, $4::TIMESTAMPTZ, $5, $6, $7)",
+    )
+    .bind(empresa_id)
+    .bind(input.id)
+    .bind(actor.id)
+    .bind(token)
+    .bind(&input.texto)
+    .bind(input.tentativa_vista)
+    .bind(input.confirmar_incerta)
+    .fetch_one(&pool)
+    .await
+    .map_err(super::operator_errors::mapear_erro_sql)?;
+    let tentativa = resultado["id"].as_i64().ok_or_else(|| {
+        resultado["erro"].as_str().unwrap_or("Não foi possível solicitar o envio.").to_string()
+    })?;
+    record_security_event("INSUMOS_QUOTE_WHATSAPP_QUEUED", Some(&actor),
+        format!("orcamento_id={}; tentativa={tentativa}", input.id), true).await;
+    Ok(tentativa)
+}
+
 /// Marca o orçamento como enviado ao cliente (depois de gerar o PDF ou enviar por e-mail/WhatsApp).
 #[tauri::command]
 #[instrument(skip_all, fields(id = input.id))]
