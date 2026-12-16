@@ -19,6 +19,7 @@ import { acoesOrcamentoInsumos, emailDestinatario, nomeDestinatario, telefoneDes
 import { cn, formatCurrency } from "@/lib/utils";
 import { formatarTelefone } from "@/lib/validations";
 import type { FormaPagamentoCodigo, OrcamentoInsumosDetalhe } from "@/types";
+import { EnvioWhatsappVenda } from "./EnvioWhatsappVenda";
 import { SkeletonTexto } from "@/components/ui/skeleton";
 
 type Fase =
@@ -123,10 +124,13 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
   const [detalhePagamento, setDetalhePagamento] = useState("");
   const [erroLocal, setErroLocal] = useState<string | null>(null);
   const [confirmaDevolucao, setConfirmaDevolucao] = useState(false);
+  // Fica aqui, não em EnvioWhatsappVenda: o envio desmonta enquanto o PDF está aberto.
+  const [rascunhoWhatsapp, setRascunhoWhatsapp] = useState<string | null>(null);
 
   const {
     podeSalvarPdf,
     ocupado,
+    setOcupado,
     erro,
     setErro,
     pdf,
@@ -146,11 +150,13 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
     setFase({ tipo: "fechado" });
     setErro(null);
     setErroLocal(null);
+    setRascunhoWhatsapp(null);
     onFechar();
   }
 
   // Cada ação pedida abre o modal dela; a lista carrega o orçamento antes.
   useEffect(() => {
+    setRascunhoWhatsapp(null);
     if (!acao || vendaId == null) {
       setFase({ tipo: "fechado" });
       return;
@@ -295,7 +301,7 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
   const recusaEmail = detalhe?.cliente_receber_email === false;
   const recusaWhatsapp = detalhe?.cliente_receber_whatsapp === false;
   const canal = fase.tipo === "enviar" ? fase.canal : "EMAIL";
-  const rotuloEnvio = canal === "EMAIL" ? "Enviar por e-mail" : canal === "WHATSAPP" ? "Abrir no WhatsApp" : "Gerar e salvar PDF";
+  const rotuloEnvio = canal === "EMAIL" ? "Enviar por e-mail" : "Gerar e salvar PDF";
   const validadeTexto = detalhe?.validade ? ` · vence ${detalhe.validade.slice(8, 10)}/${detalhe.validade.slice(5, 7)}` : "";
 
   return (
@@ -312,7 +318,7 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
 
       {detalhe && (
         <>
-          <Dialog open={fase.tipo === "enviar"} onOpenChange={(aberto) => !aberto && fechar()}>
+          <Dialog open={fase.tipo === "enviar"} onOpenChange={(aberto) => !aberto && !ocupado && fechar()}>
             <DialogContent tamanho="m">
               <DialogHeader>
                 <DialogTitle>Enviar orçamento {numero}</DialogTitle>
@@ -323,7 +329,7 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
               <div role="radiogroup" aria-label="Como enviar" className="space-y-2.5">
                 <OpcaoEnvio
                   marcada={canal === "EMAIL"}
-                  desabilitada={!email}
+                  desabilitada={ocupado || !email}
                   titulo={`E-mail para ${destinatario}`}
                   detalhe={email ? `${email} · com o PDF em anexo` : "Sem e-mail cadastrado no cliente nem no contato"}
                   onEscolher={() => setFase({ tipo: "enviar", canal: "EMAIL" })}
@@ -331,15 +337,16 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
                 {recusaEmail && <p className="rounded-xl bg-status-wait-bg px-4 py-2.5 text-sm text-status-wait">Este cliente pediu para não receber e-mail.</p>}
                 <OpcaoEnvio
                   marcada={canal === "WHATSAPP"}
-                  desabilitada={!telefone}
+                  desabilitada={ocupado}
                   titulo={`WhatsApp para ${destinatario}`}
-                  detalhe={telefone ? `${formatarTelefone(telefone)} · abre o WhatsApp com o texto pronto` : "Sem telefone cadastrado no cliente nem no contato"}
+                  detalhe={telefone ? formatarTelefone(telefone) : "Sem telefone cadastrado no cliente nem no contato"}
                   onEscolher={() => setFase({ tipo: "enviar", canal: "WHATSAPP" })}
                 />
                 {recusaWhatsapp && <p className="rounded-xl bg-status-wait-bg px-4 py-2.5 text-sm text-status-wait">Este cliente pediu para não receber WhatsApp.</p>}
                 {podeSalvarPdf && (
                   <OpcaoEnvio
                     marcada={canal === "PDF"}
+                    desabilitada={ocupado}
                     titulo="Salvar o PDF"
                     detalhe={detalhe.status === "RASCUNHO" ? "Para entregar por outro meio. Marca como Enviado ao salvar." : "Para entregar por outro meio."}
                     onEscolher={() => setFase({ tipo: "enviar", canal: "PDF" })}
@@ -347,17 +354,32 @@ export function AcaoVendaDialog({ acao, vendaId, venda, voltarPara, onFechar, on
                 )}
               </div>
               {mensagemErro && <Erro>{mensagemErro}</Erro>}
-              <DialogFooter className="sm:justify-between">
+              {(fase.tipo === "enviar" || (fase.tipo === "pdf" && fase.voltarAoEnvio)) && (
+                <EnvioWhatsappVenda
+                  key={detalhe.id}
+                  venda={detalhe}
+                  visivel={fase.tipo === "enviar" && canal === "WHATSAPP"}
+                  ocupado={ocupado}
+                  setOcupado={setOcupado}
+                  liberar={liberar}
+                  abrirManual={(texto, telefone, versao) => enviar("WHATSAPP", { texto, telefone, versao })}
+                  fechar={fechar}
+                  verPdf={() => setFase({ tipo: "pdf", voltarAoEnvio: "WHATSAPP" })}
+                  textoEditado={rascunhoWhatsapp}
+                  setTextoEditado={setRascunhoWhatsapp}
+                />
+              )}
+              {canal !== "WHATSAPP" && <DialogFooter className="sm:justify-between">
                 <Button type="button" variant="link" className="px-0" onClick={() => setFase({ tipo: "pdf", voltarAoEnvio: canal })}>
                   Ver PDF
                 </Button>
                 <div className="flex flex-col-reverse gap-2 sm:flex-row">
                   <Button type="button" variant="outline" onClick={fechar} disabled={ocupado}>Cancelar</Button>
-                  <Button type="button" onClick={() => void confirmarEnvio(canal)} disabled={ocupado || (canal === "EMAIL" && !email) || (canal === "WHATSAPP" && !telefone)}>
+                  <Button type="button" onClick={() => void confirmarEnvio(canal)} disabled={ocupado || (canal === "EMAIL" && !email)}>
                     {ocupado ? "Enviando..." : rotuloEnvio}
                   </Button>
                 </div>
-              </DialogFooter>
+              </DialogFooter>}
             </DialogContent>
           </Dialog>
 
