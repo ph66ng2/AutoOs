@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { OrcamentoInsumosDetalhe, StatusOrcamentoInsumos } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -51,6 +52,7 @@ vi.mock("react-router-dom", () => ({ useNavigate: () => mocks.navigate }));
 
 import { AcaoVendaDialog, faltasDaRecusa } from "./AcaoVendaDialog";
 import type { WhatsappVendaStatus } from "@/types";
+import { LIMITE_MENSAGEM_LIVRE } from "../../../supabase/functions/_shared/whatsapp-orcamento-venda";
 
 function whatsapp(extra: Partial<WhatsappVendaStatus> = {}): WhatsappVendaStatus {
   return {
@@ -353,6 +355,81 @@ describe("AcaoVendaDialog: casos da antiga janela do orçamento", () => {
     mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ janela_ate: new Date(Date.now() + 3_600_000).toISOString() }));
     abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
     expect(await screen.findByText(/Vai como mensagem direta: o cliente falou com a gente nas últimas 24 horas/)).toBeInTheDocument();
+  });
+
+  it("mostra a contagem e destaca o aviso perto do limite", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp());
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    const campo = await screen.findByLabelText("Mensagem personalizada");
+    const texto = "a".repeat(Math.ceil(LIMITE_MENSAGEM_LIVRE * 0.9));
+    fireEvent.change(campo, { target: { value: texto } });
+
+    const contador = screen.getByText(`${texto.length} / ${LIMITE_MENSAGEM_LIVRE} caracteres`);
+    expect(campo).toHaveAttribute("aria-describedby", "contagem-mensagem-whatsapp-venda");
+    expect(contador).toHaveClass("text-status-wait");
+  });
+
+  it("conta caracteres Unicode por ponto de código", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp());
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    const campo = await screen.findByLabelText("Mensagem personalizada");
+    fireEvent.change(campo, { target: { value: "A😀B" } });
+
+    expect(screen.getByText(`3 / ${LIMITE_MENSAGEM_LIVRE} caracteres`)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["janela aberta", new Date(Date.now() + 3_600_000).toISOString()],
+    ["janela fechada", null],
+  ])("bloqueia o envio acima do limite com a %s", async (_rotulo, janela_ate) => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ janela_ate }));
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    const campo = await screen.findByLabelText("Mensagem personalizada");
+    const texto = "a".repeat(LIMITE_MENSAGEM_LIVRE + 1);
+    fireEvent.change(campo, { target: { value: texto } });
+
+    expect(screen.getByText(`${texto.length} / ${LIMITE_MENSAGEM_LIVRE} caracteres`)).toHaveClass("text-status-bad");
+    expect(screen.getByText(`A mensagem passa de ${LIMITE_MENSAGEM_LIVRE} caracteres. Reduza o texto para enviar pelo WhatsApp.`)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enviar pelo WhatsApp" })).toBeDisabled();
+  });
+
+  it("mantém toda a mensagem colada acima do limite e bloqueia o envio", async () => {
+    const user = userEvent.setup();
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp());
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    const campo = await screen.findByLabelText("Mensagem personalizada");
+    const texto = "a".repeat(LIMITE_MENSAGEM_LIVRE + 75);
+    await user.clear(campo);
+    await user.paste(texto);
+
+    expect(campo).toHaveValue(texto);
+    expect(screen.getByText(`${texto.length} / ${LIMITE_MENSAGEM_LIVRE} caracteres`)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enviar pelo WhatsApp" })).toBeDisabled();
+  });
+
+  it("bloqueia o reenvio quando a mensagem ultrapassa o limite", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp({ tentativa: tentativa({
+      estado: "FALHOU", texto: "a".repeat(LIMITE_MENSAGEM_LIVRE + 1),
+    }) }));
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+
+    expect(await screen.findByRole("button", { name: "Reenviar pelo WhatsApp" })).toBeDisabled();
+  });
+
+  it("mantém a prévia de corte do modelo quando o texto cabe no limite da fila", async () => {
+    mocks.db.obterOrcamentoInsumos.mockResolvedValue(venda("RASCUNHO", { cliente_receber_whatsapp: true }));
+    mocks.db.obterWhatsappVenda.mockResolvedValue(whatsapp());
+    abrir("whatsapp", "RASCUNHO", { venda: venda("RASCUNHO", { cliente_receber_whatsapp: true }) });
+    const campo = await screen.findByLabelText("Mensagem personalizada");
+    fireEvent.change(campo, { target: { value: "a".repeat(1200) } });
+
+    expect(screen.getByText("A mensagem passa do limite do modelo e será resumida, como na prévia.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enviar pelo WhatsApp" })).toBeEnabled();
   });
 
   it("envio na fila: avisa que só marca como enviado quando a Meta aceitar e não deixa pedir de novo", async () => {

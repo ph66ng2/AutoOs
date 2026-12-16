@@ -36,17 +36,20 @@ export function EnvioWhatsappVenda({ venda, visivel, ocupado, setOcupado, libera
   const falhou = tentativa?.estado === "FALHOU" || tentativa?.entrega === "FALHOU";
   const mudou = status != null && status.versao !== venda.atualizado_em;
   const texto = textoEditado ?? tentativa?.texto ?? montarMensagemWhatsappOrcamentoInsumos(venda);
+  const tamanhoTexto = Array.from(texto).length;
+  const textoExcedeLimite = tamanhoTexto > LIMITE_MENSAGEM_LIVRE;
+  const textoPertoDoLimite = tamanhoTexto >= Math.ceil(LIMITE_MENSAGEM_LIVRE * 0.9);
   const previa = status ? modeloOrcamentoVenda(status.nome, status.numero, texto) : null;
   const direto = !!status?.janela_ate && Date.parse(status.janela_ate) > Date.now();
   const automatico = status != null && !status.motivo;
   const podeAbrirManual = status != null && (!automatico || falhou || incerta);
   // A própria conclusão altera a versão. Só uma nova abertura carrega a venda para outro envio.
   const bloqueado = !status || ocupado || pendente || mudou || !previa?.parametros[2] || (incerta && confirmada !== tentativa.id);
-  const podeEnfileirar = automatico && (!direto || texto.length <= LIMITE_MENSAGEM_LIVRE);
+  const podeEnfileirar = automatico && !textoExcedeLimite;
   const rotuloEnviar = tentativa ? "Reenviar pelo WhatsApp" : "Enviar pelo WhatsApp";
 
   async function enfileirar() {
-    if (!status || bloqueado || !podeEnfileirar) return;
+    if (!status || bloqueado || !podeEnfileirar || textoExcedeLimite) return;
     setOcupado(true);
     setErroAcao(null);
     try {
@@ -110,7 +113,18 @@ export function EnvioWhatsappVenda({ venda, visivel, ocupado, setOcupado, libera
       {!pendente && !mudou && (
         <div className="space-y-2">
           <label htmlFor="mensagem-whatsapp-venda" className="text-sm font-medium">Mensagem personalizada</label>
-          <Textarea id="mensagem-whatsapp-venda" rows={5} value={texto} disabled={ocupado} onChange={(e) => setTextoEditado(e.target.value)} />
+          <Textarea id="mensagem-whatsapp-venda" rows={5} value={texto} aria-describedby="contagem-mensagem-whatsapp-venda" disabled={ocupado} onChange={(e) => setTextoEditado(e.target.value)} />
+          <p
+            id="contagem-mensagem-whatsapp-venda"
+            className={`text-sm ${textoExcedeLimite ? "text-status-bad" : textoPertoDoLimite ? "text-status-wait" : "text-muted-foreground"}`}
+          >
+            {tamanhoTexto} / {LIMITE_MENSAGEM_LIVRE} caracteres
+          </p>
+          {textoExcedeLimite && (
+            <p className="text-sm text-status-bad">
+              A mensagem passa de {LIMITE_MENSAGEM_LIVRE} caracteres. Reduza o texto para enviar pelo WhatsApp.
+            </p>
+          )}
           {automatico && previa && (
             <>
               <p className="text-sm text-muted-foreground">
@@ -118,9 +132,6 @@ export function EnvioWhatsappVenda({ venda, visivel, ocupado, setOcupado, libera
                   ? "Vai como mensagem direta: o cliente falou com a gente nas últimas 24 horas. Se a janela fechar antes do envio, vai pelo modelo da Meta."
                   : "Vai pelo modelo aprovado da Meta: o cliente não falou com a gente nas últimas 24 horas."}
               </p>
-              {direto && texto.length > LIMITE_MENSAGEM_LIVRE && (
-                <p className="text-sm text-status-wait">Reduza a mensagem direta para até 4096 caracteres.</p>
-              )}
               <details className="space-y-2 rounded-lg border px-3 py-2 text-sm" open={!direto}>
                 <summary className="cursor-pointer font-medium">Prévia do modelo da Meta</summary>
                 <p className="break-words">{previa.corpo}</p>
