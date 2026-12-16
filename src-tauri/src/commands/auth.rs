@@ -1397,8 +1397,10 @@ const COFRE_INDISPONIVEL_NA_MIGRACAO: &str = "Não foi possível consultar o PIN
 /// Consultas auxiliares da transição (status e mensagens) têm uma espera curta pelo cofre.
 const KEYRING_TRANSICAO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Lê o PIN deste computador para a migração, **sem gravar nem apagar** (nem o órfão: com a flag
-/// ligada o keyring fica intacto até o PR 3). Um PIN anterior à criação do perfil é ignorado.
+/// Lê o PIN deste computador para a migração, **sem gravar nem apagar** (nem o órfão). Com a flag
+/// ligada o keyring do PIN é só leitura: origem da migração e fonte de volta se a flag for
+/// desligada (ver "Limpeza (PR 3)" em `docs/PIN_NO_BANCO.md`). Um PIN anterior à criação do perfil
+/// é ignorado.
 fn ler_pin_local_sem_alterar(
     passagem: &mut dyn PassagemCofre,
     record: &SecurityProfileRecord,
@@ -1463,25 +1465,17 @@ enum MigracaoNoUso {
 }
 
 /// PHC que vai ao banco: o do keyring, se o banco o aceita; senão (SHA-256 legado, Argon2 antigo)
-/// um PHC novo do PIN já conferido, regravado também no keyring se estiver disponível.
-async fn phc_para_migrar(profile_id: i32, pin: &str, stored: &StoredSensitivePin) -> Result<String, String> {
+/// um PHC novo do PIN já conferido. Com a flag ligada o keyring não recebe nenhuma gravação (PR 3):
+/// o legado fica como estava, só como origem da migração e para a volta da flag, em que o
+/// desbloqueio de sempre ainda o aceita e o regrava em Argon2 (`upgrade_pin_hash_if_legacy`).
+async fn phc_para_migrar(pin: &str, stored: &StoredSensitivePin) -> Result<String, String> {
     if pin_banco::phc_aceito_pelo_banco(&stored.pin_hash) {
         return Ok(stored.pin_hash.clone());
     }
     let pin = pin.to_string();
-    let stored = stored.clone();
-    let novo = tokio::task::spawn_blocking(move || match upgrade_pin_hash_if_legacy(&pin, &stored)? {
-        Some(novo) => Ok(novo),
-        None => novo_registro_pin(&pin),
-    })
-    .await
-    .map_err(|_| "Erro ao proteger o PIN informado".to_string())??;
-    let regravar = novo.clone();
-    if let Err(motivo) =
-        run_keyring_blocking(KEYRING_WRITE_TIMEOUT, move || store_profile_pin_record(profile_id, &regravar)).await
-    {
-        warn!(profile_id, "PIN legado não foi regravado no keyring antes da migração: {}", motivo);
-    }
+    let novo = tokio::task::spawn_blocking(move || novo_registro_pin(&pin))
+        .await
+        .map_err(|_| "Erro ao proteger o PIN informado".to_string())??;
     Ok(novo.pin_hash)
 }
 
@@ -1508,7 +1502,7 @@ async fn migrar_pin_local_para_o_banco(
         record_unlock_failure(record.id);
         return Ok(MigracaoNoUso::Errado);
     }
-    let phc = phc_para_migrar(record.id, pin.trim(), &stored).await?;
+    let phc = phc_para_migrar(pin.trim(), &stored).await?;
     pin_banco::migrar_hash(pool, record.id, record.empresa_id, &phc).await?;
     reset_unlock_attempts(record.id);
     Ok(MigracaoNoUso::Enviada)
@@ -2781,6 +2775,15 @@ pub async fn deletar_perfil(
     if pin_no_banco.is_none() {
         if let Ok(entry) = get_keyring_entry(&profile_keyring_user(profile_id)) {
             let _ = entry.delete_password();
+        }
+    } else {
+        // Flag ligada: a linha do banco já saiu em cascata. O PIN local do perfil excluído não
+        // serve nem para migrar nem para a volta da flag, então sai também, sem esperar pelo
+        // cofre (uma falha só deixa o órfão, que nenhuma leitura usa).
+        if let Err(motivo) =
+            run_keyring_blocking(KEYRING_TRANSICAO_TIMEOUT, move || delete_profile_pin_record(profile_id)).await
+        {
+            warn!(profile_id, "PIN local do perfil excluído ficou no keyring: {}", motivo);
         }
     }
 
@@ -4501,11 +4504,18 @@ mod tests {
     #[tokio::test]
     async fn phc_atual_vai_como_esta_e_o_legado_nao() {
         let atual = StoredSensitivePin { pin_hash: hash_pin("2580").unwrap(), created_at: Utc::now().to_rfc3339() };
-        // O PHC atual vai como está, sem tocar no cofre. O caminho do SHA-256 legado (regrava no
-        // cofre) é coberto pelo `test_pin_no_banco`, com o keyring em memória.
-        assert_eq!(phc_para_migrar(-1, "2580", &atual).await.unwrap(), atual.pin_hash);
+        // O PHC atual vai como está. Nenhum caminho toca no cofre (PR 3): o keyring intacto depois
+        // da migração do legado é coberto pelo `test_pin_no_banco`, com o keyring em memória.
+        assert_eq!(phc_para_migrar("2580", &atual).await.unwrap(), atual.pin_hash);
         assert!(!pin_banco::phc_aceito_pelo_banco(&hash_pin_salted("2580")));
         assert!(!pin_banco::phc_aceito_pelo_banco(&hash_pin_unsalted("2580")));
+        for legado in [hash_pin_salted("2580"), hash_pin_unsalted("2580")] {
+            let stored = StoredSensitivePin { pin_hash: legado, created_at: String::new() };
+            let novo = phc_para_migrar("2580", &stored).await.unwrap();
+            assert!(pin_banco::phc_aceito_pelo_banco(&novo), "o legado vira um Argon2id aceito pelo banco");
+            let conferido = StoredSensitivePin { pin_hash: novo, created_at: String::new() };
+            assert!(verify_pin("2580", &conferido) && !verify_pin("2581", &conferido));
+        }
     }
 
     #[tokio::test]

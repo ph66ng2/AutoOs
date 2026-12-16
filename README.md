@@ -156,8 +156,11 @@ Resumo; o detalhe está no [AGENTS.md](./AGENTS.md).
   um arquivo novo com o próximo número, escrito de forma idempotente (`IF NOT EXISTS`; para constraint,
   `DO $$ … EXCEPTION WHEN duplicate_object …`). Cada migration nova atualiza
   `REQUIRED_PROMOTION_MIGRATIONS` e `EXPECTED_MIGRATION_COUNT` em `production_migrate.rs`.
-- **Segredo não vai para o banco.** PIN, senha de SMTP e tokens ficam no cofre do sistema (keyring). A
+- **Segredo não vai para o banco.** Senha de SMTP e tokens ficam no cofre do sistema (keyring). A
   única exceção documentada é a senha do portal definida pela equipe (ver [docs/PORTAL_CLIENTE.md](./docs/PORTAL_CLIENTE.md)).
+  O PIN dos perfis fica no keyring de cada computador enquanto a flag `pin_no_banco` estiver desligada (padrão);
+  com ela ligada, o banco guarda só um verificador (Argon2id + bcrypt) e confere o PIN por RPC
+  (ver [docs/PIN_NO_BANCO.md](./docs/PIN_NO_BANCO.md)).
 - **Ação sensível pede permissão e fica auditada.** Valores e decisões de orçamento exigem
   `FINANCIAL_ACTIONS` ou `PREPARE_QUOTES`; toda ação sensível chama `record_security_event()`.
 - **Concorrência:** UPDATE leva `WHERE atualizado_em = $token`; sem linha afetada, é conflito.
