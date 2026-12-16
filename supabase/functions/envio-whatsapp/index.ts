@@ -8,7 +8,7 @@
 // Segurança: o token do provedor vem dos segredos desta função (`WHATSAPP_TOKENS`), nunca do
 // banco nem do desktop. Resultado de rede ambíguo vira `INCERTA` e nunca é repetido sozinho.
 
-import { LIMITE_MENSAGEM_LIVRE, MODELO_ORCAMENTO_VENDA, modeloOrcamentoVenda } from "../_shared/whatsapp-orcamento-venda.ts";
+import { contarCaracteres, LIMITE_MENSAGEM_LIVRE, MODELO_ORCAMENTO_VENDA, modeloOrcamentoVenda } from "../_shared/whatsapp-orcamento-venda.ts";
 
 const INSTANCE_PREFIX = "edge";
 const SEND_TIMEOUT_MS = 15_000;
@@ -284,7 +284,7 @@ async function processVenda(item: Reserved, instance: string, context: Context):
   console.info("envio_whatsapp_venda_caminho", item.tentativa_id, pedido.caminho, pedido.motivo ?? "-");
 
   if (pedido.caminho === "LIVRE") {
-    if (!pedido.texto.trim() || pedido.texto.length > LIMITE_MENSAGEM_LIVRE) {
+    if (!pedido.texto.trim() || contarCaracteres(pedido.texto) > LIMITE_MENSAGEM_LIVRE) {
       return falha("A mensagem direta precisa ter entre 1 e 4096 caracteres.");
     }
     const direto = await sendToProvider(

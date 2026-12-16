@@ -11,6 +11,14 @@ export const LIMITE_MENSAGEM_LIVRE = 4096;
 /** O corpo do modelo, já com os parâmetros, precisa ficar abaixo de 1024 caracteres. */
 export const LIMITE_CORPO_MODELO = 1024;
 
+/**
+ * Conta caracteres Unicode (code points), como `char_length` do PostgreSQL e `Array.from`
+ * na tela. Emoji fora do plano básico conta 1; `.length` do JavaScript contaria 2.
+ */
+export function contarCaracteres(texto: string): number {
+  return Array.from(texto).length;
+}
+
 const corpo = (nome: string, numero: string, texto: string) =>
   `Olá, ${nome}. A BMI TAG enviou uma mensagem sobre o seu orçamento ${numero}: ${texto} Em caso de dúvidas, fale com a nossa equipe pelo botão abaixo.`;
 
@@ -32,13 +40,15 @@ export function normalizarParametro(texto: string): string {
   return resultado.replace(/\s+/gu, " ").trim();
 }
 
-/** Corta em `limite` unidades (UTF-16, como a contagem da Meta), sem partir um caractere, com "…". */
+/** Corta em `limite` caracteres Unicode, sem partir um caractere, com "…" no fim. */
 function limitar(texto: string, limite: number): string {
-  if (texto.length <= limite) return texto;
+  if (contarCaracteres(texto) <= limite) return texto;
   let prefixo = "";
+  let quantidade = 0;
   for (const caractere of texto) {
-    if (prefixo.length + caractere.length >= limite) break;
+    if (quantidade + 1 >= limite) break;
     prefixo += caractere;
+    quantidade += 1;
   }
   return `${prefixo.trimEnd()}…`;
 }
@@ -48,7 +58,7 @@ export function modeloOrcamentoVenda(nome: string, numero: string, mensagem: str
   const nomeNormalizado = limitar(normalizarParametro(nome) || "Cliente", 200);
   const numeroNormalizado = normalizarParametro(numero);
   const texto = normalizarParametro(mensagem);
-  const limite = LIMITE_CORPO_MODELO - 1 - corpo(nomeNormalizado, numeroNormalizado, "").length;
+  const limite = LIMITE_CORPO_MODELO - 1 - contarCaracteres(corpo(nomeNormalizado, numeroNormalizado, ""));
   const parametro = limitar(texto, limite);
   return {
     parametros: [nomeNormalizado, numeroNormalizado, parametro],

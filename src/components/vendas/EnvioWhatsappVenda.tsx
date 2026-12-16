@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useWhatsappVenda } from "@/hooks/useWhatsappVenda";
 import { textoDoErro } from "@/hooks/useAcoesOrcamentoInsumos";
 import { montarMensagemWhatsappOrcamentoInsumos } from "@/lib/orcamento-insumos";
-import { LIMITE_MENSAGEM_LIVRE, modeloOrcamentoVenda } from "../../../supabase/functions/_shared/whatsapp-orcamento-venda";
+import { contarCaracteres, LIMITE_MENSAGEM_LIVRE, modeloOrcamentoVenda } from "../../../supabase/functions/_shared/whatsapp-orcamento-venda";
 import type { OrcamentoInsumosDetalhe } from "@/types";
 
 type Props = {
@@ -36,7 +36,7 @@ export function EnvioWhatsappVenda({ venda, visivel, ocupado, setOcupado, libera
   const falhou = tentativa?.estado === "FALHOU" || tentativa?.entrega === "FALHOU";
   const mudou = status != null && status.versao !== venda.atualizado_em;
   const texto = textoEditado ?? tentativa?.texto ?? montarMensagemWhatsappOrcamentoInsumos(venda);
-  const tamanhoTexto = Array.from(texto).length;
+  const tamanhoTexto = contarCaracteres(texto);
   const textoExcedeLimite = tamanhoTexto > LIMITE_MENSAGEM_LIVRE;
   const textoPertoDoLimite = tamanhoTexto >= Math.ceil(LIMITE_MENSAGEM_LIVRE * 0.9);
   const previa = status ? modeloOrcamentoVenda(status.nome, status.numero, texto) : null;

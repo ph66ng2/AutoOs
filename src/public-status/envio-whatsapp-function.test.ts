@@ -414,6 +414,44 @@ describe("envio-whatsapp processor", () => {
       expect(concludedVenda()[0]).toMatchObject({ p_estado: "ENVIADA", p_resumido: true });
     });
 
+    it("mensagem livre com emoji: 4090 ASCII + 4 emojis (4094 caracteres, 4098 UTF-16) passa como texto livre", async () => {
+      const texto = `${"a".repeat(4090)}${"😀".repeat(4)}`;
+      preparos = [preparo("LIVRE", null, texto)];
+      providerReply = () => json({ messages: [{ id: "wamid.E1" }] });
+      queue = [venda()];
+      const { body } = await run();
+
+      expect(body.enviadas).toBe(1);
+      expect(providerCalls).toHaveLength(1);
+      expect(providerCalls[0].body).toMatchObject({ type: "text", text: { body: texto } });
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "ENVIADA", p_mensagem_externa_id: "wamid.E1" });
+    });
+
+    it("mensagem livre acima de 4096 caracteres Unicode é recusada sem chamar a Meta", async () => {
+      const texto = `${"a".repeat(4093)}${"😀".repeat(4)}`;
+      preparos = [preparo("LIVRE", null, texto)];
+      queue = [venda()];
+      await run();
+
+      expect(providerCalls).toHaveLength(0);
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "FALHOU" });
+    });
+
+    it("modelo com emojis perto de 1024: o corte não parte emoji e o corpo conta caracteres Unicode", async () => {
+      const texto = "😀".repeat(1200);
+      preparos = [preparo("MODELO", "JANELA_FECHADA", texto)];
+      queue = [venda()];
+      await run();
+
+      const parametro = providerCalls[0].body.template.components[0].parameters[2].text as string;
+      expect(parametro.endsWith("…")).toBe(true);
+      const emojis = parametro.slice(0, -1);
+      expect(Array.from(emojis).every((caractere) => caractere === "😀")).toBe(true);
+      const corpo = `Olá, Maria. A BMI TAG enviou uma mensagem sobre o seu orçamento OI-12: ${parametro} Em caso de dúvidas, fale com a nossa equipe pelo botão abaixo.`;
+      expect(Array.from(corpo).length).toBeLessThan(1024);
+      expect(concludedVenda()[0]).toMatchObject({ p_estado: "ENVIADA", p_resumido: true });
+    });
+
     it("a prévia e o envio usam o mesmo texto do modelo documentado em MODELOS_WHATSAPP_META.md", async () => {
       const { readFileSync } = await import("node:fs");
       const { modeloOrcamentoVenda } = await import("../../supabase/functions/_shared/whatsapp-orcamento-venda.ts");
