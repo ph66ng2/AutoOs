@@ -7,12 +7,15 @@
 //! recuperação com as credenciais do banco; RLS/REVOKE para anon/authenticated (os papéis são
 //! criados aqui se não existirem); flag desligada = keyring como antes e tabela intocada.
 //!
-//! Requer um Secret Service desbloqueado (cenários com a flag desligada e a migração do keyring)
-//! e `DATABASE_URL` com senha (a recuperação prova as credenciais do banco). Sucesso = saída 0.
+//! O keyring é o em memória (`test_support/memory_keyring.rs`), então não precisa de Secret Service
+//! e roda no CI. Os cenários com a flag desligada e a migração do keyring usam esse backend.
+//! Requer `DATABASE_URL` com senha (a recuperação prova as credenciais do banco). Sucesso = saída 0.
 #[path = "../db.rs"]
 mod db;
 #[path = "../commands/mod.rs"]
 mod commands;
+#[path = "../test_support/memory_keyring.rs"]
+mod memory_keyring;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use argon2::{
@@ -147,6 +150,7 @@ fn sessao(profile_id: i32, role: &str, permissions: &[&str]) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    memory_keyring::install();
     let pool = db::init_database().await.context("Falha ao inicializar PostgreSQL")?;
     limpar(&pool).await?;
     for (nome, email) in [("A", EMPRESA_A), ("B", EMPRESA_B)] {
@@ -157,9 +161,9 @@ async fn main() -> Result<()> {
             .await?;
     }
 
-    // Pré-condição: sem Secret Service desbloqueado os cenários com keyring não dizem nada.
+    // Pré-condição: o backend em memória precisa estar ativo, senão os cenários com keyring não dizem nada.
     let sonda = keyring::Entry::new("autoos", "test_pin_no_banco_sonda").map_err(|e| anyhow!("keyring indisponível: {e}"))?;
-    sonda.set_password("ok").map_err(|e| anyhow!("keyring bloqueado ou ausente: {e}"))?;
+    sonda.set_password("ok").map_err(|e| anyhow!("keyring em memória indisponível: {e}"))?;
     let _ = sonda.delete_password();
 
     let resultado = async {
