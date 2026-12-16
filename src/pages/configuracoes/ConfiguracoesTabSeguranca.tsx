@@ -60,6 +60,7 @@ export function ConfiguracoesTabSeguranca({
   const activeProfiles = profilesCatalog.filter((profile) => profile.ativo);
   const pinConfiguredCount = activeProfiles.filter((profile) => profile.pin_configured).length;
   const pinMissingCount = activeProfiles.length - pinConfiguredCount;
+  const localDoPin = accessStatus?.pin_no_banco ? "" : " neste PC";
 
   return (
     <TabsContent value="seguranca" className="mt-0 space-y-4 p-5 md:p-6" onChange={onClearSecurityMessage}>
@@ -106,8 +107,8 @@ export function ConfiguracoesTabSeguranca({
               <div className="space-y-1">
                 <div className="font-medium">{activeProfiles.length} {activeProfiles.length === 1 ? "pessoa ativa" : "pessoas ativas"}</div>
                 <div className="text-muted-foreground">
-                  {pinConfiguredCount} com PIN configurado neste PC
-                  {pinMissingCount > 0 ? `, ${pinMissingCount} com PIN não configurado neste PC` : ""}
+                  {pinConfiguredCount} com PIN configurado{localDoPin}
+                  {pinMissingCount > 0 ? `, ${pinMissingCount} com PIN não configurado${localDoPin}` : ""}
                 </div>
                 <div className="text-muted-foreground">Modelos prontos: {PROFILE_PRESETS.map((preset) => preset.label).join(", ")}</div>
               </div>
@@ -169,7 +170,7 @@ export function ConfiguracoesTabSeguranca({
                 </Select>
                 {managedProfile && (
                   <p className="text-xs text-muted-foreground">
-                    {managedProfile.pin_configured ? "PIN configurado neste PC" : "PIN não configurado neste PC"}
+                    {managedProfile.pin_configured ? "PIN configurado" : "PIN não configurado"}{localDoPin}
                     {managedProfile.ativo ? "" : " • perfil inativo"}
                   </p>
                 )}

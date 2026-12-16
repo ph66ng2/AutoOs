@@ -1017,11 +1017,12 @@ export interface SensitiveAccessStatus {
   profiles: SecurityProfile[];
   /** O cofre de senhas do sistema não respondeu: `pin_configured` é desconhecido. */
   keyring_bloqueado?: boolean;
+  pin_no_banco?: boolean;
 }
 
 /**
  * Leitura leve feita ao confirmar a tela de entrar (`preparar_desbloqueio`): o perfil ativo e se
- * ele tem PIN neste computador, lidos na hora, sem o status completo.
+ * ele tem PIN, lidos na hora, sem o status completo.
  */
 export interface PreparoDesbloqueio {
   active_profile_id: number;
@@ -1031,6 +1032,7 @@ export interface PreparoDesbloqueio {
   pin_required: boolean;
   /** O cofre de senhas do sistema não respondeu: `pin_configured` é desconhecido. */
   keyring_bloqueado: boolean;
+  pin_no_banco?: boolean;
 }
 
 export interface DatabaseMigrationStatus {

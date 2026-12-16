@@ -52,10 +52,11 @@ interface ProfileSessionDialogProps {
   onForgotPassword?: () => void;
   /** O cofre de senhas do sistema não respondeu: ninguém pode ser tratado como "sem PIN". */
   keyringBlocked?: boolean;
+  pinNoBanco?: boolean;
   onRetryKeyring?: () => void;
   /**
    * Abre o fluxo do código do administrador. `recovery` = o perfil já tem PIN neste
-   * computador e a pessoa o esqueceu; sem ele, é o primeiro acesso.
+   * computador ou no banco e a pessoa o esqueceu; sem ele, é o primeiro acesso.
    */
   onFirstAccess?: (profileId: number, recovery?: boolean, origin?: FirstAccessOrigin) => void;
   /** PIN aceito: o campo fica verde com um cadeadinho abrindo antes de a janela sair. */
@@ -116,26 +117,34 @@ export function ProfileSessionDialog({
   onForgotPassword,
   onFirstAccess,
   keyringBlocked = false,
+  pinNoBanco = false,
   onRetryKeyring,
   accepted = false,
   ignoreOutsideInteraction = false,
 }: ProfileSessionDialogProps) {
   const isSelectorMode = mode === "selector";
   const isCurrentProfileSelected = !!selectedProfile && selectedProfile.id === activeProfileId;
-  const missingRequiredPin = !keyringBlocked && !!selectedProfile && needsFirstAccessHere(selectedProfile);
+  const cofreBloqueiaPerfil = (profile: SecurityProfile | null) =>
+    keyringBlocked && !(pinNoBanco && profile?.pin_configured);
+  const cofreBloqueiaSelecao = cofreBloqueiaPerfil(selectedProfile);
+  const missingRequiredPin = !cofreBloqueiaSelecao && !!selectedProfile && needsFirstAccessHere(selectedProfile);
   const canStartFirstAccess = missingRequiredPin && !!onFirstAccess;
-  const canRecoverWithCode = !keyringBlocked && !!selectedProfile && selectedProfile.pin_configured && !!onFirstAccess;
-  const isAdminWithoutPin = !keyringBlocked && selectedProfile?.role === "ADMIN" && !selectedProfile?.pin_configured && !missingRequiredPin;
+  const canRecoverWithCode = !!onFirstAccess && !!selectedProfile && (
+    (selectedProfile.pin_configured && !cofreBloqueiaSelecao) ||
+    (pinNoBanco && cofreBloqueiaSelecao && selectedProfile.pin_required)
+  );
+  const isAdminWithoutPin = !cofreBloqueiaSelecao && selectedProfile?.role === "ADMIN" && !selectedProfile?.pin_configured && !missingRequiredPin;
   // Com o PIN aceito, o status já mostra o perfil desbloqueado; o campo continua na tela
   // até o cadeadinho terminar de abrir.
   const shouldAskForPin = accepted || isAdminWithoutPin || (Boolean(selectedProfile?.pin_configured) && (!isSelectorMode || !isCurrentProfileSelected || !unlocked));
   // Só afirmamos "não exige PIN" quando o perfil realmente tem pin_required = false.
   const pinOptional = selectedProfile?.pin_required === false;
+  const pinNaoConfigurado = pinNoBanco ? "PIN não cadastrado" : "PIN não configurado neste PC";
 
   const primaryActionLabel = (() => {
     if (!selectedProfile) return "Selecione um perfil";
     if (canStartFirstAccess) return selectedProfile.onboarding_pendente ? "Fazer primeiro acesso" : "Ativar neste computador";
-    if (missingRequiredPin) return "PIN não configurado neste PC";
+    if (missingRequiredPin) return pinNaoConfigurado;
     if (isAdminWithoutPin) return "Configurar PIN e continuar";
     if (mode === "startup") return "Entrar";
     if (mode === "selector") {
@@ -150,7 +159,7 @@ export function ProfileSessionDialog({
 
   const primaryDisabled =
     !selectedProfile ||
-    keyringBlocked ||
+    cofreBloqueiaSelecao ||
     (missingRequiredPin && !canStartFirstAccess) ||
     busy ||
     accepted ||
@@ -233,6 +242,7 @@ export function ProfileSessionDialog({
   const helperText = (() => {
     if (accepted) return null;
     if (!selectedProfile) return "Escolha seu perfil para entrar.";
+    if (missingRequiredPin && pinNoBanco) return "Peça ao administrador um código de acesso. O PIN que você criar vai valer em todos os computadores.";
     if (canStartFirstAccess) return selectedProfile.onboarding_pendente
       ? "Este perfil ainda não foi ativado neste computador. Tenha em mãos o código de primeiro acesso que o administrador te passou."
       : "Este perfil ainda não tem PIN neste computador. Peça um código ao administrador para ativá-lo aqui.";
@@ -288,7 +298,7 @@ export function ProfileSessionDialog({
               <PinLock checked={lockChecked} spin={pinKeys} shake={errorShakes} />
               <DialogHeader className="items-center text-center">
                 <DialogTitle className="text-2xl font-bold tracking-tight">Bem-vindo ao AutoOS</DialogTitle>
-                <DialogDescription>Crie o PIN do administrador para começar. Ele fica guardado só neste computador.</DialogDescription>
+                <DialogDescription>Crie o PIN do administrador para começar. {pinNoBanco ? "Ele vai valer em todos os computadores." : "Ele fica guardado só neste computador."}</DialogDescription>
               </DialogHeader>
               <form
                 id="profile-session-pin-form"
@@ -336,7 +346,7 @@ export function ProfileSessionDialog({
                 {profiles.map((profile) => {
                   const isSelected = String(profile.id) === selectedProfileId;
                   const isCurrent = profile.id === activeProfileId && unlocked;
-                  const pendingHere = !keyringBlocked && needsFirstAccessHere(profile);
+                  const pendingHere = !cofreBloqueiaPerfil(profile) && needsFirstAccessHere(profile);
                   // Tracejado só para quem ainda não montou o perfil; quem já o montou em outro
                   // computador mantém o próprio avatar e só precisa ativá-lo neste.
                   const neverSetUp = pendingHere && Boolean(profile.onboarding_pendente);
@@ -369,9 +379,9 @@ export function ProfileSessionDialog({
                           {rotulo}
                         </span>
                         {isCurrent && <span className="mt-1 rounded-full bg-status-ok/15 px-2 py-0.5 text-[11px] font-medium text-status-ok">Perfil atual</span>}
-                        {!keyringBlocked && !pendingHere && !profile.pin_configured && (
+                        {!cofreBloqueiaPerfil(profile) && !pendingHere && !profile.pin_configured && (
                           <span className="mt-1 text-[11px] text-muted-foreground">
-                            {pinOptionalFor(profile) ? "Não exige PIN" : "PIN não configurado neste PC"}
+                            {pinOptionalFor(profile) ? "Não exige PIN" : pinNaoConfigurado}
                           </span>
                         )}
                       </span>
@@ -382,7 +392,7 @@ export function ProfileSessionDialog({
               </div>
 
               <div className="mt-6 flex w-full flex-col items-center gap-4 text-center md:mt-0 md:justify-center md:rounded-2xl md:bg-muted/50 md:p-5">
-                {keyringBlocked && (
+                {cofreBloqueiaSelecao && (
                   <div role="alert" className="flex flex-col items-center gap-2 rounded-lg border border-status-wait/40 bg-warning/10 px-4 py-3 text-sm text-status-wait">
                     <p>O cofre de senhas do sistema está bloqueado ou indisponível. Desbloqueie-o e tente de novo.</p>
                     {onRetryKeyring && (
@@ -393,7 +403,7 @@ export function ProfileSessionDialog({
                   </div>
                 )}
 
-                {helperText && !keyringBlocked && !(error && !shouldAskForPin && selectedProfile?.pin_configured) && (
+                {helperText && !cofreBloqueiaSelecao && !(error && !shouldAskForPin && selectedProfile?.pin_configured) && (
                   <p className="text-sm leading-relaxed text-muted-foreground">{helperText}</p>
                 )}
 

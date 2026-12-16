@@ -68,6 +68,36 @@ describe("primeiro acesso a partir da janela de perfis", () => {
     await waitFor(() => expect(document.activeElement?.id).toBe("primeiro-acesso-codigo"));
   });
 
+  it("sem PIN no banco nem neste computador, explica que o código cria um PIN para todos os computadores", async () => {
+    const recepcao: SecurityProfile = { ...admin, id: 2, nome: "Recepção", role: "ATENDENTE", pin_configured: false, onboarding_pendente: false };
+    renderWith({ ...statusWith(admin, recepcao), pin_no_banco: true });
+    press(await screen.findByRole("button", { name: /Recepção/ }));
+    expect(screen.getByText(/O PIN que você criar vai valer em todos os computadores/, { selector: "p" })).toBeInTheDocument();
+    press(button("Ativar neste computador"));
+
+    expect(await screen.findByText(/Ele vai valer em todos os computadores/)).toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement?.id).toBe("primeiro-acesso-codigo"));
+  });
+
+  it("o conflito de PIN oferece o caminho de redefinição por código", async () => {
+    const status = { ...statusWith(admin), pin_no_banco: true };
+    const conflito = "O seu PIN mudou. Use o PIN cadastrado no outro computador ou peça um código de acesso ao administrador.";
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(status);
+      if (cmd === "preparar_desbloqueio") return Promise.resolve({ ...preparoAdmin, pin_no_banco: true });
+      if (cmd === "unlock_sensitive_access") return Promise.reject(conflito);
+      return Promise.resolve(null);
+    });
+    render(<SensitiveAccessProvider><span /></SensitiveAccessProvider>);
+    fireEvent.change(await screen.findByLabelText("PIN do perfil"), { target: { value: "2580" } });
+    press(button("Entrar"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(conflito);
+
+    press(button("Esqueci meu PIN: tenho um código do administrador"));
+    expect(await screen.findByRole("heading", { name: "Redefinir o PIN de Admin", hidden: true })).toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement?.id).toBe("primeiro-acesso-codigo"));
+  });
+
   it("voltar aos perfis durante o voo do avatar mantém a janela de perfis aberta", async () => {
     // Animação que não termina sozinha: o cancelamento acontece no meio do voo.
     const animation = { finished: new Promise(() => undefined), cancel: vi.fn(), effect: null };

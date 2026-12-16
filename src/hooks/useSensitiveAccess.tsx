@@ -576,7 +576,9 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       const exibido = status?.profiles.find((profile) => profile.id === preparo.active_profile_id);
       if (
         preparo.active_profile_id !== status?.active_profile_id ||
-        preparo.keyring_bloqueado !== Boolean(status?.keyring_bloqueado) ||
+        Boolean(preparo.pin_no_banco) !== Boolean(status?.pin_no_banco) ||
+        (!preparo.pin_no_banco && preparo.keyring_bloqueado !== Boolean(status?.keyring_bloqueado)) ||
+        (preparo.keyring_bloqueado && !status?.keyring_bloqueado) ||
         exibido?.pin_configured !== preparo.pin_configured ||
         exibido?.pin_required !== preparo.pin_required
       ) {
@@ -586,7 +588,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       }
       // Com o cofre de senhas indisponível `pin_configured` é desconhecido: nunca cair no caminho
       // "sem PIN" nem no de criar PIN. Para no aviso e deixa o usuário tentar de novo.
-      if (preparo.keyring_bloqueado) {
+      if (preparo.keyring_bloqueado && (!preparo.pin_no_banco || targetProfileId === preparo.active_profile_id)) {
         setError(KEYRING_BLOCKED_MESSAGE);
         return;
       }
@@ -637,7 +639,9 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       }
 
       if (activeProfile?.pin_required && !activeProfile.pin_configured) {
-        setError("Este perfil ainda não tem PIN neste computador. Use o código que o administrador te passou para ativá-lo aqui.");
+        setError(preparo.pin_no_banco
+          ? "Este perfil ainda não tem PIN cadastrado. Peça um código de acesso ao administrador para criar o PIN."
+          : "Este perfil ainda não tem PIN neste computador. Use o código que o administrador te passou para ativá-lo aqui.");
         return;
       }
 
@@ -682,7 +686,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
 
       acceptPinAndClose();
     } catch (submitError: any) {
-      const message = sensitiveAccessErrorMessage(submitError, "Falha ao validar o acesso sensível.");
+      const message = sensitiveAccessErrorMessage(submitError, "Falha ao validar o acesso sensível.", status?.pin_no_banco);
       setError(message);
       if (isTemporaryDatabaseAccessMessage(message)) setConnectionUnavailable(true);
     } finally {
@@ -803,6 +807,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
         onForgotPassword={() => setRecoveryOpen(true)}
         onFirstAccess={startFirstAccess}
         keyringBlocked={Boolean(status?.keyring_bloqueado)}
+        pinNoBanco={status?.pin_no_banco}
         onRetryKeyring={() => void refreshStatus()}
         accepted={pinAccepted}
       />
@@ -817,6 +822,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
           profile={firstAccessProfile}
           needsCode={firstAccess.needsCode}
           recovery={firstAccess.recovery}
+          pinNoBanco={status?.pin_no_banco}
           onStatusChange={(nextStatus) => {
             setStatus(nextStatus);
             setConnectionUnavailable(false);
@@ -954,7 +960,7 @@ export function SensitiveAccessBadge() {
     return (
       <span className="inline-flex items-center gap-1 rounded-md border border-status-wait/30 bg-status-wait-bg px-2.5 py-1 text-xs font-medium text-status-wait">
         <ShieldOff className="h-3.5 w-3.5" />
-        {profileName}: PIN não configurado neste PC
+        {profileName}: {status.pin_no_banco ? "PIN não cadastrado" : "PIN não configurado neste PC"}
       </span>
     );
   }

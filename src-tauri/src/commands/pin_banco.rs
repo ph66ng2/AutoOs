@@ -12,14 +12,16 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, SaltString},
     Algorithm, Argon2, Params, Version,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashSet;
 use tracing::{error, warn};
 
 /// Custos aceitos no prefixo vindo do banco. Os mesmos limites de `autoos_pin_separar_phc`:
 /// um prefixo adulterado não faz este computador gastar memória demais.
+const M_COST_MIN: u32 = 19_456;
 const M_COST_MAX: u32 = 262_144;
+const T_COST_MIN: u32 = 2;
 const T_COST_MAX: u32 = 10;
 const P_COST_MAX: u32 = 8;
 
@@ -59,8 +61,6 @@ impl OrigemDefinicao {
     }
 }
 
-// Usado pela migração silenciosa do PR 2 e pelo `test_pin_no_banco`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Migracao {
     /// Este hash foi o primeiro: passou a valer em todos os computadores.
@@ -78,13 +78,68 @@ pub(crate) async fn ligado(pool: &PgPool) -> Result<bool, String> {
     }
 }
 
-/// Mensagem do bloqueio, igual à do contador em memória.
+/// Mensagem do bloqueio: a do contador em memória mais o horário de liberação no fuso deste
+/// computador (o app roda na máquina da pessoa, então `Local` é o horário dela).
 pub(crate) fn mensagem_bloqueio(ate: DateTime<Utc>) -> String {
-    let minutos = (ate - Utc::now()).num_minutes().max(1);
-    format!("Muitas tentativas inválidas. Tente novamente em {} minuto(s).", minutos)
+    mensagem_bloqueio_no_fuso(ate, Utc::now(), &Local)
+}
+
+fn mensagem_bloqueio_no_fuso<Tz: chrono::TimeZone>(ate: DateTime<Utc>, agora: DateTime<Utc>, fuso: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let milissegundos = (ate - agora).num_milliseconds().max(1);
+    let minutos = (milissegundos + 59_999) / 60_000;
+    format!(
+        "Muitas tentativas inválidas. Tente novamente em {} minuto(s), às {}.",
+        minutos,
+        ate.with_timezone(fuso).format("%H:%M")
+    )
+}
+
+/// O PHC do keyring pode ir ao banco como está? Mesmas regras de `autoos_pin_separar_phc` (0073):
+/// Argon2id v19, `m` de 19456 a 262144, `t` de 2 a 10, `p` de 1 a 8, sal de 11 a 64 caracteres e
+/// hash de 32 bytes. Fora disso (SHA-256 legado, Argon2i, custos antigos) o app gera um PHC novo
+/// a partir do PIN certo antes de migrar.
+pub(crate) fn phc_aceito_pelo_banco(phc: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc) else {
+        return false;
+    };
+    if parsed.algorithm.as_str() != "argon2id" || parsed.version != Some(0x13) {
+        return false;
+    }
+    let Ok(params) = Params::try_from(&parsed) else {
+        return false;
+    };
+    let (Some(sal), Some(hash)) = (parsed.salt, parsed.hash) else {
+        return false;
+    };
+    let canonico = format!(
+        "$argon2id$v=19$m={},t={},p={}${sal}${hash}",
+        params.m_cost(), params.t_cost(), params.p_cost()
+    );
+    (M_COST_MIN..=M_COST_MAX).contains(&params.m_cost())
+        && (T_COST_MIN..=T_COST_MAX).contains(&params.t_cost())
+        && (1..=P_COST_MAX).contains(&params.p_cost())
+        && (11..=64).contains(&sal.as_str().len())
+        && hash.len() == 32
+        && canonico == phc
+}
+
+/// Sem conexão com o banco, com a flag ligada, não há desbloqueio: o keyring não é consultado.
+const SEM_BANCO: &str = "Sem conexão com o banco, o PIN não pode ser conferido agora. Verifique a conexão e tente de novo.";
+
+fn erro_de_conexao(erro: &sqlx::Error) -> bool {
+    matches!(
+        erro,
+        sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Protocol(_)
+    )
 }
 
 fn mapear_erro(erro: sqlx::Error) -> String {
+    if erro_de_conexao(&erro) {
+        return super::operator_errors::trocar_frase(&super::operator_errors::mapear_erro_sql(erro), SEM_BANCO);
+    }
     if let sqlx::Error::Database(ref banco) = erro {
         let mensagem = banco.message();
         if mensagem.contains("AUTOOS_PIN_PERFIL_INDISPONIVEL") {
@@ -242,7 +297,6 @@ pub(crate) async fn definir(
 
 /// Envia ao banco o hash Argon2 (PHC) que já está no keyring. Grava só se o perfil ainda não tem
 /// PIN no banco (o primeiro vence). Hashes SHA-256 legados são recusados pelo banco.
-#[allow(dead_code)] // PR 2 (migração silenciosa) e `test_pin_no_banco`.
 pub(crate) async fn migrar_hash(pool: &PgPool, profile_id: i32, empresa_id: i32, phc: &str) -> Result<Migracao, String> {
     let resultado: String = sqlx::query_scalar("SELECT autoos_privado.autoos_pin_migrar_hash($1, $2, $3)")
         .bind(profile_id)
@@ -318,5 +372,46 @@ mod tests {
     fn mensagem_de_bloqueio_igual_a_do_contador_local() {
         let msg = mensagem_bloqueio(Utc::now() + chrono::Duration::minutes(15));
         assert!(msg.starts_with("Muitas tentativas inválidas. Tente novamente em "));
+    }
+
+    #[test]
+    fn mensagem_de_bloqueio_mostra_o_horario_no_fuso_de_quem_usa() {
+        let agora = Utc::now();
+        let ate = agora + chrono::Duration::minutes(15);
+        let bahia = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        let msg = mensagem_bloqueio_no_fuso(ate, agora, &bahia);
+        let esperado = ate.with_timezone(&bahia).format("%H:%M").to_string();
+        assert!(msg.contains("15 minuto(s)"), "{msg}");
+        assert!(msg.ends_with(&format!("às {esperado}.")), "{msg}");
+        // Bloqueio já quase vencido: nunca "0 minuto(s)".
+        assert!(mensagem_bloqueio_no_fuso(agora, agora, &bahia).contains(" 1 minuto(s)"));
+    }
+
+    #[test]
+    fn so_o_phc_que_o_banco_aceita_vai_como_esta() {
+        let sal = SaltString::generate(&mut OsRng);
+        let atual = Argon2::default().hash_password(b"2580", &sal).unwrap().to_string();
+        assert!(phc_aceito_pelo_banco(&atual));
+        // SHA-256 legado, Argon2i, custo abaixo do mínimo, prefixo sem hash: geram PHC novo.
+        assert!(!phc_aceito_pelo_banco("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+        let argon2i = Argon2::new(Algorithm::Argon2i, Version::V0x13, Params::default())
+            .hash_password(b"2580", &sal)
+            .unwrap()
+            .to_string();
+        assert!(!phc_aceito_pelo_banco(&argon2i));
+        let barato = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::new(1024, 1, 1, None).unwrap())
+            .hash_password(b"2580", &sal)
+            .unwrap()
+            .to_string();
+        assert!(!phc_aceito_pelo_banco(&barato));
+        let (prefixo, _) = atual.rsplit_once('$').unwrap();
+        assert!(!phc_aceito_pelo_banco(prefixo));
+    }
+
+    #[test]
+    fn sem_banco_a_mensagem_diz_que_o_pin_local_nao_vale() {
+        let msg = mapear_erro(sqlx::Error::PoolTimedOut);
+        assert!(msg.contains("Sem conexão com o banco"), "{msg}");
+        assert!(!msg.contains("PoolTimedOut"), "{msg}");
     }
 }

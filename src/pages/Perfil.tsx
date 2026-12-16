@@ -132,7 +132,7 @@ export default function Perfil() {
             <Personalizar profile={profile} onSaved={refreshStatus} />
           </TabsContent>
           <TabsContent value="seguranca" className="mt-0">
-            <Seguranca onChanged={refreshStatus} />
+            <Seguranca onChanged={refreshStatus} pinNoBanco={status?.pin_no_banco} />
           </TabsContent>
           <TabsContent value="notificacoes" className="mt-0">
             <PreferenciasNotificacao desligados={profile.avisos_desligados ?? []} onSaved={refreshStatus} />
@@ -322,7 +322,7 @@ export function Personalizar({ profile, onSaved }: { profile: SecurityProfile; o
   );
 }
 
-function Seguranca({ onChanged }: { onChanged: () => Promise<void> }) {
+function Seguranca({ onChanged, pinNoBanco = false }: { onChanged: () => Promise<void>; pinNoBanco?: boolean }) {
   const [currentPin, setCurrentPin] = useState("");
   const [pin, setPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
@@ -337,12 +337,12 @@ function Seguranca({ onChanged }: { onChanged: () => Promise<void> }) {
     setBusy(true);
     setError(null);
     try {
-      await SensitiveAccessService.configurePin(pin, currentPin);
+      const status = await SensitiveAccessService.configurePin(pin, currentPin);
       setCurrentPin("");
       setPin("");
       setConfirmPin("");
       await onChanged();
-      toast.success("PIN trocado neste computador.");
+      toast.success(status?.pin_no_banco ? "PIN trocado em todos os computadores." : "PIN trocado neste computador.");
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -354,7 +354,7 @@ function Seguranca({ onChanged }: { onChanged: () => Promise<void> }) {
     <div className="grid max-w-4xl gap-6 md:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Trocar PIN deste computador</CardTitle>
+          <CardTitle className="text-base">{pinNoBanco ? "Trocar PIN" : "Trocar PIN deste computador"}</CardTitle>
         </CardHeader>
         <CardContent>
           <form onSubmit={(event) => void save(event)} className="space-y-4">
@@ -386,7 +386,9 @@ function Seguranca({ onChanged }: { onChanged: () => Promise<void> }) {
           <CardTitle className="flex items-center gap-2 text-base"><ShieldCheck className="h-4 w-4 text-primary" /> Usar em outro computador</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm leading-relaxed text-muted-foreground">
-          <p>Seu PIN fica guardado só neste computador. Para entrar em outro, peça ao administrador um código de primeiro acesso e crie um PIN lá.</p>
+          <p>{pinNoBanco
+            ? "O mesmo PIN vale em todos os computadores."
+            : "Seu PIN fica guardado só neste computador. Para entrar em outro, peça ao administrador um código de primeiro acesso e crie um PIN lá."}</p>
           <p>Esqueceu o PIN? O caminho é o mesmo: um código novo do administrador.</p>
         </CardContent>
       </Card>
