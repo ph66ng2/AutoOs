@@ -7,6 +7,14 @@
 //! recuperação com as credenciais do banco; RLS/REVOKE para anon/authenticated (os papéis são
 //! criados aqui se não existirem); flag desligada = keyring como antes e tabela intocada.
 //!
+//! PR 2 (migração silenciosa): com a flag ligada, o PIN só deste computador vai ao banco no primeiro
+//! desbloqueio ou troca de perfil certos (origem MIGRADO, keyring intacto), inclusive o SHA-256
+//! legado (regravado em Argon2 antes); "o primeiro vence" com conflito entre duas "máquinas" (o
+//! keyring de cada uma é simulado trocando a entrada do perfil); sem PIN em lugar nenhum leva ao
+//! código do administrador; o reset por código vale nas duas máquinas; bloqueio central 5/15 min
+//! somando troca do próprio PIN e PIN do administrador ao editar/excluir perfil; sem banco não há
+//! desbloqueio.
+//!
 //! O keyring é o em memória (`test_support/memory_keyring.rs`), então não precisa de Secret Service
 //! e roda no CI. Os cenários com a flag desligada e a migração do keyring usam esse backend.
 //! Requer `DATABASE_URL` com senha (a recuperação prova as credenciais do banco). Sucesso = saída 0.
@@ -23,6 +31,7 @@ use argon2::{
     Argon2,
 };
 use commands::{auth, pin_banco};
+use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use url::Url;
 
@@ -57,6 +66,25 @@ fn parse_db_url(database_url: &str) -> Result<(String, u16, String, String, Stri
 fn phc(pin: &str) -> String {
     let sal = SaltString::generate(&mut OsRng);
     Argon2::default().hash_password(pin.as_bytes(), &sal).unwrap().to_string()
+}
+
+fn entrada_local(profile_id: i32) -> keyring::Entry {
+    keyring::Entry::new("autoos", &format!("sensitive_access_profile_{profile_id}")).expect("entrada do keyring")
+}
+
+/// PIN guardado no keyring "deste computador" como o app grava (JSON `pin_hash` + `created_at`).
+fn gravar_local(profile_id: i32, pin_hash: &str) -> Result<()> {
+    let json = serde_json::json!({ "pin_hash": pin_hash, "created_at": chrono::Utc::now().to_rfc3339() }).to_string();
+    entrada_local(profile_id).set_password(&json).map_err(|e| anyhow!("gravar keyring: {e}"))
+}
+
+fn hash_local(profile_id: i32) -> Option<String> {
+    let json = entrada_local(profile_id).get_password().ok()?;
+    serde_json::from_str::<serde_json::Value>(&json).ok()?.get("pin_hash")?.as_str().map(str::to_string)
+}
+
+fn sha256_legado(pin: &str) -> String {
+    hex::encode(Sha256::digest(pin.as_bytes()))
 }
 
 fn limpar_keyring(profile_id: i32) {
@@ -152,6 +180,8 @@ fn sessao(profile_id: i32, role: &str, permissions: &[&str]) -> Result<()> {
 async fn main() -> Result<()> {
     memory_keyring::install();
     let pool = db::init_database().await.context("Falha ao inicializar PostgreSQL")?;
+    // Pool próprio para a limpeza: o último cenário fecha o pool do app para simular "sem banco".
+    let pool_limpeza = PgPoolOptions::new().max_connections(1).connect(&database_url()?).await?;
     limpar(&pool).await?;
     for (nome, email) in [("A", EMPRESA_A), ("B", EMPRESA_B)] {
         sqlx::query("INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo')")
@@ -178,10 +208,19 @@ async fn main() -> Result<()> {
         cenario_recuperacao(&pool).await.context("recuperação")?;
         cenario_comandos(&pool).await.context("comandos com a flag ligada")?;
         cenario_rls(&pool).await.context("RLS/REVOKE")?;
+        cenario_migracao_na_troca_de_perfil(&pool).await.context("migração silenciosa na troca de perfil")?;
+        cenario_migracao_no_desbloqueio(&pool).await.context("migração silenciosa no desbloqueio")?;
+        cenario_migracao_legado(&pool).await.context("migração do SHA-256 legado")?;
+        cenario_troca_do_pin_local(&pool).await.context("troca do PIN que ainda está no keyring")?;
+        cenario_conflito_e_reset(&pool).await.context("primeiro vence, conflito e reset por código")?;
+        cenario_sem_pin(&pool).await.context("sem PIN em lugar nenhum")?;
+        cenario_cofre_indisponivel(&pool).await.context("PIN no banco com cofre indisponível")?;
+        cenario_bloqueio_nos_comandos(&pool).await.context("bloqueio central nos comandos de gestão")?;
+        cenario_sem_banco(&pool).await.context("sem banco")?;
         Ok::<(), anyhow::Error>(())
     }
     .await;
-    let limpeza = limpar(&pool).await;
+    let limpeza = limpar(&pool_limpeza).await;
     resultado?;
     limpeza?;
     Ok(())
@@ -390,16 +429,6 @@ async fn cenario_migracao(pool: &PgPool) -> Result<()> {
     }
     ensure!(linha(pool, outro).await?.is_none(), "nada gravado com formato recusado");
 
-    // Pelo comando do PR 2: lê o PHC do keyring deste computador.
-    let local = criar_perfil(pool, "migracao keyring", EMPRESA_A, "TECNICO", &[]).await?;
-    ensure!(tauri_result(auth::migrar_pin_local_para_o_banco(local).await, "sem PIN local")?.is_none(), "sem PIN local, nada a migrar");
-    tauri_result(auth::store_profile_pin(local, "8642"), "PIN local")?;
-    let migrado = tauri_result(auth::migrar_pin_local_para_o_banco(local).await, "migrar keyring")?;
-    ensure!(migrado == Some(pin_banco::Migracao::Gravado), "o PIN local foi para o banco");
-    ensure!(verificar(pool, local, empresa_a, "8642").await? == pin_banco::Verificacao::Certo, "o PIN local vale no banco");
-    let de_novo = tauri_result(auth::migrar_pin_local_para_o_banco(local).await, "migrar de novo")?;
-    ensure!(de_novo == Some(pin_banco::Migracao::Existente), "segunda migração não muda nada");
-    limpar_keyring(local);
     Ok(())
 }
 
@@ -671,5 +700,285 @@ async fn cenario_rls(pool: &PgPool) -> Result<()> {
         .fetch_one(pool)
         .await?;
     ensure!(politicas == 0, "nenhuma política: só o dono passa");
+    Ok(())
+}
+
+fn input_perfil(sufixo: &str) -> auth::SecurityProfileInput {
+    auth::SecurityProfileInput {
+        nome: format!("{NOME} {sufixo}"),
+        role: "TECNICO".into(),
+        permissions: vec![],
+        email_profissional: Some(format!("{}@example.test", sufixo.replace(' ', "."))),
+        atende_tecnico: false,
+    }
+}
+
+/// Deixa o perfil selecionado e bloqueado, como na tela de entrar depois do bloqueio.
+async fn selecionar_bloqueado(profile_id: i32) -> Result<()> {
+    sessao(profile_id, "TECNICO", &[])?;
+    tauri_result(auth::lock_sensitive_access().await, "bloquear sessão")?;
+    Ok(())
+}
+
+/// Troca de perfil: o PIN que está só neste computador vai ao banco no primeiro uso certo. PIN
+/// errado não migra nada (conta no contador em memória). O keyring fica intacto.
+async fn cenario_migracao_na_troca_de_perfil(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let perfil = criar_perfil(pool, "migra troca", EMPRESA_A, "TECNICO", &[]).await?;
+    let local = phc("8642");
+    gravar_local(perfil, &local)?;
+
+    let status = tauri_result(auth::get_sensitive_access_status().await, "status")?;
+    ensure!(
+        status.profiles.iter().any(|p| p.id == perfil && p.pin_configured),
+        "o perfil com PIN só neste computador aparece com PIN (vai migrar)"
+    );
+
+    let erro = auth::set_active_security_profile(perfil, "1357".into(), None).await.expect_err("PIN errado");
+    ensure!(erro.contains("inválido"), "PIN errado na troca: {erro}");
+    ensure!(linha(pool, perfil).await?.is_none(), "PIN errado não migra");
+
+    let status = tauri_result(auth::set_active_security_profile(perfil, "8642".into(), None).await, "troca com o PIN local")?;
+    ensure!(status.unlocked && status.active_profile_id == Some(perfil), "a troca abre a sessão como antes");
+    let (origem, versao, tentativas, bloqueado) = linha(pool, perfil).await?.ok_or_else(|| anyhow!("não migrou"))?;
+    ensure!(origem == "MIGRADO" && versao == 1 && tentativas == 0 && !bloqueado, "linha migrada: {origem} {versao} {tentativas} {bloqueado}");
+    ensure!(verificar(pool, perfil, empresa_a, "8642").await? == pin_banco::Verificacao::Certo, "o PIN local vale no banco");
+    ensure!(hash_local(perfil).as_deref() == Some(local.as_str()), "o keyring fica intacto");
+    let auditado: i64 = sqlx::query_scalar("SELECT count(*) FROM security_audit_log WHERE profile_id = $1 AND event_type = 'PIN_DB_MIGRADO'")
+        .bind(perfil)
+        .fetch_one(pool)
+        .await?;
+    ensure!(auditado == 1, "migração auditada pela RPC");
+
+    // Depois de migrado, o banco decide: trocar o PIN no banco faz o local deixar de valer.
+    definir(pool, perfil, empresa_a, "7391").await?;
+    let status = tauri_result(auth::set_active_security_profile(perfil, "7391".into(), None).await, "troca com o PIN do banco")?;
+    ensure!(status.unlocked, "PIN do banco vale");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    Ok(())
+}
+
+/// Desbloqueio do perfil já selecionado: mesma migração, e o preparo da tela de entrar mostra o
+/// perfil com PIN (para pedir o PIN, não criar um).
+async fn cenario_migracao_no_desbloqueio(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let perfil = criar_perfil(pool, "migra desbloqueio", EMPRESA_A, "TECNICO", &[]).await?;
+    let local = phc("5274");
+    gravar_local(perfil, &local)?;
+    selecionar_bloqueado(perfil).await?;
+
+    let preparo = tauri_result(auth::preparar_desbloqueio().await, "preparar desbloqueio")?;
+    ensure!(preparo.active_profile_id == perfil && preparo.pin_configured && !preparo.keyring_bloqueado, "preparo com PIN pendente: {preparo:?}");
+    auth::unlock_session_without_pin().await.expect_err("PIN só neste computador não entra sem PIN");
+
+    auth::unlock_sensitive_access("1357".into()).await.expect_err("desbloqueio errado");
+    ensure!(linha(pool, perfil).await?.is_none(), "PIN errado não migra");
+    let status = tauri_result(auth::unlock_sensitive_access("5274".into()).await, "desbloqueio certo")?;
+    ensure!(status.unlocked && status.pin_configured, "desbloqueio abre a sessão");
+    ensure!(linha(pool, perfil).await?.map(|l| (l.0, l.2)) == Some(("MIGRADO".into(), 0)), "migrado com contador zerado");
+    ensure!(verificar(pool, perfil, empresa_a, "5274").await? == pin_banco::Verificacao::Certo, "vale no banco");
+    ensure!(hash_local(perfil).as_deref() == Some(local.as_str()), "o keyring fica intacto");
+
+    // Já no banco: o próximo desbloqueio confere só no servidor e o erro conta no banco.
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    auth::unlock_sensitive_access("1357".into()).await.expect_err("errado no banco");
+    ensure!(linha(pool, perfil).await?.map(|l| l.2) == Some(1), "erro contado no banco");
+    tauri_result(auth::unlock_sensitive_access("5274".into()).await, "certo no banco")?;
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    Ok(())
+}
+
+/// SHA-256 legado no keyring: confere localmente, é regravado em Argon2 e o Argon2 vai ao banco.
+async fn cenario_migracao_legado(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let perfil = criar_perfil(pool, "migra legado", EMPRESA_A, "TECNICO", &[]).await?;
+    gravar_local(perfil, &sha256_legado("3859"))?;
+
+    tauri_result(auth::set_active_security_profile(perfil, "3859".into(), None).await, "troca com PIN legado")?;
+    ensure!(linha(pool, perfil).await?.map(|l| l.0) == Some("MIGRADO".into()), "o legado migrou");
+    ensure!(verificar(pool, perfil, empresa_a, "3859").await? == pin_banco::Verificacao::Certo, "o PIN legado vale no banco");
+    let novo = hash_local(perfil).ok_or_else(|| anyhow!("keyring perdeu o PIN"))?;
+    ensure!(novo.starts_with("$argon2id$"), "o keyring foi atualizado para Argon2 como antes do PR");
+    ensure!(pin_banco::phc_aceito_pelo_banco(&novo), "o hash regravado é aceito pelo banco");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    Ok(())
+}
+
+async fn cenario_troca_do_pin_local(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let perfil = criar_perfil(pool, "troca pin local", EMPRESA_A, "TECNICO", &[]).await?;
+    let local = phc("7942");
+    gravar_local(perfil, &local)?;
+    sessao(perfil, "TECNICO", &[])?;
+
+    auth::configure_sensitive_pin("5239".into(), Some("0000".into())).await.expect_err("PIN local errado");
+    ensure!(linha(pool, perfil).await?.is_none(), "PIN errado não migra");
+    tauri_result(auth::configure_sensitive_pin("5239".into(), Some("7942".into())).await, "troca com PIN local certo")?;
+    ensure!(verificar(pool, perfil, empresa_a, "5239").await? == pin_banco::Verificacao::Certo, "novo PIN vale no banco");
+    ensure!(linha(pool, perfil).await?.map(|l| l.1) == Some(2), "a troca sucedeu a migração");
+    ensure!(hash_local(perfil).as_deref() == Some(local.as_str()), "keyring intacto depois da troca");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    Ok(())
+}
+
+/// O primeiro vence: a "máquina 1" migra o PIN dela; na "máquina 2" (outro PIN no keyring) o PIN
+/// antigo é recusado com a mensagem de conflito e a tentativa conta. O reset por código vale nas
+/// duas máquinas.
+async fn cenario_conflito_e_reset(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let admin = criar_perfil(pool, "admin conflito", EMPRESA_A, "ADMIN", &[auth::PERMISSION_MANAGE_PROFILES]).await?;
+    let perfil = criar_perfil(pool, "conflito", EMPRESA_A, "TECNICO", &[]).await?;
+    let maquina_1 = phc("2468");
+    let maquina_2 = phc("1593");
+
+    gravar_local(perfil, &maquina_1)?;
+    tauri_result(auth::set_active_security_profile(perfil, "2468".into(), None).await, "máquina 1 migra")?;
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    ensure!(linha(pool, perfil).await?.map(|l| l.0) == Some("MIGRADO".into()), "máquina 1 migrou");
+
+    // Máquina 2: o keyring dela tem outro PIN para o mesmo perfil.
+    gravar_local(perfil, &maquina_2)?;
+    let erro = auth::set_active_security_profile(perfil, "1593".into(), None).await.expect_err("PIN da máquina 2");
+    ensure!(erro.contains("O seu PIN mudou") && erro.contains("código"), "mensagem de conflito: {erro}");
+    ensure!(!erro.contains("hash") && !erro.contains("keyring") && !erro.contains("banco"), "sem jargão: {erro}");
+    ensure!(linha(pool, perfil).await?.map(|l| l.2) == Some(1), "a tentativa de conflito conta no bloqueio");
+    ensure!(linha(pool, perfil).await?.map(|l| l.1) == Some(1), "o segundo não substitui o primeiro");
+    let conflito: i64 = sqlx::query_scalar("SELECT count(*) FROM security_audit_log WHERE profile_id = $1 AND event_type = 'PIN_DB_CONFLITO_LOCAL'")
+        .bind(perfil)
+        .fetch_one(pool)
+        .await?;
+    ensure!(conflito == 1, "conflito auditado");
+    // Mesmo conflito no desbloqueio.
+    selecionar_bloqueado(perfil).await?;
+    let erro = auth::unlock_sensitive_access("1593".into()).await.expect_err("PIN da máquina 2 no desbloqueio");
+    ensure!(erro.contains("O seu PIN mudou"), "conflito no desbloqueio: {erro}");
+    // PIN qualquer errado continua sendo "inválido", não conflito.
+    let erro = auth::unlock_sensitive_access("7777".into()).await.expect_err("PIN errado comum");
+    ensure!(!erro.contains("O seu PIN mudou"), "erro comum não é conflito: {erro}");
+    // Na máquina 2, o PIN da máquina 1 entra; o keyring dela fica como estava.
+    let status = tauri_result(auth::unlock_sensitive_access("2468".into()).await, "máquina 2 com o PIN do banco")?;
+    ensure!(status.unlocked, "o PIN que venceu entra na máquina 2");
+    ensure!(hash_local(perfil).as_deref() == Some(maquina_2.as_str()), "keyring da máquina 2 intacto");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+
+    // Reset por código (feito na máquina 2): o PIN novo vale nas duas.
+    let pin_admin_local = phc("6824");
+    gravar_local(admin, &pin_admin_local)?;
+    sessao(admin, "ADMIN", &[auth::PERMISSION_MANAGE_PROFILES])?;
+    let codigo = tauri_result(auth::gerar_codigo_primeiro_acesso(perfil, "6824".into()).await, "emitir código")?.codigo;
+    ensure!(linha(pool, admin).await?.map(|l| l.0) == Some("MIGRADO".into()), "PIN do admin migra na confirmação");
+    ensure!(hash_local(admin).as_deref() == Some(pin_admin_local.as_str()), "keyring do admin intacto");
+    tauri_result(auth::ativar_perfil_com_codigo(perfil, codigo, "8264".into(), "8264".into()).await, "reset por código")?;
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    ensure!(hash_local(perfil).as_deref() == Some(maquina_2.as_str()), "o reset não mexe no keyring");
+    for (nome, local) in [("máquina 1", &maquina_1), ("máquina 2", &maquina_2)] {
+        gravar_local(perfil, local)?;
+        let status = tauri_result(auth::set_active_security_profile(perfil, "8264".into(), None).await, nome)?;
+        ensure!(status.unlocked, "PIN do reset vale na {nome}");
+        tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    }
+    ensure!(verificar(pool, perfil, empresa_a, "8264").await? == pin_banco::Verificacao::Certo, "PIN do reset no banco");
+    Ok(())
+}
+
+/// Sem PIN no banco nem neste computador: a mensagem leva ao código do administrador; perfil sem
+/// exigência continua entrando sem PIN.
+async fn cenario_sem_pin(pool: &PgPool) -> Result<()> {
+    let perfil = criar_perfil(pool, "sem pin", EMPRESA_A, "TECNICO", &[]).await?;
+    let status = tauri_result(auth::get_sensitive_access_status().await, "status")?;
+    ensure!(status.profiles.iter().any(|p| p.id == perfil && !p.pin_configured), "sem PIN em lugar nenhum");
+    let erro = auth::set_active_security_profile(perfil, "2468".into(), None).await.expect_err("sem PIN");
+    ensure!(erro.contains("código de acesso") && erro.contains("administrador"), "mensagem do código: {erro}");
+    selecionar_bloqueado(perfil).await?;
+    let erro = auth::unlock_sensitive_access("2468".into()).await.expect_err("desbloqueio sem PIN");
+    ensure!(erro.contains("código de acesso"), "desbloqueio sem PIN: {erro}");
+    ensure!(linha(pool, perfil).await?.is_none(), "nada gravado");
+
+    let livre = criar_perfil(pool, "sem pin livre", EMPRESA_A, "TECNICO", &[]).await?;
+    sqlx::query("UPDATE security_profiles SET pin_required = false WHERE id = $1").bind(livre).execute(pool).await?;
+    selecionar_bloqueado(livre).await?;
+    let status = tauri_result(auth::unlock_session_without_pin().await, "perfil sem exigência")?;
+    ensure!(status.unlocked, "perfil sem exigência entra sem PIN como antes");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    Ok(())
+}
+
+async fn cenario_cofre_indisponivel(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let pendente = criar_perfil(pool, "cofre indisponivel", EMPRESA_A, "TECNICO", &[]).await?;
+    let com_pin = criar_perfil(pool, "usa pin do banco", EMPRESA_A, "TECNICO", &[]).await?;
+    // Uma entrada ilegível faz a passagem pelo cofre falhar, em vez de indicar ausência de PIN.
+    entrada_local(pendente).set_password("entrada ilegível")?;
+    definir(pool, com_pin, empresa_a, "5937").await?;
+    selecionar_bloqueado(pendente).await?;
+    let preparo = tauri_result(auth::preparar_desbloqueio().await, "preparo do perfil sem PIN no banco")?;
+    ensure!(preparo.keyring_bloqueado, "perfil sem PIN no banco depende do cofre");
+    let erro = auth::unlock_sensitive_access("5937".into()).await.expect_err("cofre indisponível");
+    ensure!(erro.contains("código de acesso"), "saída pelo código do administrador: {erro}");
+
+    let status = tauri_result(auth::set_active_security_profile(com_pin, "5937".into(), None).await, "trocar para PIN do banco")?;
+    ensure!(status.unlocked && status.keyring_bloqueado, "o cofre indisponível não impede o acesso pelo banco");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    let preparo = tauri_result(auth::preparar_desbloqueio().await, "preparo do perfil com PIN no banco")?;
+    ensure!(preparo.pin_configured && !preparo.keyring_bloqueado, "perfil com PIN no banco dispensa o cofre");
+    tauri_result(auth::unlock_sensitive_access("5937".into()).await, "desbloquear pelo banco")?;
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    limpar_keyring(pendente);
+    Ok(())
+}
+
+/// Bloqueio central: o PIN atual errado na troca do próprio PIN, o PIN do administrador errado ao
+/// editar e ao excluir perfil e a confirmação em lote somam no mesmo contador do banco.
+async fn cenario_bloqueio_nos_comandos(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let admin = criar_perfil(pool, "admin bloqueio", EMPRESA_A, "ADMIN", &[auth::PERMISSION_MANAGE_PROFILES]).await?;
+    let alvo = criar_perfil(pool, "alvo bloqueio", EMPRESA_A, "TECNICO", &[]).await?;
+    definir(pool, admin, empresa_a, "2468").await?;
+    sessao(admin, "ADMIN", &[auth::PERMISSION_MANAGE_PROFILES])?;
+    let (host, port, database, username, password) = parse_db_url(&database_url()?)?;
+
+    auth::configure_sensitive_pin("7391".into(), Some("0000".into())).await.expect_err("PIN atual errado 1");
+    auth::configure_sensitive_pin("7391".into(), Some("0001".into())).await.expect_err("PIN atual errado 2");
+    ensure!(linha(pool, admin).await?.map(|l| l.2) == Some(2), "troca do próprio PIN conta no banco");
+    let erro = auth::update_security_profile(alvo, input_perfil("alvo bloqueio"), "0000".into()).await.expect_err("admin errado ao editar");
+    ensure!(erro.contains("inválido"), "editar: {erro}");
+    let erro = auth::deletar_perfil(alvo, "0000".into(), username, password, host, port, database).await.expect_err("admin errado ao excluir");
+    ensure!(erro.contains("inválido"), "excluir: {erro}");
+    ensure!(linha(pool, admin).await?.map(|l| l.2) == Some(4), "editar e excluir contam no banco");
+    let resumo_admin = auth::SecurityProfileSummary { id: admin, nome: format!("{NOME} admin bloqueio"), role: "ADMIN".into(), ..Default::default() };
+    let erro = auth::confirm_authenticated_profile_pin(&resumo_admin, "0000").await.expect_err("5º erro");
+    ensure!(linha(pool, admin).await?.map(|l| l.3) == Some(true), "o 5º erro bloqueia ({erro})");
+
+    let erro = auth::update_security_profile(alvo, input_perfil("alvo bloqueio"), "2468".into()).await.expect_err("bloqueado");
+    ensure!(erro.contains("Muitas tentativas") && erro.contains(" às "), "bloqueio com horário: {erro}");
+    let erro = auth::configure_sensitive_pin("7391".into(), Some("2468".into())).await.expect_err("bloqueado na troca");
+    ensure!(erro.contains("Muitas tentativas"), "troca bloqueada: {erro}");
+    tauri_result(auth::lock_sensitive_access().await, "bloquear")?;
+    let erro = auth::set_active_security_profile(admin, "2468".into(), None).await.expect_err("bloqueado na troca de perfil");
+    ensure!(erro.contains("Muitas tentativas"), "troca de perfil bloqueada: {erro}");
+    Ok(())
+}
+
+/// Sem banco, nada desbloqueia, mesmo com o PIN certo guardado neste computador. Fecha o pool do
+/// app: tem de ser o último cenário.
+async fn cenario_sem_banco(pool: &PgPool) -> Result<()> {
+    let empresa_a = empresa(pool, EMPRESA_A).await?;
+    let perfil = criar_perfil(pool, "sem banco", EMPRESA_A, "TECNICO", &[]).await?;
+    gravar_local(perfil, &phc("4826"))?;
+    definir(pool, perfil, empresa_a, "4826").await?;
+    selecionar_bloqueado(perfil).await?;
+
+    // Banco inalcançável: a mensagem diz que o PIN local não vale.
+    let inalcancavel = PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().host("127.0.0.1").port(1).username("ninguem").database("nada"));
+    let erro = pin_banco::verificar(&inalcancavel, perfil, empresa_a, "4826").await.expect_err("sem banco");
+    ensure!(erro.contains("Sem conexão com o banco"), "mensagem sem banco: {erro}");
+
+    db::get_pool().await.map_err(|e| anyhow!(e))?.close().await;
+    auth::unlock_sensitive_access("4826".into()).await.expect_err("sem banco não desbloqueia");
+    auth::set_active_security_profile(perfil, "4826".into(), None).await.expect_err("sem banco não troca de perfil");
+    auth::unlock_session_without_pin().await.expect_err("sem banco não entra sem PIN");
+    ensure!(auth::current_session_profile().map_err(|e| anyhow!(e))?.is_none(), "nenhuma sessão aberta");
     Ok(())
 }

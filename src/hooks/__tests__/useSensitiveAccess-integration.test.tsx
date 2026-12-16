@@ -25,6 +25,7 @@ async function invocarNoMock(cmd: string, args?: Record<string, unknown>) {
     pin_configured: Boolean(ativo?.pin_configured),
     pin_required: Boolean(ativo?.pin_required),
     keyring_bloqueado: Boolean(status.keyring_bloqueado),
+    pin_no_banco: status.pin_no_banco,
   };
 }
 
@@ -268,6 +269,48 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/PIN incorreto/i);
     expect(localStorage.getItem("autoos_last_profile_id")).toBeNull();
+  });
+
+  it("cofre bloqueado para o perfil ativo permite trocar para outro perfil com PIN no banco", async () => {
+    const user = userEvent.setup();
+    const admin = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_required: true, pin_configured: false, is_default: true, ativo: true };
+    const operador = { ...admin, id: 2, nome: "Operador", role: "ATENDENTE", pin_configured: true, is_default: false };
+    const status = { ...EMPTY_STATUS, pin_no_banco: true, keyring_bloqueado: true, active_profile_id: 1, profiles: [admin, operador] };
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(status);
+      if (cmd === "set_active_security_profile") return Promise.resolve({ ...status, unlocked: true, active_profile_id: 2, pin_configured: true });
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/cofre de senhas do sistema/);
+    await user.click(screen.getByRole("button", { name: /Operador/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("PIN do perfil"), "2580");
+    await user.click(screen.getByRole("button", { name: "Entrar" }));
+
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("set_active_security_profile", expect.objectContaining({ profileId: 2, pin: "2580" })));
+    await waitFor(() => expect(hookRef?.status?.unlocked).toBe(true));
+  });
+
+  it.each([
+    ["Muitas tentativas inválidas. Tente novamente em 15 minuto(s), às 14:25.", "Muitas tentativas inválidas. Tente novamente em 15 minuto(s), às 14:25."],
+    ["AUTOOS:DB:REDE#ABCD2345\nFalha de rede", "Sem conexão com o banco, não foi possível conferir o PIN."],
+  ])("exibe a mensagem do bloqueio ou da conexão na tela de entrada (%s)", async (erro, mensagem) => {
+    const user = userEvent.setup();
+    const admin = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_required: true, pin_configured: true, is_default: true, ativo: true };
+    const status = { ...EMPTY_STATUS, pin_no_banco: true, pin_configured: true, active_profile_id: 1, profiles: [admin] };
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_sensitive_access_status") return Promise.resolve(status);
+      if (cmd === "unlock_sensitive_access") return Promise.reject(erro);
+      return Promise.resolve(null);
+    });
+    render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
+    await user.type(await screen.findByLabelText("PIN do perfil"), "2580");
+    await user.click(screen.getByRole("button", { name: "Entrar" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(mensagem);
+    expect(hookRef?.status?.unlocked).toBe(false);
   });
 
   it("cofre limpo depois de abrir a tela: perfil sem exigência entra sem PIN e a tela é atualizada", async () => {

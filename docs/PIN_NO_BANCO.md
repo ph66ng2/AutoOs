@@ -1,19 +1,19 @@
 # PIN de cada perfil no banco
 
-Estado: **PR 1 de 3** (base no banco e no backend, atrás de uma flag **desligada**). Aprovado pelo Paulo em 16/12/2026 a partir do diagnóstico de 15/12/2026.
+Estado: **PR 2 de 3** (app verifica no servidor e migra o PIN local em silêncio, ainda atrás da flag **desligada**). Aprovado pelo Paulo em 16/12/2026 a partir do diagnóstico de 15/12/2026.
 
 | PR | O que entra |
 |----|-------------|
-| 1 (este) | Migration `0073`, `src-tauri/src/commands/pin_banco.rs`, uso das RPCs em `auth.rs` com a flag ligada, `test_pin_no_banco` |
-| 2 | Migração silenciosa do keyring no primeiro desbloqueio certo (`auth::migrar_pin_local_para_o_banco`), telas e avisos, ligar a flag |
+| 1 | Migration `0073`, `src-tauri/src/commands/pin_banco.rs`, uso das RPCs em `auth.rs` com a flag ligada, `test_pin_no_banco` |
+| 2 (este) | Migração silenciosa do keyring no primeiro uso certo, conflito entre computadores, mensagens (bloqueio com horário, sem PIN, sem banco). Sem migration; a flag continua desligada |
 | 3 | Remove o PIN do keyring e atualiza a regra "PIN nunca no banco" do AGENTS.md |
 
 ## Flag
 
-`configuracoes_sistema.pin_no_banco` (`BOOLEAN NOT NULL DEFAULT false`), global como o bloqueio por inatividade: a tabela é a linha única de configuração e o PIN precisa valer igual em todos os computadores. Uma flag por empresa permitiria uma instalação com metade dos perfis no keyring e metade no banco.
+`configuracoes_sistema.pin_no_banco` (`BOOLEAN NOT NULL DEFAULT false`), global (decisão pendente do Paulo; por empresa exigiria a migration `0075`) como o bloqueio por inatividade: a tabela é a linha única de configuração e o PIN precisa valer igual em todos os computadores. Uma flag por empresa permitiria uma instalação com metade dos perfis no keyring e metade no banco.
 
-- **Desligada:** nada muda. PIN no keyring, contador de tentativas em memória, tabela do banco vazia.
-- **Ligada:** desbloqueio, troca de perfil, confirmação do administrador (lotes, editar e excluir perfil), troca de PIN, criação de perfil com PIN, matrícula, primeiro acesso/reset por código e "Esqueci minha senha" usam só o banco. O status e a lista da Equipe leem "tem PIN" do banco. **Sem banco não há desbloqueio** e não há volta ao keyring. Um perfil que ainda não tem PIN no banco fica como "sem PIN" (a migração é o PR 2), então a flag **não deve ser ligada em produção antes do PR 2**.
+- **Desligada:** PIN no keyring e contador de tentativas em memória, como antes. O app deixa os registros de PIN do banco intocados.
+- **Ligada:** desbloqueio, troca de perfil, confirmação do administrador (lotes, editar e excluir perfil), troca de PIN, criação de perfil com PIN, matrícula, primeiro acesso/reset por código e "Esqueci minha senha" usam só o banco. O status e a lista da Equipe leem "tem PIN" do banco. **Sem banco não há desbloqueio** e não há volta ao keyring. Um perfil que ainda não tem PIN no banco, mas tem PIN neste computador, aparece com PIN e migra no primeiro uso (abaixo). Ligar a flag em produção só com o ok do Paulo.
 
 Versões antigas do app ignoram a flag e continuam no keyring.
 
@@ -36,9 +36,32 @@ Por que assim:
 
 **SHA-256 legado:** recusado pela migração (o formato é conferido no banco). Um SHA-256 de 4 a 8 dígitos, sem sal ou com sal fixo no código, se reverte em segundos, e não cabe no esquema acima. O app já regrava o hash em Argon2 no desbloqueio certo (`upgrade_pin_hash_if_legacy`), e o PR 2 só migra depois disso.
 
+## Migração silenciosa (PR 2)
+
+Com a flag ligada, toda conferência de PIN (desbloqueio, troca de perfil, confirmação do administrador em lote, editar/excluir perfil, PIN atual na troca do próprio PIN) passa por `conferir_pin_no_banco` (`auth.rs`):
+
+1. **Perfil com PIN no banco:** confere só no servidor (`autoos_pin_verificar`). O keyring não decide nada.
+2. **Perfil sem PIN no banco, com PIN neste computador:** o PIN digitado é conferido contra o keyring (contador em memória, como antes, porque ainda não há linha no banco). Se confere, o PHC vai ao banco por `autoos_pin_migrar_hash` (origem `MIGRADO`, contador zerado, auditoria `PIN_DB_MIGRADO` gravada pela RPC) e o servidor confirma o PIN antes de abrir a sessão. A pessoa entra normalmente. Hash SHA-256 legado ou Argon2 fora dos custos aceitos: o app gera um Argon2id novo do PIN conferido, regrava no keyring (como `upgrade_pin_hash_if_legacy`; falha ao regravar não impede a migração) e envia esse.
+3. **O primeiro vence:** se outro computador migrou antes (a RPC responde `EXISTENTE`), o PIN é conferido no servidor. Se o servidor recusa e o PIN digitado é o deste computador, a mensagem é de conflito (abaixo) e a tentativa conta no bloqueio. Nunca se desbloqueia pelo keyring com a flag ligada.
+4. **Sem PIN no banco nem neste computador:** o caminho é o código do administrador ("Ativar neste computador"). O PIN criado com o código (`autoos_pin_redefinir_com_codigo`) vale em todos os computadores.
+
+O keyring fica **intacto**: as leituras desta fase não apagam nada (nem o PIN órfão de um ID reaproveitado, que só é ignorado). A limpeza é o PR 3. Status, tela de entrar (`preparar_desbloqueio`) e lista da Equipe mostram com PIN quem tem PIN no banco **ou** ainda só neste computador; o cofre só é lido para os perfis sem PIN no banco. Cofre travado não impede quem já tem PIN no banco; o aviso do cofre aparece para quem ainda depende do PIN local e oferece acesso pelo código do administrador.
+
+### O que a pessoa vê
+
+| Caso | Mensagem |
+|------|----------|
+| Flag desligada | Exatamente como antes (keyring, contador em memória). |
+| Primeiro uso com o PIN deste computador | Nada novo: entra normalmente. |
+| PIN deste computador diferente do que já está no banco | "O seu PIN mudou. Use o PIN cadastrado no outro computador ou peça ao administrador um código de acesso e escolha “Esqueci meu PIN: tenho um código do administrador”." (auditoria `PIN_DB_CONFLITO_LOCAL`) |
+| Sem PIN em lugar nenhum | "Este perfil ainda não tem PIN cadastrado. Peça ao administrador um código de acesso e use "Ativar neste computador" para criar o PIN. Ele vai valer em todos os computadores." |
+| Cofre travado com o PIN ainda só neste computador | "Não foi possível consultar o PIN guardado neste computador. Desbloqueie o cofre de senhas do sistema e tente de novo, ou peça ao administrador um código de acesso." |
+| Bloqueio | "Muitas tentativas inválidas. Tente novamente em N minuto(s), às HH:MM." (horário do computador da pessoa) |
+| Sem banco | "Sem conexão com o banco, não foi possível conferir o PIN. Verifique a conexão e tente de novo." |
+
 ## Tentativas e bloqueio
 
-5 erros seguidos bloqueiam o perfil por 15 minutos em todos os computadores (`tentativas_falhas`, `bloqueado_ate`, linha travada com `FOR UPDATE`). Durante o bloqueio nem o PIN certo passa. Vencido o bloqueio, a contagem recomeça. Sucesso, troca, reset e recuperação zeram o contador. A conferência do PIN atual na troca de PIN e a confirmação do administrador também contam (antes, a troca de PIN não contava).
+5 erros seguidos bloqueiam o perfil por 15 minutos em todos os computadores (`tentativas_falhas`, `bloqueado_ate`, linha travada com `FOR UPDATE`). Durante o bloqueio nem o PIN certo passa. Vencido o bloqueio, a contagem recomeça. Sucesso, troca, reset e recuperação zeram o contador. A conferência do PIN atual na troca de PIN e a confirmação do administrador em lotes, na emissão de códigos, na edição e na exclusão de perfil também contam. Antes da migração (perfil ainda sem linha no banco) vale o contador em memória deste computador.
 
 O limite da prova de credenciais do banco (`TENTATIVAS_CREDENCIAIS_BANCO`) continua em memória: ele é por instalação e não é de perfil.
 
@@ -60,8 +83,9 @@ Tabela `autoos_privado.pins_perfil` (schema fora da API do Supabase):
 ## Riscos conhecidos
 
 - A credencial do banco do app (recuperável do instalador, como hoje) é dona da tabela. Quem a tem consegue ler os bcrypts e redefinir PIN. Isso já valia antes (recuperação via credenciais do banco), e o bcrypt sobre o Argon2 encarece a força bruta offline.
+- Antes da primeira migração só existe contador local. Uma vez que o PIN está no banco, as tentativas passam a contar entre máquinas.
 - Um prefixo adulterado na tabela poderia fazer o app gastar memória. O banco e o app aceitam só Argon2id v19 com `m` de 19456 a 262144 KiB, `t` de 2 a 10 e `p` de 1 a 8.
 
 ## Testes
 
-`cargo run --manifest-path src-tauri/Cargo.toml --bin test_pin_no_banco` (Postgres com senha e Secret Service desbloqueado): definir/verificar, contagem, bloqueio entre dois pools, sucesso zera, isolamento, migração "primeiro vence", nenhuma RPC devolve hash, reset por código, recuperação, comandos do app com a flag ligada, RLS/REVOKE para `anon`/`authenticated` e flag desligada sem efeito.
+`cargo run --manifest-path src-tauri/Cargo.toml --bin test_pin_no_banco` (Postgres com senha; keyring em memória, roda no CI): definir/verificar, contagem, bloqueio entre dois pools, sucesso zera, isolamento, migração "primeiro vence", nenhuma RPC devolve hash, reset por código, recuperação, comandos do app com a flag ligada, RLS/REVOKE para `anon`/`authenticated` e flag desligada sem efeito. PR 2: migração silenciosa na troca de perfil e no desbloqueio (origem `MIGRADO`, keyring intacto), SHA-256 legado, conflito entre duas "máquinas" (a tentativa conta), reset por código valendo nas duas, sem PIN em lugar nenhum, acesso pelo PIN do banco com cofre indisponível, bloqueio central somando troca do próprio PIN e PIN do administrador ao editar/excluir perfil, e sem banco (o pool do app é fechado no último cenário).

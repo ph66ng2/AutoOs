@@ -1,3 +1,5 @@
+import { pareceFalhaDeConexao } from "./database-health";
+
 const DATABASE_ACCESS_LIMIT_MESSAGE =
   "O banco atingiu o limite de acessos ao mesmo tempo. Isso pode acontecer quando vários computadores ou tarefas usam o AutoOS juntos. Seu PIN não foi recusado. Aguarde um momento e tente novamente; se continuar, avise o responsável pelo sistema.";
 const DATABASE_DELAY_MESSAGE =
@@ -5,11 +7,13 @@ const DATABASE_DELAY_MESSAGE =
 const DATABASE_ERROR_MESSAGE =
   "Não foi possível consultar o banco agora. Tente novamente; se continuar, avise o responsável pelo sistema.";
 
+const PIN_SEM_CONEXAO = "Sem conexão com o banco, não foi possível conferir o PIN. Verifique a conexão e tente de novo.";
+
 export function isTemporaryDatabaseAccessMessage(message: string): boolean {
-  return message === DATABASE_ACCESS_LIMIT_MESSAGE || message === DATABASE_DELAY_MESSAGE || message === DATABASE_ERROR_MESSAGE;
+  return message === PIN_SEM_CONEXAO || message === DATABASE_ACCESS_LIMIT_MESSAGE || message === DATABASE_DELAY_MESSAGE || message === DATABASE_ERROR_MESSAGE;
 }
 
-export function sensitiveAccessErrorMessage(error: unknown, fallback: string): string {
+export function sensitiveAccessErrorMessage(error: unknown, fallback: string, pinNoBanco = false): string {
   const message = error instanceof Error
     ? error.message
     : typeof error === "string"
@@ -21,6 +25,8 @@ export function sensitiveAccessErrorMessage(error: unknown, fallback: string): s
   if (/EMAXCONNSESSION|MaxClientsInSessionMode|max clients reached|\b53300\b|too many clients/i.test(message)) {
     return DATABASE_ACCESS_LIMIT_MESSAGE;
   }
+
+  if (pinNoBanco && pareceFalhaDeConexao(message)) return PIN_SEM_CONEXAO;
 
   if (/pool timed out|timed out while waiting for an open connection/i.test(message)) {
     return DATABASE_DELAY_MESSAGE;

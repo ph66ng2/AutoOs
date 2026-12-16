@@ -50,10 +50,14 @@ function memberStatus(profile: SecurityProfile): { label: string; className: str
 }
 const TOTAL_PERMISSOES = Object.keys(SENSITIVE_PERMISSIONS).length;
 
-/** Situação do perfil neste computador (o PIN fica no keyring de cada máquina). */
-function situacaoNoComputador(profile: SecurityProfile): { titulo: string; detalhe: string; classe: string } | null {
+function situacaoDoPin(profile: SecurityProfile, pinNoBanco: boolean): { titulo: string; detalhe: string; classe: string } | null {
   if (!profile.ativo) return { titulo: "Inativo", detalhe: "Não aparece na lista de acesso.", classe: "bg-muted text-muted-foreground" };
   if (profile.onboarding_pendente) return { titulo: "Ainda não fez o primeiro acesso", detalhe: "Gere um código para a pessoa entrar.", classe: "bg-muted text-foreground" };
+  if (pinNoBanco) {
+    return profile.pin_configured
+      ? { titulo: "PIN cadastrado", detalhe: "A pessoa usa o próprio PIN.", classe: "bg-status-ok-bg text-status-ok" }
+      : { titulo: "Sem PIN cadastrado", detalhe: "Gere um código para a pessoa criar o PIN.", classe: "bg-status-wait-bg text-status-wait" };
+  }
   if (profile.pin_configured) return { titulo: "PIN neste computador", detalhe: "Criado pela própria pessoa.", classe: "bg-status-ok-bg text-status-ok" };
   return { titulo: "Sem PIN neste computador", detalhe: "Usa outro PC. Para entrar aqui, gere um código.", classe: "bg-status-wait-bg text-status-wait" };
 }
@@ -100,11 +104,13 @@ export function TeamAccessManager({
   onChanged,
   sessao = null,
   perfisIniciais,
+  pinNoBanco = false,
 }: {
   activeProfileId?: number | null;
   onChanged: () => Promise<void>;
   sessao?: string | null;
   perfisIniciais?: SecurityProfile[];
+  pinNoBanco?: boolean;
 }) {
   const [catalogo, setCatalogo] = useState(() => cacheDaEquipe(sessao)?.perfis ?? null);
   const [eventos, setEventos] = useState(() => cacheDaEquipe(sessao)?.auditoria ?? null);
@@ -387,7 +393,7 @@ export function TeamAccessManager({
               </p>
             )}
             {visible.map((profile) => {
-              const situacao = situacaoNoComputador(profile);
+              const situacao = situacaoDoPin(profile, pinNoBanco);
               const permissoes = profile.permissions;
               return (
                 <div role="listitem" key={profile.id} className={cn("flex flex-col gap-4 rounded-2xl border bg-card p-5", !profile.ativo && "bg-muted/40")}>
