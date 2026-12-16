@@ -613,6 +613,8 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ensure!(ctx.pendentes(sessao).await?.is_empty(), "eco cancela as pendentes");
     let acoes = ctx.acoes(sessao).await?;
     ensure!(acoes.iter().all(|(_, e)| e == "CANCELADA"), "todas canceladas: {acoes:?}");
+    let acao_cancelada: i64 = sqlx::query_scalar("SELECT id FROM portaria_acoes WHERE sessao_id = $1 ORDER BY id LIMIT 1").bind(sessao).fetch_one(&ctx.pool).await?;
+    ensure!(ctx.concluir(acao_cancelada, "ENVIADA", Some("wamid.cancelada")).await? == "IGNORADA", "eco humano não ressuscita ação cancelada");
     let (assumiu, ultimo): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
         sqlx::query_as("SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(&ctx.pool).await?;
     ensure!(assumiu.is_some() && ultimo.is_some(), "momentos do humano gravados");
@@ -652,6 +654,25 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     let origem: String = sqlx::query_scalar("SELECT origem FROM portaria_eventos WHERE wamid = $1").bind(&w3).fetch_one(&ctx.pool).await?;
     ensure!(origem == "BOT", "evento antecipado reconciliado como BOT");
 
+    // O atendente pode responder enquanto o envio está em andamento e antes do eco do bot.
+    let (_, s5, _) = ctx.msg(NUMERO_A, "5571999990024").await?;
+    let s5 = s5.unwrap();
+    let r5 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s5).context("reserva humano antes")?;
+    let humano_em = Utc::now() + chrono::Duration::milliseconds(1);
+    let (res_humano, _) = ctx.eco(NUMERO_A, "5571999990024", Some(humano_em)).await?;
+    ensure!(res_humano == "HUMANO", "eco humano enquanto envio em andamento");
+    let (res_bot, _) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT resultado, sessao_id FROM portaria_registrar_eco($1, $2, '5571999990024', NULL, 'text', NULL)")
+        .bind(NUMERO_A).bind("wamid.echo.bot.antes").fetch_one(&ctx.pool).await?;
+    ensure!(res_bot == "HUMANO", "eco do bot recebido depois do humano");
+    let marcas_antes: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as("SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1").bind(s5).fetch_one(&ctx.pool).await?;
+    ctx.concluir(r5.acao_id, "ENVIADA", Some("wamid.echo.bot.antes")).await?;
+    ensure!(ctx.estado(s5).await? == "EM_ATENDIMENTO_HUMANO", "conclusão preserva atendimento humano anterior");
+    let (assumiu5, ultimo5): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as("SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1").bind(s5).fetch_one(&ctx.pool).await?;
+    ensure!(assumiu5.is_some() && ultimo5.is_some(), "marcas humanas preservadas");
+    ensure!((assumiu5, ultimo5) == marcas_antes, "timestamps humanos preservados: antes={marcas_antes:?}, depois={assumiu5:?}/{ultimo5:?}");
+    let (res_cliente, _, acao_cliente) = ctx.msg(NUMERO_A, "5571999990024").await?;
+    ensure!(res_cliente == "HUMANO" && acao_cliente.is_none(), "mensagem seguinte continua silenciada");
+
     // Um eco humano posterior sempre prevalece sobre a reconciliação do eco do bot.
     let (_, s4, _) = ctx.msg(NUMERO_A, "5571999990023").await?;
     let s4 = s4.unwrap();
@@ -665,6 +686,7 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ctx.encerrar(s2).await?;
     ctx.encerrar(s3).await?;
     ctx.encerrar(s4).await?;
+    ctx.encerrar(s5).await?;
     Ok(())
 }
 
@@ -1187,6 +1209,14 @@ async fn cenario_protocolo_e_isolamento(ctx: &Ctx) -> Result<()> {
 
 async fn cenario_retencao(ctx: &Ctx) -> Result<()> {
     let pool = &ctx.pool;
+    // O protocolo antigo continua ocupado enquanto a sessão estiver retida; uma
+    // entrada atrasada no mesmo dia deve avançar além do maior sufixo existente.
+    let dia_atrasado: DateTime<Utc> = Utc::now() - chrono::Duration::days(10);
+    let dia_txt: String = sqlx::query_scalar("SELECT to_char($1::timestamptz AT TIME ZONE 'America/Bahia', 'YYMMDD')").bind(dia_atrasado).fetch_one(pool).await?;
+    sqlx::query("INSERT INTO portaria_sessoes (empresa_id, telefone_chave, protocolo, estado, primeira_entrada_em, ultima_entrada_em) VALUES ($1, '557199990088', 'PT-' || $2 || '-007', 'NOVA', now(), now())")
+        .bind(ctx.empresa_a).bind(&dia_txt).execute(pool).await?;
+    sqlx::query("INSERT INTO portaria_protocolos (empresa_id, dia, ultimo) VALUES ($1, ($2::timestamptz AT TIME ZONE 'America/Bahia')::date, 7) ON CONFLICT (empresa_id, dia) DO UPDATE SET ultimo = 7")
+        .bind(ctx.empresa_a).bind(dia_atrasado).execute(pool).await?;
     let antiga: i64 = sqlx::query_scalar(
         "INSERT INTO portaria_sessoes (empresa_id, telefone_chave, protocolo, estado, primeira_entrada_em, ultima_entrada_em, encerrada_em)
          VALUES ($1, '557199990090', 'PT-250101-900', 'EXPIRADA', now() - interval '13 months', now() - interval '13 months', now() - interval '13 months')
@@ -1224,6 +1254,10 @@ async fn cenario_retencao(ctx: &Ctx) -> Result<()> {
 
     let (sessoes, eventos, _acoes, cache): (i32, i32, i32, i32) = sqlx::query_as("SELECT sessoes, eventos, acoes, cache_cnpj FROM portaria_limpar_retencao()").fetch_one(pool).await?;
     ensure!(sessoes >= 1 && eventos >= 1 && cache >= 1, "limpeza: {sessoes} {eventos} {cache}");
+    let entrada_atrasada = ctx.entrada(NUMERO_A, &ctx.wamid("atrasada"), "557199990089", Some(dia_atrasado)).await?;
+    ensure!(entrada_atrasada.0 == "NOVA_SESSAO", "entrada atrasada após limpeza: {:?}", entrada_atrasada.0);
+    let protocolo_novo: String = sqlx::query_scalar("SELECT protocolo FROM portaria_sessoes WHERE id = $1").bind(entrada_atrasada.1.context("sessão da entrada atrasada")?).fetch_one(pool).await?;
+    ensure!(protocolo_novo == format!("PT-{dia_txt}-008"), "contador reconstituído: {protocolo_novo}");
     let existe = |id: i64| async move {
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_sessoes WHERE id = $1").bind(id).fetch_one(pool).await?;
         anyhow::Ok(n)

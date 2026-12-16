@@ -95,7 +95,7 @@ Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi re
 ## LGPD e retenção
 
 - O banco não guarda conteúdo de mensagem nenhuma. Dos ecos da equipe ficam só o `wamid`, o número e o horário.
-- `portaria_limpar_retencao()` apaga, por empresa, sessões, eventos e ações com mais de `retencao_meses` (padrão 12), o cache de CNPJ com mais de 30 dias e os contadores de protocolo antigos. `portaria_contatos` fica enquanto houver relação comercial; a exclusão a pedido será feita pela tela (PR 4).
+- `portaria_limpar_retencao()` apaga, por empresa, sessões, eventos e ações com mais de `retencao_meses` (padrão 12), o cache de CNPJ com mais de 30 dias e os contadores de protocolo antigos sem sessão daquele dia. Se um contador antigo já tiver sido removido, a próxima geração recompõe a sequência pelo maior sufixo de protocolo ainda retido. `portaria_contatos` fica enquanto houver relação comercial; a exclusão a pedido será feita pela tela (PR 4).
 - **Agendamento:** nenhuma migration do repositório usa `cron.schedule`, e o ambiente de teste não tem pg_cron. Por isso, a 0074 não agenda nada. O motor (PR 3) chama `portaria_expirar_sessoes()` a cada rodada e `portaria_limpar_retencao()` uma vez por dia. Outra opção é agendar no Supabase com `cron.schedule('portaria-retencao', '17 3 * * *', 'SELECT public.portaria_limpar_retencao()')` e `cron.schedule('portaria-expirar', '*/5 * * * *', 'SELECT public.portaria_expirar_sessoes()')`, o que é uma ação em produção e depende do ok do Paulo.
 
 ## Numeração

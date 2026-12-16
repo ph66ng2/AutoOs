@@ -590,9 +590,15 @@ DECLARE
     v_dia DATE := (COALESCE(p_momento, statement_timestamp()) AT TIME ZONE COALESCE(p_fuso, 'America/Bahia'))::DATE;
     v_n INTEGER;
 BEGIN
+    -- A limpeza pode remover contadores antigos. Reconstituir a partir das sessões
+    -- existentes mantém a sequência acima de qualquer protocolo ainda retido.
     INSERT INTO public.portaria_protocolos AS p (empresa_id, dia, ultimo)
-    VALUES (p_empresa, v_dia, 1)
-    ON CONFLICT (empresa_id, dia) DO UPDATE SET ultimo = p.ultimo + 1
+    SELECT p_empresa, v_dia, COALESCE(MAX(substring(s.protocolo FROM '[0-9]+$')::INTEGER), 0) + 1
+    FROM public.portaria_sessoes s
+    WHERE s.empresa_id = p_empresa
+      AND s.protocolo LIKE 'PT-' || to_char(v_dia, 'YYMMDD') || '-%'
+    ON CONFLICT (empresa_id, dia) DO UPDATE
+       SET ultimo = GREATEST(p.ultimo, EXCLUDED.ultimo - 1) + 1
     RETURNING p.ultimo INTO v_n;
     RETURN 'PT-' || to_char(v_dia, 'YYMMDD') || '-' || CASE WHEN v_n < 1000 THEN lpad(v_n::TEXT, 3, '0') ELSE v_n::TEXT END;
 END;
@@ -1744,14 +1750,14 @@ BEGIN
         INSERT INTO public.portaria_eventos (wamid, empresa_id, sessao_id, telefone_chave, origem, tipo, momento)
         VALUES (v_wamid, v_a.empresa_id, v_a.sessao_id, v_chave, 'BOT', lower(v_a.tipo), statement_timestamp())
         ON CONFLICT (wamid) DO NOTHING;
-        -- O eco SMB pode chegar antes desta conclusão. Nesse caso o evento existe como equipe;
-        -- reconcilia-o somente se não houve outro eco humano posterior na mesma sessão.
+        -- O eco SMB pode chegar antes desta conclusão. Só reconciliamos se não houve
+        -- nenhum eco humano real desde a criação da ação, inclusive antes do eco do bot.
         IF EXISTS (SELECT 1 FROM public.portaria_eventos e
                    WHERE e.wamid = v_wamid AND e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP')
            AND NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
                            WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP'
                              AND e.wamid <> v_wamid
-                             AND e.recebido_em > (SELECT x.recebido_em FROM public.portaria_eventos x WHERE x.wamid = v_wamid)) THEN
+                             AND e.recebido_em >= v_a.criada_em) THEN
             UPDATE public.portaria_eventos SET origem = 'BOT', tipo = lower(v_a.tipo) WHERE wamid = v_wamid;
             UPDATE public.portaria_sessoes
             SET estado = CASE v_a.tipo
@@ -1762,7 +1768,7 @@ BEGIN
                     WHEN 'REPETIR_MENU' THEN 'AGUARDANDO_ASSUNTO'
                     WHEN 'CONFIRMAR_EMPRESA' THEN 'AGUARDANDO_CONFIRMACAO'
                     ELSE estado END,
-                humano_assumiu_em = NULL, ultimo_humano_em = NULL, atualizado_em = statement_timestamp()
+                atualizado_em = statement_timestamp()
             WHERE id = v_a.sessao_id AND estado = 'EM_ATENDIMENTO_HUMANO';
         END IF;
     END IF;
@@ -1987,7 +1993,10 @@ BEGIN
     DELETE FROM public.portaria_cnpj_cache k WHERE k.consultado_em < statement_timestamp() - INTERVAL '30 days';
     GET DIAGNOSTICS v_cache = ROW_COUNT;
 
-    DELETE FROM public.portaria_protocolos p WHERE p.dia < (statement_timestamp() - INTERVAL '3 days')::DATE;
+    DELETE FROM public.portaria_protocolos p
+    WHERE p.dia < (statement_timestamp() - INTERVAL '3 days')::DATE
+      AND NOT EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.empresa_id = p.empresa_id
+                        AND s.protocolo LIKE 'PT-' || to_char(p.dia, 'YYMMDD') || '-%');
 
     RETURN QUERY SELECT v_sessoes, v_eventos, v_acoes, v_cache;
 END;
