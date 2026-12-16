@@ -4,7 +4,7 @@
 // POST: eventos do número. Cada evento vai para uma função SQL que deduplica e aplica o efeito
 // na mesma transação (`whatsapp_webhook_registrar_status` / `_mensagem`, migration 0069):
 //   * statuses[]: entrega da mensagem enviada (enviada → entregue → lida, ou falhou), sem regredir;
-//   * messages[]: liga a resposta do cliente à OS, grava no histórico da OS e avisa a equipe.
+//   * messages[]: registra o instante da última entrada, liga a resposta do cliente à OS, grava no histórico da OS e avisa a equipe.
 // Esta função nunca responde ao cliente, nunca registra aprovação/recusa e nunca mexe em senha.
 //
 // Segurança: o corpo bruto é conferido com `X-Hub-Signature-256` (HMAC-SHA256 com o app secret)
@@ -146,7 +146,8 @@ function str(value: unknown, max = 200): string | null {
 function isoFromUnix(value: unknown): string | null {
   const seconds = typeof value === "string" ? Number(value) : typeof value === "number" ? value : NaN;
   if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  return new Date(seconds * 1000).toISOString();
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 /** Limpa o texto de erro da Meta: sem URLs nem sequências longas, até 300 caracteres. */
@@ -237,15 +238,15 @@ async function processChange(value: ChangeValue, context: Context): Promise<bool
     const from = typeof message?.from === "string" ? message.from.replace(/\D/g, "") : "";
     if (!wamid || from.length < 8) continue;
     const described = describeMessage(message);
-    if (!described) continue;
-    const name = str(value.contacts?.find((contact) => contact?.wa_id === message.from)?.profile?.name, 80);
+    if (message.type === "system") continue; // Aviso da Meta, sem ação do cliente.
+    const name = described ? str(value.contacts?.find((contact) => contact?.wa_id === message.from)?.profile?.name, 80) : null;
     const result = await callRpc(context, "whatsapp_webhook_registrar_mensagem", {
       p_phone_number_id: phoneNumberId,
       p_wamid: wamid,
       p_de: from,
       p_nome_perfil: name,
-      p_contexto_wamid: described.contexto,
-      p_texto: described.texto,
+      p_contexto_wamid: described?.contexto ?? null,
+      p_texto: described?.texto ?? null,
       p_momento: isoFromUnix(message.timestamp),
     });
     if (!result.ok) {

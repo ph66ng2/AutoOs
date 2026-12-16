@@ -1359,6 +1359,27 @@ export interface OrcamentoInsumos {
   total_itens: number;
 }
 
+export interface WhatsappVendaStatus {
+  motivo: string | null;
+  versao: string;
+  nome: string;
+  numero: string;
+  telefone: string | null;
+  janela_ate: string | null;
+  tentativa: {
+    id: number;
+    estado: "PENDENTE" | "PREPARANDO" | "ENVIADA" | "INCERTA" | "FALHOU";
+    erro: string | null;
+    caminho: "LIVRE" | "MODELO" | null;
+    motivo_modelo: "JANELA_FECHADA" | "META_131047" | null;
+    resumido: boolean | null;
+    entrega: "ENVIADA" | "ENTREGUE" | "LIDA" | "FALHOU" | null;
+    erro_entrega: string | null;
+    data: string;
+    texto: string | null;
+  } | null;
+}
+
 export interface OrcamentoInsumosDetalhe extends OrcamentoInsumos {
   itens: OrcamentoInsumosItem[];
 }
