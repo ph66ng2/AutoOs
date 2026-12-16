@@ -1,0 +1,107 @@
+# Portaria digital (WhatsApp do suporte)
+
+Bot de triagem no número do suporte, que fica em coexistência com o app WhatsApp Business: identifica quem escreve, pergunta o assunto e passa a conversa para a pessoa certa, com alerta no sino. Quando alguém da equipe responde pelo app ou pelo WhatsApp Web, o bot se cala.
+
+Esta parte (PR 1) é só o banco: migration `src-tauri/migrations/0074_portaria_digital.sql`. O webhook (PR 2), o motor que envia as mensagens (PR 3), a tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`, e `portaria_config` recusa um número que já esteja em `envio_whatsapp_config_empresa`.
+
+## Tabelas
+
+Todas têm `empresa_id`, exceto `portaria_cnpj_cache`, que guarda dado público da Receita. Todas têm RLS ligado, sem políticas e sem concessões. Só o dono (o papel das migrations, que também é o do app desktop) e as funções `SECURITY DEFINER` acessam.
+
+| Tabela | Conteúdo |
+| --- | --- |
+| `portaria_config` | Uma linha por empresa: `phone_number_id` (único, numérico), `waba_id`, `flow_id`, `ativa` (padrão `false`), `modo_observacao` (padrão `true`), fuso (`America/Bahia`), `horario` (JSON), `feriados`, atraso da primeira resposta (20 s), expiração (24 h), lembrete (30 min) e retenção (12 meses) |
+| `portaria_assuntos` | Menu e responsáveis. Criados pelo gatilho ao inserir a config |
+| `portaria_concorrentes` | CNPJs marcados como concorrentes (só a equipe vê) |
+| `portaria_contatos` | Quem já passou pela portaria: CNPJ, razão social, situação, contato, WhatsApp do contato, marcações |
+| `portaria_sessoes` | Um atendimento. Protocolo `PT-AAMMDD-NNN` (por empresa e dia, no fuso da empresa) e no máximo uma sessão aberta por número |
+| `portaria_eventos` | Deduplicação por `wamid` e momentos de cliente, equipe e bot. Não guarda nenhum conteúdo de mensagem |
+| `portaria_acoes` | Fila do bot (`PENDENTE` → `ENVIANDO` → `ENVIADA`/`FALHOU`/`INCERTA`, ou `CANCELADA`) |
+| `portaria_cnpj_cache` | Resultado da consulta de CNPJ (BrasilAPI/ReceitaWS), válido por 30 dias |
+| `portaria_protocolos` | Contador diário do protocolo |
+
+### Assuntos iniciais
+
+| Ordem | Código | Rótulo | Responsáveis |
+| --- | --- | --- | --- |
+| 1 | ORCAMENTO | Orçamento | Aline |
+| 2 | INSUMOS | Compra de insumos | Aline |
+| 3 | COMERCIAL | Comercial e vendas | Aline |
+| 4 | FINANCEIRO | Financeiro | Aline |
+| 5 | TECNICO | Suporte técnico | Ivan, Isaías |
+| 6 | PROJETOS | Projetos (descrição: "RFID e coletor de dados") | Medeiros |
+| 7 | OUTRO | Outro assunto (triagem) | Aline |
+
+O `rotulo` é o título da linha na lista interativa do WhatsApp, que a Meta limita a 24 caracteres (há um `CHECK` para isso). Por esse limite, "Projetos (RFID e coletor de dados)" ficou dividido em `rotulo` "Projetos" e `descricao` "RFID e coletor de dados" (a linha de baixo, até 72 caracteres). A semeadura usa `ON CONFLICT DO NOTHING`, então rodar de novo não desfaz o que a empresa editou.
+
+## Estados
+
+`NOVA` → `AGUARDANDO_FORMULARIO` → `AGUARDANDO_CONFIRMACAO` → `AGUARDANDO_ASSUNTO` → `ENCAMINHADA`. A sessão também pode ir para `EM_ATENDIMENTO_HUMANO` e é fechada como `ENCERRADA` (pela tela) ou `EXPIRADA`.
+
+- `NOVA`: a sessão foi registrada, mas o bot ainda não falou. É onde ficam as sessões em modo observação. Se a portaria for ligada, a próxima mensagem do cliente dispara a primeira resposta.
+- Cliente reconhecido pelo número vai para o menu (`MENU_ASSUNTO`). O número é procurado em `clientes.telefone`, `clientes.telefone_secundario` e nos contatos ativos de `cliente_contatos`, sempre na mesma empresa e com a chave `autoos_whatsapp_chave_telefone`, que ignora o nono dígito. Também conta quem já preencheu a portaria antes. Se o número bater com mais de um cliente, a sessão leva a marcação `CONFERIR_CADASTRO`.
+- Desconhecido recebe `SAUDACAO_FLOW` mais um `LEMBRETE` agendado (atraso + `lembrete_apos_min`). As duas ações esperam o atraso da primeira resposta.
+- Flow recebido:
+  - CNPJ válido: usa o cache, se existir, e senão enfileira `CONSULTAR_CNPJ` para o motor. Depois vem `CONFIRMAR_EMPRESA`.
+  - CNPJ vazio sem "não possuo CNPJ": o Flow é reenviado uma vez e, na segunda resposta, a sessão segue com `CNPJ_NAO_INFORMADO`.
+  - CNPJ inválido ou "sem CNPJ": vai direto para a confirmação, só com nome e WhatsApp.
+- Botões, com ids definidos pelo motor:
+  - `confirmo` leva ao menu.
+  - `corrigir` reenvia o Flow, no máximo 2 vezes. Depois disso, encaminha como OUTRO com a marcação `LIMITE_DE_CORRECOES`.
+  - `assunto:<codigo>` leva à passagem.
+- Texto livre:
+  - Esperando o formulário: um lembrete, depois silêncio.
+  - Na confirmação ou no menu: repete os botões ou o menu uma vez. Na segunda vez, encaminha como OUTRO para a Aline, com a marcação `ASSUNTO_NAO_ESCOLHIDO`.
+- Passagem: grava o assunto e os responsáveis, calcula o horário no banco (`portaria_situacao_horario`: `DENTRO`, `ALMOCO` ou `FORA`), enfileira `PASSAGEM` e cria o alerta `PORTARIA_ENCAMINHADA` no sino. O título do alerta é `Portaria: {assunto} → {responsáveis} · {protocolo}`. O detalhe traz empresa, CNPJ, contato, telefones mascarados, se o cliente foi reconhecido, o horário e as marcações.
+- Em `ENCAMINHADA`, o bot só registra as mensagens. Se o cliente escrever fora do horário e a passagem não tiver levado o aviso, sai um único `AVISO_FORA_HORARIO`.
+
+Marcações: `CNPJ_INVALIDO`, `CNPJ_NAO_ENCONTRADO`, `CNPJ_INATIVO`, `CONCORRENTE`, `SEM_CNPJ`, `CNPJ_NAO_INFORMADO`, `CONSULTA_INDISPONIVEL`, `NUMERO_DIFERENTE_DO_CADASTRO`, `FORMULARIO_ABANDONADO`, `CONFERIR_CADASTRO`, `ASSUNTO_NAO_ESCOLHIDO` e `LIMITE_DE_CORRECOES`. O cliente nunca vê nenhuma delas.
+
+## Silêncio do bot
+
+1. Eco da equipe (`portaria_registrar_eco`, vindo de `smb_message_echoes`, inclusive `edit` e `revoke`): a sessão vai para `EM_ATENDIMENTO_HUMANO`, grava `humano_assumiu_em` (o primeiro eco) e `ultimo_humano_em`, e todas as ações `PENDENTE` são canceladas. Um `wamid` que o próprio bot enviou é ignorado.
+2. A reserva (`portaria_reservar_acoes`) confere de novo antes de cada envio e cancela a ação nestes casos:
+   - a sessão está em atendimento humano, encerrada ou expirada;
+   - chegou eco depois de a ação ser criada;
+   - o estado da sessão não combina mais com a ação;
+   - a portaria foi desligada ou posta em observação;
+   - a ação está atrasada há mais de 30 min.
+3. Um eco que chega antes da mensagem do cliente fica em `portaria_eventos`. Na mensagem seguinte, se houver eco para o número nas últimas 24 h, depois do último encerramento, a sessão já nasce em `EM_ATENDIMENTO_HUMANO` e nada entra na fila.
+4. Com `ativa = false` ou `modo_observacao = true`, o banco registra e classifica as mensagens, mas não enfileira nada.
+5. Ação `ENVIANDO` abandonada (padrão: 2 min) vira `INCERTA` e nunca é repetida sozinha.
+6. O bot volta a atender um número só depois que a sessão dele é fechada. Isso acontece de dois jeitos:
+   - pela tela, com "Encerrar atendimento" (`portaria_encerrar_sessao`);
+   - por expiração: `sessao_expira_horas` sem mensagem do cliente e sem eco. A expiração acontece em `portaria_expirar_sessoes()` e também na entrada seguinte, sem esperar a varredura.
+
+O formulário é marcado como abandonado (`FORMULARIO_ABANDONADO`, com o alerta `PORTARIA_ABANDONADA`, uma vez só) quando a sessão fica em `AGUARDANDO_FORMULARIO` sem mensagem do cliente por atraso + 2 × `lembrete_apos_min`. Também é marcado na expiração, se ainda não tiver sido.
+
+`account_update` com `ACCOUNT_OFFBOARDED` → `portaria_marcar_offboarded(waba_id ou phone_number_id, motivo)`: desliga a portaria, cancela a fila e cria o alerta `PORTARIA_DESCONECTADA`.
+
+## Funções
+
+| Quem chama | Funções |
+| --- | --- |
+| Webhook (service_role) | `portaria_empresa_do_numero`, `portaria_registrar_entrada`, `portaria_registrar_eco`, `portaria_registrar_resposta_flow`, `portaria_registrar_botao`, `portaria_marcar_offboarded` |
+| Motor (service_role) | `portaria_reservar_acoes(limite, abandono_min)`, `portaria_concluir_acao(acao, estado, wamid, erro)`, `portaria_cnpj_cache_obter`, `portaria_cnpj_cache_gravar`, `portaria_registrar_consulta_cnpj(sessao, ENCONTRADO/NAO_ENCONTRADO/INDISPONIVEL, ...)` |
+| Manutenção (service_role) | `portaria_expirar_sessoes()`, `portaria_limpar_retencao()` |
+| Tela (dono; o comando Rust confere a permissão e passa a empresa da sessão) | `portaria_encerrar_sessao(empresa, sessao, perfil)`. O CRUD de concorrentes, assuntos e feriados fica para o PR 4 |
+
+As funções de entrada (`portaria_registrar_*`) devolvem o `resultado`, a `sessao_id` e a `acao` enfileirada. Valores de `resultado`: `NUMERO_DESCONHECIDO`, `INVALIDA`, `DUPLICADO`, `HUMANO`, `OBSERVACAO`, `NOVA_SESSAO`, `REGISTRADA`, `ENCAMINHADA` e, só nas respostas de Flow e botões, também `TOKEN_INVALIDO`, `SEM_SESSAO`, `PEDIR_CNPJ`, `CONSULTAR_CNPJ`, `CONFIRMAR_EMPRESA`, `MENU_ASSUNTO` e `REENVIAR_FLOW`.
+
+O `flow_token` é gerado na reserva das ações com Flow e devolvido só ali. A sessão guarda apenas o sha256 dos últimos 5 tokens. A reserva também devolve o destino (o número como veio da Meta), o `phone_number_id`, o `flow_id`, o protocolo e o payload. Nos menus, o payload já vem com a lista de assuntos ativos (`id` = `assunto:<codigo>`).
+
+Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi revogado de PUBLIC, anon, authenticated e service_role. Só as RPCs de webhook, motor e manutenção são concedidas a service_role. Toda entrada é deduplicada por `wamid` e trava a conversa (empresa + número) com `pg_advisory_xact_lock`. Os momentos vindos da Meta são limitados por `LEAST(p_momento, statement_timestamp())`.
+
+## LGPD e retenção
+
+- O banco não guarda conteúdo de mensagem nenhuma. Dos ecos da equipe ficam só o `wamid`, o número e o horário.
+- `portaria_limpar_retencao()` apaga, por empresa, sessões, eventos e ações com mais de `retencao_meses` (padrão 12), o cache de CNPJ com mais de 30 dias e os contadores de protocolo antigos. `portaria_contatos` fica enquanto houver relação comercial; a exclusão a pedido será feita pela tela (PR 4).
+- **Agendamento:** nenhuma migration do repositório usa `cron.schedule`, e o ambiente de teste não tem pg_cron. Por isso, a 0074 não agenda nada. O motor (PR 3) chama `portaria_expirar_sessoes()` a cada rodada e `portaria_limpar_retencao()` uma vez por dia. Outra opção é agendar no Supabase com `cron.schedule('portaria-retencao', '17 3 * * *', 'SELECT public.portaria_limpar_retencao()')` e `cron.schedule('portaria-expirar', '*/5 * * * *', 'SELECT public.portaria_expirar_sessoes()')`, o que é uma ação em produção e depende do ok do Paulo.
+
+## Numeração
+
+A portaria é a 0074, com 70 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 70`, e 74 em `REQUIRED_PROMOTION_MIGRATIONS`). As versões 72 (#318, `whatsapp_orcamento_venda`) e 73 (#319, `pin_perfil_no_banco`) estão reservadas em `scripts/sqlx-reserved-migrations.txt` até esses PRs entrarem.
+
+## Testes
+
+`src-tauri/src/bin/test_portaria_digital.rs` (em `npm run qa:integrations:critical`) roda contra um PostgreSQL local descartável (`DATABASE_URL` em localhost). Ele aplica as migrations, reaplica a 0074 duas vezes e cobre todas as regras acima, com duas empresas, RLS e os papéis anon, authenticated e service_role.

@@ -89,6 +89,10 @@ path = "src/bin/test_patrimonio_cycles.rs"
 name = "test_orcamento_envio"
 path = "src/bin/test_orcamento_envio.rs"
 
+[[bin]]
+name = "test_portaria_digital"
+path = "src/bin/test_portaria_digital.rs"
+
 [dependencies]
 tauri = { version = "2.11.0", features = [] }
 serde = { version = "1", features = ["derive"] }
