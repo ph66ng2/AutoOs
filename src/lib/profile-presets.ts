@@ -101,6 +101,6 @@ export const PERMISSION_DETAILS: Record<
   },
   VIEW_EXPENSES: {
     title: "Consultar despesas",
-    description: "Visualizar gastos e despesas.",
+    description: "Visualizar gastos, despesas e notas fiscais. Com Ações financeiras, também anexa e apaga notas fiscais.",
   },
 };

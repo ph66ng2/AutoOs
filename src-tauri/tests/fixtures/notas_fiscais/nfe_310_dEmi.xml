@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<NFe xmlns="http://www.portalfiscal.inf.br/nfe">
+  <infNFe versao="2.00" Id="NFe29090511222333000181550010000004561000001235">
+    <ide>
+      <cUF>29</cUF>
+      <mod>55</mod>
+      <serie>1</serie>
+      <nNF>456</nNF>
+      <dEmi>2009-05-10</dEmi>
+    </ide>
+    <emit>
+      <CPF>12345678909</CPF>
+      <xNome>  PRESTADOR   ANTIGO  </xNome>
+    </emit>
+    <total>
+      <ICMSTot>
+        <vNF>1500</vNF>
+      </ICMSTot>
+    </total>
+  </infNFe>
+</NFe>

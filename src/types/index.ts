@@ -1551,3 +1551,88 @@ export interface CargaFinancas {
   variaveis: GastoVariavel[];
   meses: MesFinancasLido[];
 }
+
+// ─── Notas fiscais (migration 0076) ─────────────────────────────────────────
+
+export type TipoDocumentoNota = "NFE" | "NFSE" | "OUTRO";
+
+/** Arquivo de uma nota. Os bytes ficam no armazenamento; o banco só tem o caminho. */
+export interface ArquivoNotaFiscal {
+  id: number;
+  tipo: "PDF" | "XML";
+  nome_original: string;
+  tamanho_bytes: number;
+}
+
+export interface NotaFiscal {
+  id: number;
+  equipamento_id: number | null;
+  /** "OS #12 Zebra ZT230". */
+  equipamento_resumo: string | null;
+  cliente_id: number | null;
+  cliente_nome: string | null;
+  tipo_documento: TipoDocumentoNota;
+  numero: string | null;
+  serie: string | null;
+  chave_acesso: string | null;
+  valor_total: number | null;
+  /** AAAA-MM-DD. */
+  data_emissao: string | null;
+  emitente_nome: string | null;
+  emitente_documento: string | null;
+  observacao: string | null;
+  criado_por_nome: string | null;
+  criado_em: string | null;
+  atualizado_em: string | null;
+  arquivos: ArquivoNotaFiscal[];
+}
+
+export interface PaginaNotasFiscais {
+  itens: NotaFiscal[];
+  total: number;
+}
+
+export interface FiltroNotasFiscais {
+  busca?: string;
+  /** AAAA-MM-DD, inclusivo. */
+  de?: string;
+  ate?: string;
+  equipamento_id?: number;
+  cliente_id?: number;
+  pagina?: number;
+}
+
+/** Campos lidos do XML (Rust: `ler_xml_nota_fiscal`). Valor como texto ("467.40"). */
+export interface DadosXmlNota {
+  tipo_documento: TipoDocumentoNota;
+  numero: string | null;
+  serie: string | null;
+  chave_acesso: string | null;
+  valor_total: string | null;
+  data_emissao: string | null;
+  emitente_nome: string | null;
+  emitente_documento: string | null;
+  avisos: string[];
+}
+
+export interface NovaNotaFiscalInput {
+  equipamento_id?: number | null;
+  cliente_id?: number | null;
+  tipo_documento: TipoDocumentoNota;
+  numero: string;
+  serie?: string | null;
+  chave_acesso?: string | null;
+  valor_total?: number | null;
+  data_emissao?: string | null;
+  emitente_nome?: string | null;
+  emitente_documento?: string | null;
+  observacao?: string | null;
+  /** Conteúdo em base64 (sem o prefixo data:). No máximo um PDF e um XML. */
+  arquivos: { nome: string; conteudo_base64: string }[];
+}
+
+export interface ConteudoArquivoNota {
+  nome: string;
+  mime_type: string;
+  conteudo_base64: string;
+}

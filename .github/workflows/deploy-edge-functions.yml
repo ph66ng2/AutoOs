@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       funcoes:
-        description: 'Nomes separados por vírgula; vazio ou todas = portal-cliente e public-status; envio-whatsapp, whatsapp-webhook e fotos-equipamento só pelo nome'
+        description: 'Nomes separados por vírgula; vazio ou todas = portal-cliente e public-status; envio-whatsapp, whatsapp-webhook, fotos-equipamento e notas-fiscais só pelo nome'
         required: false
         type: string
 
@@ -40,6 +40,7 @@ jobs:
           # fica fora da seleção automática e de "todas"; só sobe pelo nome, no disparo manual.
           # whatsapp-webhook (webhook do mesmo número) segue a mesma regra.
           # fotos-equipamento depende da migration 0075: só sobe pelo nome, depois dela.
+          # notas-fiscais depende da migration 0076: idem.
           all=(portal-cliente public-status)
           selected=()
           if [[ "$EVENT_NAME" == workflow_dispatch && -n "${REQUESTED_FUNCTIONS//[[:space:]]/}" ]]; then
@@ -50,7 +51,7 @@ jobs:
               for item in "${requested[@]}"; do
                 name="$(echo "$item" | xargs)"
                 case "$name" in
-                  portal-cliente|public-status|envio-whatsapp|whatsapp-webhook|fotos-equipamento) selected+=("$name") ;;
+                  portal-cliente|public-status|envio-whatsapp|whatsapp-webhook|fotos-equipamento|notas-fiscais) selected+=("$name") ;;
                   *) echo "Função desconhecida: $name" >&2; exit 1 ;;
                 esac
               done
@@ -83,7 +84,8 @@ jobs:
           test -f src/public-status/edge-function.test.ts || { echo 'Teste public-status ausente'; exit 1; }
           test -f src/public-status/whatsapp-webhook-function.test.ts || { echo 'Teste whatsapp-webhook ausente'; exit 1; }
           test -f src/public-status/fotos-equipamento-function.test.ts || { echo 'Teste fotos-equipamento ausente'; exit 1; }
-      - run: npx vitest run src/public-status/portal-cliente-function.test.ts src/public-status/edge-function.test.ts src/public-status/whatsapp-webhook-function.test.ts src/public-status/fotos-equipamento-function.test.ts
+          test -f src/public-status/notas-fiscais-function.test.ts || { echo 'Teste notas-fiscais ausente'; exit 1; }
+      - run: npx vitest run src/public-status/portal-cliente-function.test.ts src/public-status/edge-function.test.ts src/public-status/whatsapp-webhook-function.test.ts src/public-status/fotos-equipamento-function.test.ts src/public-status/notas-fiscais-function.test.ts
 
   deploy:
     needs: [plan, test]

@@ -751,15 +751,43 @@ fn gravar_exportacao_csv_com(
     filename: &str,
     escrever: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> Result<PathBuf, String> {
+    gravar_em_documentos_autoos(documents, "Exportacoes", filename, "csv", escrever)
+}
+
+/// Salva o arquivo de uma nota fiscal em Documents/AutoOS/NotasFiscais (sem sobrescrever nada)
+/// e o mostra no gerenciador de arquivos.
+pub(crate) fn salvar_arquivo_nota_fiscal(filename: &str, extensao: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let path = gravar_em_documentos_autoos(
+        &default_documents_directory()?,
+        "NotasFiscais",
+        filename,
+        extensao,
+        |file| file.write_all(bytes),
+    )?;
+    if let Err(reveal_error) = reveal_file_in_manager(&path) {
+        error!("Nota fiscal salva, mas não foi possível mostrar o arquivo: {}", reveal_error);
+    }
+    Ok(path)
+}
+
+/// Grava em Documents/AutoOS/<subpasta>, recusando links simbólicos no caminho e sem substituir
+/// arquivo existente (`nome.ext`, `nome (2).ext`…).
+fn gravar_em_documentos_autoos(
+    documents: &Path,
+    subpasta: &str,
+    filename: &str,
+    extensao: &str,
+    escrever: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<PathBuf, String> {
     let filename = sanitize_temp_filename(filename)?;
-    let Some(stem) = filename.strip_suffix(".csv") else {
-        return Err("A exportação deve ter a extensão .csv.".to_string());
+    let Some(stem) = filename.strip_suffix(&format!(".{extensao}")) else {
+        return Err(format!("A exportação deve ter a extensão .{extensao}."));
     };
     let erro_pasta = |e| format!("Erro ao preparar pasta de exportações: {e}");
     let erro_arquivo = |e| format!("Erro ao salvar exportação: {e}");
     recusar_link_exportacao(&fs::symlink_metadata(documents).map_err(erro_pasta)?)?;
     let mut directory = documents.to_path_buf();
-    for component in [AUTOOS_LOCAL_DATA_DIR, "Exportacoes"] {
+    for component in [AUTOOS_LOCAL_DATA_DIR, subpasta] {
         directory.push(component);
         if let Err(e) = fs::create_dir(&directory) {
             if e.kind() != ErrorKind::AlreadyExists {
@@ -775,7 +803,7 @@ fn gravar_exportacao_csv_com(
 
     // Grava primeiro num arquivo temporário da mesma pasta: um CSV incompleto (disco cheio,
     // falha de escrita) nunca aparece com o nome definitivo.
-    let temp = directory.join(format!(".{stem}.{}.csv.tmp", uuid::Uuid::new_v4()));
+    let temp = directory.join(format!(".{stem}.{}.{extensao}.tmp", uuid::Uuid::new_v4()));
     let gravado = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -789,7 +817,7 @@ fn gravar_exportacao_csv_com(
         let _ = fs::remove_file(&temp);
         return Err(erro_arquivo(e));
     }
-    let publicado = publicar_exportacao(&temp, &directory, &filename, stem, "csv");
+    let publicado = publicar_exportacao(&temp, &directory, &filename, stem, extensao);
     let _ = fs::remove_file(&temp);
     publicado
 }
