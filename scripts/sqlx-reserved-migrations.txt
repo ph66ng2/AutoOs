@@ -6,4 +6,3 @@
 46  # feature: portal_servicos_atuais_aprovados (portal SaaS)
 47  # master: PDF oficial do portal (portal_documentos_oficiais)
 # 72: aplicada no master (#318)
-73  # PR #319: pin_perfil_no_banco
