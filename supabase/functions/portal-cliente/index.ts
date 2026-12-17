@@ -248,38 +248,74 @@ const ORIENTACAO_ORCAMENTO: Record<string, string> = {
   VENCIDA: "O prazo desta proposta terminou. Fale com a equipe BMI TAG para renová-la.",
 };
 
-/** `caminho` do Storage vira URL pública absoluta; o navegador nunca recebe o caminho cru. */
-function photoUrl(supabaseUrl: string, path: unknown): string | null {
+const PHOTO_BUCKET = "equipamento-imagens";
+const PHOTO_SIGN_SECONDS = 3600;
+
+/**
+ * `caminho` gravado no banco → chave do objeto no bucket privado de fotos, só se for da pasta
+ * deste atendimento (`equipamento-imagens/<empresa>/<equipamento>/<arquivo>`). URL pública antiga
+ * do mesmo projeto também vale (vira caminho). O navegador nunca recebe o caminho cru.
+ */
+function photoKey(supabaseUrl: string, path: unknown, equipamentoId: unknown): string | null {
   if (typeof path !== "string") return null;
-  const value = path.trim();
+  let value = path.trim();
   if (/^https:\/\//i.test(value)) {
-    // URL absoluta só vale se for do Storage público deste mesmo projeto.
     try {
       const url = new URL(value);
       const base = new URL(supabaseUrl);
-      if (url.origin !== base.origin || !url.pathname.startsWith("/storage/v1/object/public/")) return null;
-      return url.toString();
+      const prefix = "/storage/v1/object/public/";
+      if (url.origin !== base.origin || !url.pathname.startsWith(prefix) || url.search || url.hash) return null;
+      value = decodeURI(url.pathname.slice(prefix.length));
     } catch {
       return null;
     }
   }
   const relative = value.replace(/^\/+/, "");
-  if (!relative || relative.includes("..") || relative.includes("\\") || relative.includes(":") || relative.includes("?") || relative.includes("#")) return null;
-  return `${supabaseUrl.replace(/\/+$/, "")}/storage/v1/object/public/${encodeURI(relative)}`;
+  const match = /^equipamento-imagens\/(\d+)\/(\d+)\/([A-Za-z0-9_-]{1,80}\.(?:jpg|png))$/.exec(relative);
+  if (!match || match[2] !== String(equipamentoId)) return null;
+  return `${match[1]}/${match[2]}/${match[3]}`;
 }
 
-function publicPhotos(supabaseUrl: string, fotos: unknown): Json[] {
+/** Fotos ganham URL assinada (1 h) do bucket privado; falha do Storage só tira as fotos. */
+async function publicPhotos(supabaseUrl: string, key: string, fotos: unknown, equipamentoId: unknown): Promise<Json[]> {
   if (!Array.isArray(fotos)) return [];
+  const candidates = (fotos as Json[])
+    .map((foto) => ({ foto, objectKey: photoKey(supabaseUrl, foto?.caminho, equipamentoId) }))
+    .filter((item): item is { foto: Json; objectKey: string } => item.objectKey !== null);
+  if (candidates.length === 0) return [];
+  const base = supabaseUrl.replace(/\/+$/, "");
+  let signed: unknown = null;
+  try {
+    const response = await fetch(`${base}/storage/v1/object/sign/${PHOTO_BUCKET}`, {
+      method: "POST",
+      headers: serviceHeaders(key),
+      body: JSON.stringify({ expiresIn: PHOTO_SIGN_SECONDS, paths: [...new Set(candidates.map((c) => c.objectKey))] }),
+    });
+    if (!response.ok) {
+      console.error("portal_cliente_photo_sign_failed", response.status);
+      return [];
+    }
+    signed = await response.json();
+  } catch {
+    console.error("portal_cliente_photo_sign_unreachable");
+    return [];
+  }
+  const urls = new Map<string, string>();
+  for (const item of Array.isArray(signed) ? signed as Json[] : []) {
+    if (typeof item?.path === "string" && typeof item?.signedURL === "string" && item.signedURL.startsWith("/object/sign/")) {
+      urls.set(item.path, `${base}/storage/v1${item.signedURL}`);
+    }
+  }
   const result: Json[] = [];
-  for (const foto of fotos as Json[]) {
-    const url = photoUrl(supabaseUrl, foto?.caminho);
+  for (const { foto, objectKey } of candidates) {
+    const url = urls.get(objectKey);
     if (!url) continue;
     result.push({ id: foto.id, categoria: foto.categoria, url, largura: foto.largura ?? null, altura: foto.altura ?? null });
   }
   return result;
 }
 
-function publicDetail(data: Json, supabaseUrl: string): Json {
+async function publicDetail(data: Json, supabaseUrl: string, key: string): Promise<Json> {
   const status = typeof data.status === "string" ? data.status : "";
   const copy = STATUS_COPY[status] ?? STATUS_COPY_FALLBACK;
   const orcamento = data.orcamento as Json | null;
@@ -289,7 +325,7 @@ function publicDetail(data: Json, supabaseUrl: string): Json {
     ? ORIENTACAO_ORCAMENTO[String(orcamento.estado)] ?? copy.orientation
     : copy.orientation;
   const detail: Json = { ...data, titulo: copy.title, orientacao: orientation };
-  if ("fotos" in data) detail.fotos = publicPhotos(supabaseUrl, data.fotos);
+  if ("fotos" in data) detail.fotos = await publicPhotos(supabaseUrl, key, data.fotos, data.id);
   return detail;
 }
 
@@ -389,7 +425,7 @@ Deno.serve(async (request: Request) => {
     });
     if (!documentos.ok) return errorResponse(documentos.code, origin);
     const publicos = (documentos.data as Json[]).map(({ id, tipo, versao }) => ({ id, tipo, versao }));
-    return json({ ...publicDetail(result.data as Json, url), documentos: publicos }, 200, origin);
+    return json({ ...(await publicDetail(result.data as Json, url, key)), documentos: publicos }, 200, origin);
   }
 
   if (acao === "documento") {
