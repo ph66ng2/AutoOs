@@ -23,9 +23,8 @@ import { useDeslizeDaLista } from "@/hooks/useDeslizeDaLista";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { classeDestaque } from "@/lib/ao-vivo";
 import { formatDatePtBr } from "@/lib/date-utils";
-import { podeGerenciarNotas, rotuloTipoDocumento } from "@/lib/notas-fiscais";
+import { formatarDocumentoNota, podeGerenciarNotas, rotuloTipoDocumento } from "@/lib/notas-fiscais";
 import { totalPages } from "@/lib/pagination";
-import { formatarDocumento } from "@/lib/validations";
 import { formatCurrency } from "@/lib/utils";
 import { SENSITIVE_PERMISSIONS } from "@/types";
 
@@ -40,8 +39,8 @@ export default function NotasFiscais() {
   const { hasPermission, ensureSensitiveAccess } = useSensitiveAccess();
   const podeGerenciar = podeGerenciarNotas(hasPermission);
 
-  const { notas, total, loading, error, destaques, anexar, excluir, recarregar } = useNotasFiscais({ busca, de, ate, pagina });
-  const { acoes, dialogos } = useAcoesNotaFiscal({ podeGerenciar, excluir });
+  const { notas, total, loading, error, destaques, anexar, editar, acrescentarArquivo, excluir, recarregar } = useNotasFiscais({ busca, de, ate, pagina });
+  const { acoes, dialogos } = useAcoesNotaFiscal({ podeGerenciar, excluir, editar, acrescentarArquivo });
   const tabelaRef = useRef<HTMLTableSectionElement>(null);
   useDeslizeDaLista(tabelaRef, destaques);
 
@@ -178,7 +177,7 @@ export default function NotasFiscais() {
                                 </TableCell>
                                 <TableCell className="max-w-[260px]">
                                   <p className="truncate font-semibold">{nota.emitente_nome ?? "—"}</p>
-                                  {nota.emitente_documento && <p className="font-mono text-xs text-muted-foreground">{formatarDocumento(nota.emitente_documento)}</p>}
+                                  {nota.emitente_documento && <p className="font-mono text-xs text-muted-foreground">{formatarDocumentoNota(nota.emitente_documento)}</p>}
                                 </TableCell>
                                 <TableCell className="max-w-[260px]">
                                   {nota.equipamento_id ? (

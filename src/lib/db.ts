@@ -31,8 +31,11 @@ import type { MovimentoBancadaData } from "@/lib/inicio";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
+  ArquivoDaNotaInput,
   ConteudoArquivoNota,
   DadosXmlNota,
+  EdicaoNotaFiscalInput,
+  ResultadoArquivoNota,
   FiltroNotasFiscais,
   NovaNotaFiscalInput,
   PaginaNotasFiscais,
@@ -945,6 +948,16 @@ export const db = {
   /** Envia os arquivos ao armazenamento e grava a nota → Rust: anexar_nota_fiscal. Retorna o id. */
   async anexarNotaFiscal(input: NovaNotaFiscalInput): Promise<number> {
     return invoke<number>("anexar_nota_fiscal", { input });
+  },
+
+  /** Edita os dados de uma nota salva (auditado; recusa se outro computador editou antes) → Rust: editar_nota_fiscal */
+  async editarNotaFiscal(input: EdicaoNotaFiscalInput): Promise<void> {
+    return invoke<void>("editar_nota_fiscal", { input });
+  },
+
+  /** Acrescenta o PDF/XML que falta ou troca o existente; XML novo atualiza os campos que vieram do XML → Rust: acrescentar_arquivo_nota_fiscal */
+  async acrescentarArquivoNotaFiscal(input: ArquivoDaNotaInput): Promise<ResultadoArquivoNota> {
+    return invoke<ResultadoArquivoNota>("acrescentar_arquivo_nota_fiscal", { input });
   },
 
   /** Apaga a nota e os arquivos (auditado) → Rust: excluir_nota_fiscal */

@@ -18,8 +18,8 @@ export function NotasFiscaisDaOs({ equipamentoId, resumo }: { equipamentoId: num
   const podeGerenciar = podeGerenciarNotas(hasPermission);
   const [anexando, setAnexando] = useState(false);
   // A OS tem poucas notas: uma página de 10 cobre o caso real; o resto fica na tela do menu.
-  const { notas, total, loading, error, anexar, excluir, recarregar } = useNotasFiscais({ equipamentoId });
-  const { acoes, dialogos } = useAcoesNotaFiscal({ podeGerenciar, excluir });
+  const { notas, total, loading, error, anexar, editar, acrescentarArquivo, excluir, recarregar } = useNotasFiscais({ equipamentoId });
+  const { acoes, dialogos } = useAcoesNotaFiscal({ podeGerenciar, excluir, editar, acrescentarArquivo });
 
   async function abrirAnexar() {
     const liberado = await ensureSensitiveAccess({
