@@ -405,7 +405,7 @@ async fn main() -> Result<()> {
         "ENTRADA".to_string(),
         "seed.jpg".to_string(),
         "image/jpeg".to_string(),
-        "test://seed".to_string(),
+        "data:image/jpeg;base64,/9j/2Q==".to_string(),
         1,
         None,
         empresa_id,
@@ -426,7 +426,7 @@ async fn main() -> Result<()> {
         "ENTRADA".to_string(),
         "cross-tenant.jpg".to_string(),
         "image/jpeg".to_string(),
-        "test://cross-tenant".to_string(),
+        "data:image/jpeg;base64,/9j/2Q==".to_string(),
         1,
         None,
         -1,
@@ -446,7 +446,7 @@ async fn main() -> Result<()> {
             filename: "replacement.jpg".to_string(),
             mime_type: "image/jpeg".to_string(),
             tamanho_bytes: Some(1),
-            storage_path: "test://replacement".to_string(),
+            storage_path: "data:image/jpeg;base64,/9j/2Q==".to_string(),
             ..EquipamentoImagemInput::default()
         }],
         vec![seed_image.id],
@@ -460,7 +460,7 @@ async fn main() -> Result<()> {
             filename: "stale.jpg".to_string(),
             mime_type: "image/jpeg".to_string(),
             tamanho_bytes: Some(1),
-            storage_path: "test://stale".to_string(),
+            storage_path: "data:image/jpeg;base64,/9j/3Q==".to_string(),
             ..EquipamentoImagemInput::default()
         }],
         vec![seed_image.id],
@@ -489,7 +489,7 @@ async fn main() -> Result<()> {
         "ENTRADA".to_string(),
         "concurrent.jpg".to_string(),
         "image/jpeg".to_string(),
-        "test://concurrent-upload".to_string(),
+        "data:image/jpeg;base64,/9j/4Q==".to_string(),
         1,
         None,
         empresa_id,
@@ -501,7 +501,7 @@ async fn main() -> Result<()> {
             filename: "concurrent-replacement.jpg".to_string(),
             mime_type: "image/jpeg".to_string(),
             tamanho_bytes: Some(1),
-            storage_path: "test://concurrent-replacement".to_string(),
+            storage_path: "data:image/jpeg;base64,/9j/5Q==".to_string(),
             ..EquipamentoImagemInput::default()
         }],
         concurrent_snapshot,
@@ -518,7 +518,7 @@ async fn main() -> Result<()> {
         .map_err(|error| anyhow!(error))?;
     if !after_race
         .iter()
-        .any(|image| image.storage_path == "test://concurrent-upload")
+        .any(|image| image.storage_path == "data:image/jpeg;base64,/9j/4Q==")
     {
         return Err(anyhow!("concurrent mobile upload was lost during replacement"));
     }

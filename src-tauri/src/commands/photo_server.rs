@@ -331,6 +331,7 @@ async fn upload_handler(
     let mut imagem_ids = Vec::new();
 
     for (encoded, final_mime, filename) in images {
+        // Vai para o Storage em `adicionar_imagem_equipamento_raw`; sem Storage, fica como antes.
         let storage_path = format!(
             "data:{};base64,{}",
             final_mime,

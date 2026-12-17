@@ -38,6 +38,9 @@ pub struct KnownMigration {
 }
 
 static POOL: Mutex<Option<PgPool>> = Mutex::new(None);
+/// URL do projeto Supabase (`https://<ref>.supabase.co`) deduzida do usuário Supavisor da
+/// conexão atual. Não guarda credencial; serve para chamar a Edge Function de fotos.
+static URL_PROJETO_SUPABASE: Mutex<Option<String>> = Mutex::new(None);
 static INIT_ERROR: Mutex<Option<DatabaseInitError>> = Mutex::new(None);
 
 /// Causa da falha de inicialização, para a tela de fallback decidir entre o
@@ -882,7 +885,33 @@ async fn connect_and_setup_pool_with_retry(database_url: &str) -> Result<PgPool,
     unreachable!("o loop de conexão sempre retorna sucesso ou erro")
 }
 
+/// `postgres.<ref>@…pooler.supabase.com` → `https://<ref>.supabase.co`. Fora do Supavisor
+/// (PostgreSQL local, CI) não há projeto e devolve `None`.
+pub fn url_projeto_supabase_da_conexao(database_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(database_url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !host.ends_with(".pooler.supabase.com") {
+        return None;
+    }
+    let referencia = parsed.username().strip_prefix("postgres.")?;
+    let valida = (10..=40).contains(&referencia.len())
+        && referencia
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    valida.then(|| format!("https://{referencia}.supabase.co"))
+}
+
+/// Projeto Supabase da conexão em uso, se ela for do Supavisor.
+pub fn url_projeto_supabase() -> Option<String> {
+    URL_PROJETO_SUPABASE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 async fn connect_and_setup_pool(database_url: &str) -> Result<PgPool, sqlx::Error> {
+    *URL_PROJETO_SUPABASE.lock().unwrap_or_else(|e| e.into_inner()) =
+        url_projeto_supabase_da_conexao(database_url);
     let pool = PgPoolOptions::new()
         .max_connections(DATABASE_MAX_CONNECTIONS)
         .min_connections(0)

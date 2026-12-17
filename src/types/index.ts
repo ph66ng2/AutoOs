@@ -504,9 +504,12 @@ export interface EquipamentoImagem {
   altura?: number;
   ordem: number;
   observacao?: string;
+  /** Caminho no bucket `equipamento-imagens` (fotos novas) ou data URI (fotos antigas). */
   storage_path: string;
   criado_em?: string;
   atualizado_em?: string;
+  /** Data URI para exibir foto que está no Storage; ausente em foto antiga (use `storage_path`). */
+  url_exibicao?: string;
 }
 
 export interface EquipamentoImagemInput {

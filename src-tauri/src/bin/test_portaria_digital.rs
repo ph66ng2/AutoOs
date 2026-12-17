@@ -1038,6 +1038,19 @@ async fn cenario_interativas_user_id(ctx: &Ctx) -> Result<()> {
     let (por, telefone_chave): (Option<String>, String) = sqlx::query_as("SELECT reconhecido_por, telefone_chave FROM portaria_sessoes WHERE id = $1").bind(nova).fetch_one(&ctx.pool).await?;
     ensure!(por.as_deref() == Some("PORTARIA") && telefone_chave == format!("u:{uid}"), "contato ligado à nova sessão: {por:?} {telefone_chave}");
     ctx.encerrar(nova).await?;
+    let w3 = ctx.wamid("entrada_uid_expiracao");
+    let (_, expira, acao): (String, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT resultado, sessao_id, acao FROM portaria_registrar_entrada($1, $2, NULL, $3, 'Perfil', 'text', NULL)")
+        .bind(NUMERO_A).bind(&w3).bind(uid).fetch_one(&ctx.pool).await?;
+    ensure!(acao.as_deref() == Some("MENU_ASSUNTO"), "contato uid reconhecido antes da expiração");
+    let expira = expira.context("sessão uid a expirar")?;
+    sqlx::query("UPDATE portaria_sessoes SET ultima_entrada_em = now() - interval '26 hours' WHERE id = $1").bind(expira).execute(&ctx.pool).await?;
+    let w4 = ctx.wamid("entrada_uid_pos_expiracao");
+    let (_, depois, acao): (String, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT resultado, sessao_id, acao FROM portaria_registrar_entrada($1, $2, NULL, $3, 'Perfil', 'text', NULL)")
+        .bind(NUMERO_A).bind(&w4).bind(uid).fetch_one(&ctx.pool).await?;
+    ensure!(acao.as_deref() == Some("MENU_ASSUNTO") && depois != Some(expira), "u:<id> reconhecido após expiração: {acao:?}");
+    ctx.encerrar(depois.context("sessão pós-expiração")?).await?;
     Ok(())
 }
 

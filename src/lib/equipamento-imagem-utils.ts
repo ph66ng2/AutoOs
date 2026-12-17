@@ -123,6 +123,14 @@ export async function bytesParaDataUrl(bytes: number[], mimeType: string): Promi
   return blobParaDataUrl(blob);
 }
 
+/**
+ * O que um `<img>` ou o PDF consegue mostrar: a data URI baixada do Storage (foto nova) ou a
+ * própria data URI gravada no banco (foto antiga).
+ */
+export function fonteDaImagem(imagem: Pick<EquipamentoImagem, "storage_path" | "url_exibicao">): string {
+  return imagem.url_exibicao ?? imagem.storage_path;
+}
+
 export async function imagemPersistidaParaDraft(
   imagem: EquipamentoImagem
 ): Promise<EquipamentoImagemDraft> {
@@ -138,7 +146,7 @@ export async function imagemPersistidaParaDraft(
     ordem: imagem.ordem,
     observacao: imagem.observacao,
     storage_path: imagem.storage_path,
-    preview_url: imagem.storage_path,
+    preview_url: fonteDaImagem(imagem),
   };
 }
 

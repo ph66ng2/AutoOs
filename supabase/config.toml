@@ -10,3 +10,7 @@ verify_jwt = false
 
 [functions.portal-cliente]
 verify_jwt = false
+
+# O app desktop não tem JWT do Supabase: a função confere o tíquete de uso único emitido pelo banco (0075).
+[functions.fotos-equipamento]
+verify_jwt = false

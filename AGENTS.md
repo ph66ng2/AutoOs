@@ -75,6 +75,7 @@ Desktop app for printer management, technical reception, operational communicati
 | Sale quote (OI) by WhatsApp | `src/components/vendas/EnvioWhatsappVenda.tsx` + `useWhatsappVenda` + `orcamentos_insumos.rs` (`solicitar_whatsapp_venda`/`obter_whatsapp_venda`) + `0072_whatsapp_orcamento_venda.sql` + `supabase/functions/_shared/whatsapp-orcamento-venda.ts` | Queue type `orcamento_venda` (no OS: `equipamento_id` NULL, `orcamento_insumos_id` set). The processor rechecks opt-in/phone/Cloud API/version in `preparar_whatsapp_venda` and picks free text inside the 24 h window (last inbound message < 23 h 30 min ago, `whatsapp_ultima_entrada`, written by the webhook for every inbound message, time only) or the `mensagem_orcamento_v3` template with the normalized text; 131047 falls back to the template once (sync in the processor, async via trigger on `envios_whatsapp_entregas`). The quote becomes ENVIADO only when the attempt ends ENVIADA (or on manual wa.me). See `docs/FILA_ENVIOS_WHATSAPP.md` |
 | WhatsApp reception bot ("portaria digital", support number in coexistence) | `0074_portaria_digital.sql` + `docs/PORTARIA_DIGITAL.md` | Database only so far (webhook, engine, screen and Meta activation are later PRs). Off by default (`ativa = false`, `modo_observacao = true`). Silence rules live in SQL: a team echo (`smb_message_echoes`) moves the session to EM_ATENDIMENTO_HUMANO and cancels pending bot actions, and `portaria_reservar_acoes` checks again before every send. A number already used by the central sender (BMIBOT) is refused. No message content is stored; phones are masked in bell alerts; retention via `portaria_limpar_retencao()` (12 months) |
 | Mobile photo upload | `photo_server.rs` + `qr_code.rs` | Axum server, auto-shutdown after 15min idle |
+| Equipment photos (Storage) | `fotos_storage.rs` + `equipamento_imagens.rs` + `supabase/functions/fotos-equipamento/` + `0075_fotos_equipamento_storage.sql` | Private bucket, one-time tickets, `migrar_fotos_storage` bin for old `data:` photos. See `docs/FOTOS_STORAGE.md` |
 | Backup/restore | `util.rs` | Orchestrates `pg_dump`/`pg_restore`/`psql`. Restore path restricted to `~/AutoOS/backups` |
 
 ## COMMANDS
@@ -107,6 +108,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin p1_windows_support_check   
 cargo run --manifest-path src-tauri/Cargo.toml --bin p1_photo_integration        # HTTP de fotos (JPEG, HEIC, até 3) sem banco
 cargo run --manifest-path src-tauri/Cargo.toml --bin test_auth_integration      # Comprehensive auth tests
 cargo run --manifest-path src-tauri/Cargo.toml --bin test_pin_no_banco          # PIN no banco (0073, flag pin_no_banco); keyring + DATABASE_URL com senha
+cargo run --manifest-path src-tauri/Cargo.toml --bin migrar_fotos_storage       # Fotos antigas (data URI) → Storage; simulação por padrão, --executar só quando mandarem
 npm run qa:integrations          # Runs p1_critical + p1_communication
 npm run e2e:real                 # qa:integrations + Playwright E2E (needs real DB)
 npm run qa:tier:jornada-real     # lint + test:run + e2e:real (full pipeline)
@@ -195,7 +197,7 @@ npm run bundle:prep:windows:sign # Injects certThumbprint from env into tauri.co
   - Standard: `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`
   - PostgreSQL-specific workaround (no `ADD CONSTRAINT IF NOT EXISTS`): `DO $$ BEGIN ... EXCEPTION WHEN duplicate_object THEN NULL; END; $$` — used in `0009_idempotencia_final.sql`.
 - **`NOT VALID` CHECK constraints** — migration `0002` adds many `CHECK ... NOT VALID` constraints. Existing bad data is grandfathered in; new inserts/updates must comply.
-- **BYTEA image storage** — equipment images stored as binary blobs in PostgreSQL (`equipamento_imagens.conteudo BYTEA`), not filesystem references.
+- **Equipment photos in Supabase Storage** — since `0075`, new photos go to the private bucket `equipamento-imagens` and `equipamento_imagens.storage_path` keeps only `equipamento-imagens/<empresa>/<equipamento>/<arquivo>`; older rows keep a `data:` URI and still display. No Supabase key on the PC: the app writes a one-time ticket hash (`autoos_fotos_emitir_tiquete`) and the Edge Function `fotos-equipamento` (service key) uploads/signs/deletes only those paths. Display goes through `url_exibicao` (data URI downloaded by Rust). If Storage fails, the photo stays a `data:` URI as before. Old photos move only via the `migrar_fotos_storage` bin, on demand. See `docs/FOTOS_STORAGE.md`.
 - **`serial_number` is no longer unique** — `0008` dropped the UNIQUE constraint to allow multiple maintenance cycles per physical device.
 
 ## ANTI-PATTERNS (THIS PROJECT)

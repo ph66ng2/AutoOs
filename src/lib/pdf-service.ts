@@ -610,7 +610,8 @@ async function adicionarRegistroFotografico(
 
   const imagensPreparadas = imagens.map((imagem) => ({
     ...imagem,
-    dataUrl: imagem.storage_path,
+    // Foto no Storage chega já baixada em `url_exibicao`; foto antiga é a própria data URI.
+    dataUrl: imagem.url_exibicao ?? imagem.storage_path,
   }));
 
   for (let inicio = 0; inicio < imagensPreparadas.length; inicio += 2) {

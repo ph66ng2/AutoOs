@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { imagensPersistidasIguais, type EquipamentoImagemDraft } from "@/lib/equipamento-imagem-utils";
+import {
+  fonteDaImagem,
+  imagemPersistidaParaDraft,
+  imagensPersistidasIguais,
+  type EquipamentoImagemDraft,
+} from "@/lib/equipamento-imagem-utils";
+import type { EquipamentoImagem } from "@/types";
 
 function foto(overrides: Partial<EquipamentoImagemDraft> = {}): EquipamentoImagemDraft {
   return {
@@ -42,5 +48,39 @@ describe("imagensPersistidasIguais", () => {
     const entrada = foto();
     const saida = foto({ local_id: "draft-saida", categoria: "SAIDA", filename: "saida.jpg" });
     expect(imagensPersistidasIguais([entrada, saida], [saida, entrada])).toBe(true);
+  });
+});
+
+describe("fotos no Storage e fotos antigas", () => {
+  const persistida = (overrides: Partial<EquipamentoImagem> = {}): EquipamentoImagem => ({
+    id: 7,
+    equipamento_id: 28,
+    categoria: "ENTRADA",
+    filename: "frente.jpg",
+    mime_type: "image/jpeg",
+    tamanho_bytes: 1000,
+    ordem: 0,
+    storage_path: "data:image/jpeg;base64,antiga",
+    ...overrides,
+  });
+
+  it("foto antiga em data URI continua sendo a própria prévia", async () => {
+    const antiga = persistida();
+    expect(fonteDaImagem(antiga)).toBe("data:image/jpeg;base64,antiga");
+    const draft = await imagemPersistidaParaDraft(antiga);
+    expect(draft.preview_url).toBe("data:image/jpeg;base64,antiga");
+    expect(draft.storage_path).toBe("data:image/jpeg;base64,antiga");
+  });
+
+  it("foto no Storage mostra a data URI baixada e devolve só o caminho ao salvar", async () => {
+    const nova = persistida({
+      storage_path: "equipamento-imagens/1/28/abc.jpg",
+      url_exibicao: "data:image/jpeg;base64,baixada",
+    });
+    const draft = await imagemPersistidaParaDraft(nova);
+    expect(draft.preview_url).toBe("data:image/jpeg;base64,baixada");
+    // O que volta ao backend é o caminho: a foto não é reenviada a cada salvamento.
+    expect(draft.storage_path).toBe("equipamento-imagens/1/28/abc.jpg");
+    expect(imagensPersistidasIguais([draft], [{ ...draft, preview_url: "outra" }])).toBe(true);
   });
 });
