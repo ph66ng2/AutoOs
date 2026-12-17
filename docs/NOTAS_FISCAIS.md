@@ -186,7 +186,7 @@ Antes do passo 3, anexar falha com "O armazenamento de notas recusou o pedido" e
 ## Testes
 
 - `src-tauri/src/commands/notas_fiscais_tests.rs`: parser (NF-e 4.00 anonimizada, layout antigo com
-  `dEmi`, NFC-e 4.00 fictícia, modelo por `ide/mod` ou pela chave, NFS-e, XML inválido, não-NF-e,
+  `dEmi`, NF-e real de dez/2026 anonimizada (layout da reforma, com assinatura), NFC-e 4.00 fictícia, modelo por `ide/mod` ou pela chave, NFS-e, XML inválido, não-NF-e,
   chave com DV errado, XXE/DOCTYPE, tamanho), permissões por perfil-modelo e por comando
   (`exigir_gerencia`), validação (tipo × modelo da chave), mescla do XML, armazenamento em memória e
   "falha do provedor não grava linha" (anexar e acrescentar arquivo). Com

@@ -9,6 +9,8 @@ const NFE_ANTIGA: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfe
 const NFSE: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfse_nacional.xml");
 const NFCE: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfce_400_proc.xml");
 const CHAVE_NFCE: &str = "29241211222333000181650020000043211876543217";
+/// NF-e real de dez/2026 (layout da reforma, com assinatura), anonimizada.
+const NFE_REAL_2026: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfe_400_real_2026.xml");
 const CHAVE: &str = "35241111222333000181550010000123451123456784";
 const PDF: &[u8] = b"%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF";
 
@@ -139,6 +141,28 @@ fn nfse_padrao_nacional_e_lida_como_melhor_esforco() {
         Some("PRESTADORA DE SERVICOS EXEMPLO LTDA")
     );
     assert_eq!(dados.chave_acesso, None);
+}
+
+#[test]
+fn nfe_real_de_2026_anonimizada_preenche_todos_os_campos() {
+    // XML emitido de verdade: linha única, Signature com outro namespace, autXML, cobr/fat e pag
+    // com valores zerados (o valor da nota é o vNF do ICMSTot, não vLiq nem vPag).
+    let chave = "29261211222333000181550010000002661233634670";
+    assert!(chave_acesso_valida(chave));
+    assert_eq!(
+        ler_xml_nota(NFE_REAL_2026).unwrap(),
+        DadosXmlNota {
+            tipo_documento: "NFE".into(),
+            numero: Some("266".into()),
+            serie: Some("1".into()),
+            chave_acesso: Some(chave.into()),
+            valor_total: Some("234.00".into()),
+            data_emissao: Some("2026-12-16".into()),
+            emitente_nome: Some("EMITENTE EXEMPLO TECNOLOGIA LTDA".into()),
+            emitente_documento: Some("11222333000181".into()),
+            avisos: vec![],
+        }
+    );
 }
 
 #[test]
