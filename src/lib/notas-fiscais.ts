@@ -33,16 +33,64 @@ export function soDigitos(valor: string): string {
   return valor.replace(/\D/g, "");
 }
 
-/** 44 dígitos e dígito verificador módulo 11 (pesos 2 a 9 da direita para a esquerda). */
-export function chaveAcessoValida(valor: string): boolean {
-  if (!/^\d{44}$/.test(valor)) return false;
+/** Letras e números, em maiúsculas: como chave e CNPJ/CPF são guardados ("12.abc.345/01de-35" → "12ABC34501DE35"). */
+export function soAlfanumerico(valor: string): string {
+  return valor.replace(/[^0-9a-z]/gi, "").toUpperCase();
+}
+
+/** Valor do caractere nos DVs do CNPJ alfanumérico e da chave (código ASCII − 48: "7" → 7, "A" → 17). */
+function valorAscii(caractere: string): number {
+  return caractere.charCodeAt(0) - 48;
+}
+
+/** DV módulo 11 com pesos 2 a 9 da direita para a esquerda (resto 0 ou 1 → 0). */
+function dvModulo11(base: string): number {
   let soma = 0;
-  for (let i = 0; i < 43; i += 1) {
-    soma += Number(valor[42 - i]) * (2 + (i % 8));
+  for (let i = 0; i < base.length; i += 1) {
+    soma += valorAscii(base[base.length - 1 - i]) * (2 + (i % 8));
   }
   const resto = soma % 11;
-  const dv = resto < 2 ? 0 : 11 - resto;
-  return dv === Number(valor[43]);
+  return resto < 2 ? 0 : 11 - resto;
+}
+
+/**
+ * Chave de NF-e/NFC-e: 44 posições e DV módulo 11. Com CNPJ alfanumérico (NT 2025.001) o CNPJ do
+ * emitente, nas posições 7 a 18, pode ter letras; o resto é só dígitos. Mesma regra do backend.
+ */
+export function chaveAcessoValida(valor: string): boolean {
+  if (!/^[0-9]{6}[0-9A-Z]{12}[0-9]{26}$/.test(valor)) return false;
+  return dvModulo11(valor.slice(0, 43)) === Number(valor[43]);
+}
+
+/** CNPJ numérico ou alfanumérico (12 posições 0–9/A–Z e 2 DVs numéricos), DVs com ASCII − 48. */
+export function cnpjValido(valor: string): boolean {
+  if (!/^[0-9A-Z]{12}[0-9]{2}$/.test(valor) || /^(.)\1{13}$/.test(valor)) return false;
+  return dvModulo11(valor.slice(0, 12)) === Number(valor[12]) && dvModulo11(valor.slice(0, 13)) === Number(valor[13]);
+}
+
+/** CPF: 11 dígitos e os dois DVs. */
+export function cpfValido(valor: string): boolean {
+  if (!/^\d{11}$/.test(valor) || /^(\d)\1{10}$/.test(valor)) return false;
+  const dv = (n: number) => {
+    let soma = 0;
+    for (let i = 0; i < n; i += 1) soma += Number(valor[i]) * (n + 1 - i);
+    const resto = soma % 11;
+    return resto < 2 ? 0 : 11 - resto;
+  };
+  return dv(9) === Number(valor[9]) && dv(10) === Number(valor[10]);
+}
+
+/** CNPJ (com ou sem letras) ou CPF do emitente, já normalizado por `soAlfanumerico`. */
+export function documentoValido(valor: string): boolean {
+  return cpfValido(valor) || cnpjValido(valor);
+}
+
+/** "12ABC34501DE35" → "12.ABC.345/01DE-35"; CPF → "000.000.000-00". Outro tamanho volta como veio. */
+export function formatarDocumentoNota(valor: string): string {
+  const doc = soAlfanumerico(valor);
+  if (doc.length === 11) return doc.replace(/^(.{3})(.{3})(.{3})(.{2})$/, "$1.$2.$3-$4");
+  if (doc.length === 14) return doc.replace(/^(.{2})(.{3})(.{3})(.{4})(.{2})$/, "$1.$2.$3/$4-$5");
+  return valor;
 }
 
 /**
@@ -54,9 +102,9 @@ export function chaveNfseValida(valor: string): boolean {
   return /^[0-9]{9}[0-9A-Z]{14}[0-9]{17}[0-9A-Z]{10}$/.test(valor);
 }
 
-/** Chave como o backend guarda: NFS-e mantém letras (em maiúsculas); as outras, só dígitos. */
-export function normalizarChave(tipo: TipoDocumentoNota, valor: string): string {
-  return tipo === "NFSE" ? valor.replace(/[^0-9a-z]/gi, "").toUpperCase() : soDigitos(valor);
+/** Chave como o backend guarda: sem espaços, letras em maiúsculas (NFS-e e CNPJ alfanumérico têm letras). */
+export function normalizarChave(_tipo: TipoDocumentoNota, valor: string): string {
+  return soAlfanumerico(valor);
 }
 
 /** Mensagem da chave inválida para o tipo, ou null se vale. Vazia vale (a chave é opcional). */
@@ -68,13 +116,13 @@ export function erroDaChave(tipo: TipoDocumentoNota, valor: string): string | nu
       ? null
       : "Chave da NFS-e inválida: são 50 posições (Padrão Nacional), como no PDF da nota.";
   }
-  if (!chaveAcessoValida(chave)) return "Chave inválida: são 44 dígitos e o dígito verificador não confere.";
+  if (!chaveAcessoValida(chave)) return "Chave inválida: são 44 posições e o dígito verificador não confere.";
   return conflitoTipoChave(tipo, chave);
 }
 
 /** Modelo na chave (posições 21–22): "55" NF-e, "65" NFC-e. */
 export function modeloDaChave(chave: string): string | null {
-  return /^\d{44}$/.test(chave) ? chave.slice(20, 22) : null;
+  return chave.length === 44 ? chave.slice(20, 22) : null;
 }
 
 /** Mesma regra do backend: NF-e com chave de NFC-e (ou o contrário) é engano de tipo. */

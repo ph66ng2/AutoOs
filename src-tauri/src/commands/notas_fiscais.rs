@@ -30,7 +30,7 @@ use super::notas_fiscais_storage::{
     ArmazenamentoNotas, MIME_PDF, MIME_XML,
 };
 use super::notas_fiscais_xml::{
-    chave_acesso_valida, chave_nfse_valida, ler_xml_nota, modelo_da_chave, DadosXmlNota,
+    chave_acesso_valida, chave_nfse_valida, documento_normalizado, documento_valido, ler_xml_nota, modelo_da_chave, DadosXmlNota,
     MAX_BYTES_ARQUIVO,
 };
 
@@ -238,10 +238,6 @@ fn opcional(valor: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn so_digitos(valor: &str) -> String {
-    valor.chars().filter(char::is_ascii_digit).collect()
-}
-
 fn nome_seguro(nome: &str) -> String {
     let folha = nome.rsplit(['/', '\\']).next().unwrap_or("").trim();
     let limpo: String = folha
@@ -337,17 +333,9 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
     if serie.as_ref().is_some_and(|s| s.chars().count() > 5) {
         return Err("Série com mais de 5 caracteres.".into());
     }
-    // NFS-e do Padrão Nacional: 50 posições com letras; as outras: 44 dígitos com DV.
-    let chave_acesso = opcional(entrada.chave_acesso.clone()).map(|c| {
-        if tipo_documento == "NFSE" {
-            c.chars()
-                .filter(char::is_ascii_alphanumeric)
-                .map(|c| c.to_ascii_uppercase())
-                .collect()
-        } else {
-            so_digitos(&c)
-        }
-    });
+    // NFS-e do Padrão Nacional: 50 posições com letras; as outras: 44 posições com DV (com
+    // letras no CNPJ do emitente, se ele for alfanumérico). Guardada sem espaços, em maiúsculas.
+    let chave_acesso = opcional(entrada.chave_acesso.clone()).map(|c| documento_normalizado(&c));
     if let Some(chave) = chave_acesso.as_ref().filter(|_| tipo_documento == "NFSE") {
         if !chave_nfse_valida(chave) && !chave_acesso_valida(chave) {
             return Err(
@@ -358,7 +346,7 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
     } else if let Some(chave) = &chave_acesso {
         if !chave_acesso_valida(chave) {
             return Err(
-                "Chave de acesso inválida: são 44 dígitos e o dígito verificador não confere."
+                "Chave de acesso inválida: são 44 posições e o dígito verificador não confere."
                     .into(),
             );
         }
@@ -388,12 +376,15 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
     if emitente_nome.as_ref().is_some_and(|n| n.chars().count() > 200) {
         return Err("Nome do emitente com mais de 200 caracteres.".into());
     }
-    let emitente_documento = opcional(entrada.emitente_documento.clone()).map(|d| so_digitos(&d));
-    if emitente_documento
-        .as_ref()
-        .is_some_and(|d| d.len() != 11 && d.len() != 14)
-    {
-        return Err("CNPJ ou CPF do emitente inválido.".into());
+    // CPF ou CNPJ (numérico ou alfanumérico), com os dígitos verificadores conferidos.
+    let emitente_documento = opcional(entrada.emitente_documento.clone())
+        .map(|d| documento_normalizado(&d))
+        .filter(|d| !d.is_empty());
+    if emitente_documento.as_deref().is_some_and(|d| !documento_valido(d)) {
+        return Err(
+            "CNPJ ou CPF do emitente inválido: confira os dígitos verificadores (o CNPJ pode ter letras)."
+                .into(),
+        );
     }
     let observacao = opcional(entrada.observacao.clone());
     if observacao.as_ref().is_some_and(|o| o.chars().count() > 500) {
@@ -409,7 +400,7 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
         valor_total,
         data_emissao,
         emitente_nome,
-        emitente_documento: emitente_documento.filter(|d| !d.is_empty()),
+        emitente_documento,
         observacao,
         campos_do_xml: Vec::new(),
     })
@@ -609,7 +600,7 @@ const SELECT_NOTAS: &str = "
       AND ($5::date IS NULL OR COALESCE(n.data_emissao, n.criado_em::date) <= $5)
       AND ($6::text IS NULL
            OR n.numero ILIKE $6 OR n.chave_acesso ILIKE $6 OR n.emitente_nome ILIKE $6
-           OR n.emitente_documento LIKE $6 OR n.observacao ILIKE $6
+           OR n.emitente_documento ILIKE $6 OR n.observacao ILIKE $6
            OR c.nome ILIKE $6 OR c.razao_social ILIKE $6 OR c.nome_fantasia ILIKE $6
            OR ($7::int IS NOT NULL AND n.equipamento_id = $7))
     ORDER BY COALESCE(n.data_emissao, n.criado_em::date) DESC, n.id DESC

@@ -19,7 +19,7 @@
  */
 
 import { z } from "zod";
-import { erroDaChave } from "@/lib/notas-fiscais";
+import { documentoValido, erroDaChave, soAlfanumerico } from "@/lib/notas-fiscais";
 
 // ─── Validação CPF ──────────────────────────────────────
 /**
@@ -408,9 +408,9 @@ export const notaFiscalSchema = z.object({
     .optional()
     .or(z.literal(""))
     .refine((valor) => {
-      const digitos = (valor ?? "").replace(/\D/g, "");
-      return digitos.length === 0 || digitos.length === 11 || digitos.length === 14;
-    }, "CNPJ ou CPF inválido."),
+      const documento = soAlfanumerico(valor ?? "");
+      return documento.length === 0 || documentoValido(documento);
+    }, "CNPJ ou CPF inválido: confira os dígitos verificadores (o CNPJ pode ter letras)."),
   observacao: z.string().trim().max(500, "Até 500 caracteres.").optional().or(z.literal("")),
 }).superRefine((dados, ctx) => {
   const erro = erroDaChave(dados.tipo_documento, dados.chave_acesso ?? "");

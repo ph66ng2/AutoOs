@@ -1223,3 +1223,140 @@ async fn nfse_real_e_gravada_com_a_chave_de_50_posicoes_e_achada_pela_busca() {
     assert!(recusada.unwrap_err().to_string().contains("ck_notas_fiscais_chave"));
     limpar(&pool, &[empresa_id]).await;
 }
+
+// ─── CNPJ alfanumérico (IN RFB 2.229/2024, NT 2025.001) ─────────────────────
+
+/// Exemplo oficial da Receita: 12.ABC.345/01DE-35.
+const CNPJ_ALFA: &str = "12ABC34501DE35";
+/// Chave de NF-e de um emitente com o CNPJ acima (posições 7 a 20), DV com ASCII − 48.
+const CHAVE_ALFA: &str = "29261212ABC34501DE35550010000002661233634671";
+
+/// A NF-e real de 2026 como se o emitente tivesse CNPJ alfanumérico.
+fn nfe_de_cnpj_alfanumerico() -> String {
+    let chave_real = "29261211222333000181550010000002661233634670";
+    String::from_utf8(NFE_REAL_2026.to_vec())
+        .unwrap()
+        .replace(chave_real, CHAVE_ALFA)
+        .replace("<emit><CNPJ>11222333000181</CNPJ>", &format!("<emit><CNPJ>{CNPJ_ALFA}</CNPJ>"))
+}
+
+#[test]
+fn cnpj_alfanumerico_e_conferido_pelos_dvs_oficiais() {
+    use crate::commands::notas_fiscais_xml::{cnpj_valido, cpf_valido, documento_valido};
+    assert!(cnpj_valido(CNPJ_ALFA));
+    assert!(cnpj_valido("11222333000181"), "o CNPJ só de números continua valendo");
+    assert!(cpf_valido("12345678909"));
+    for errado in [
+        "12ABC34501DE36",  // DV errado
+        "12ABC34501DE3A",  // DV com letra
+        "12abc34501de35",  // minúsculas não são guardadas assim
+        "12ABC34501DE3",   // curto
+        "AAAAAAAAAAAAAA",  // repetido
+        "00000000000000",
+        "11111111111",
+    ] {
+        assert!(!documento_valido(errado), "{errado}");
+    }
+}
+
+#[test]
+fn chave_de_acesso_aceita_cnpj_alfanumerico_so_nas_posicoes_do_cnpj() {
+    assert!(chave_acesso_valida(CHAVE_ALFA));
+    assert!(!chave_acesso_valida(&format!("{}0", &CHAVE_ALFA[..43])), "DV errado");
+    // Letra fora do CNPJ (no número da nota) é recusada, mesmo com o DV recalculado.
+    let letra_no_numero = format!("{}A{}", &CHAVE_ALFA[..34], &CHAVE_ALFA[35..43]);
+    assert!((0..10).all(|dv| !chave_acesso_valida(&format!("{letra_no_numero}{dv}"))));
+    assert_eq!(modelo_da_chave(CHAVE_ALFA), Some("55"));
+}
+
+#[test]
+fn xml_de_emitente_com_cnpj_alfanumerico_preenche_cnpj_e_chave() {
+    let dados = ler_xml_nota(nfe_de_cnpj_alfanumerico().as_bytes()).unwrap();
+    assert_eq!(dados.emitente_documento.as_deref(), Some(CNPJ_ALFA));
+    assert_eq!(dados.chave_acesso.as_deref(), Some(CHAVE_ALFA));
+    assert_eq!(dados.tipo_documento, "NFE");
+    assert!(dados.avisos.is_empty(), "{:?}", dados.avisos);
+    // CNPJ com DV errado no XML: fica vazio, com aviso, e o resto da nota é lido.
+    let errado = nfe_de_cnpj_alfanumerico().replace(
+        &format!("<emit><CNPJ>{CNPJ_ALFA}</CNPJ>"),
+        "<emit><CNPJ>12ABC34501DE99</CNPJ>",
+    );
+    let dados = ler_xml_nota(errado.as_bytes()).unwrap();
+    assert_eq!(dados.emitente_documento, None);
+    assert_eq!(dados.numero.as_deref(), Some("266"));
+    assert!(dados.avisos.iter().any(|a| a.contains("CNPJ ou CPF do emitente")), "{:?}", dados.avisos);
+}
+
+#[test]
+fn backend_aceita_cnpj_alfanumerico_digitado_e_recusa_dv_errado() {
+    let nota = validar_nota(&NovaNotaFiscalInput {
+        chave_acesso: Some("2926 1212ab c345 01de 3555 0010 0000 0266 1233 6346 71".into()),
+        emitente_documento: Some("12.abc.345/01de-35".into()),
+        ..entrada_valida()
+    })
+    .unwrap();
+    assert_eq!(nota.emitente_documento.as_deref(), Some(CNPJ_ALFA));
+    assert_eq!(nota.chave_acesso.as_deref(), Some(CHAVE_ALFA));
+    for documento in ["12.ABC.345/01DE-36", "11.222.333/0001-82", "123.456.789-00"] {
+        let erro = validar_nota(&NovaNotaFiscalInput {
+            emitente_documento: Some(documento.into()),
+            ..entrada_valida()
+        })
+        .unwrap_err();
+        assert!(erro.contains("CNPJ ou CPF"), "{documento}: {erro}");
+    }
+    let cpf = validar_nota(&NovaNotaFiscalInput {
+        emitente_documento: Some("123.456.789-09".into()),
+        ..entrada_valida()
+    })
+    .unwrap();
+    assert_eq!(cpf.emitente_documento.as_deref(), Some("12345678909"));
+}
+
+#[tokio::test]
+async fn nota_de_cnpj_alfanumerico_e_gravada_e_achada_pela_busca() {
+    let Some((pool, empresa_id, _, _)) = banco_de_teste().await else {
+        return;
+    };
+    let memoria = ArmazenamentoEmMemoria::default();
+    let xml = nfe_de_cnpj_alfanumerico();
+    let dados = ler_xml_nota(xml.as_bytes()).unwrap();
+    let mut nota = validar_nota(&NovaNotaFiscalInput {
+        tipo_documento: Some(dados.tipo_documento.clone()),
+        numero: dados.numero.clone(),
+        serie: dados.serie.clone(),
+        chave_acesso: dados.chave_acesso.clone(),
+        valor_total: Some(234.0),
+        data_emissao: dados.data_emissao.clone(),
+        emitente_nome: dados.emitente_nome.clone(),
+        emitente_documento: dados.emitente_documento.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    nota.campos_do_xml = campos_iguais_ao_xml(&CamposNota::da_nota(&nota), &CamposNota::do_xml(&dados));
+    let arquivos = validar_arquivos(&[arquivo("nfe.xml", xml.as_bytes())]).unwrap();
+    let id = anexar_com(&memoria, &pool, empresa_id, None, &nota, arquivos).await.unwrap();
+    let lida = nota_lida(&pool, empresa_id, id).await;
+    assert_eq!(lida.emitente_documento.as_deref(), Some(CNPJ_ALFA));
+    assert_eq!(lida.chave_acesso.as_deref(), Some(CHAVE_ALFA));
+    for busca in ["abc34501", "12ab"] {
+        let achou = listar_com(
+            &pool,
+            empresa_id,
+            &FiltroNotasFiscais { busca: Some(busca.into()), ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(achou.total, 1, "busca {busca}");
+    }
+    // O banco ainda recusa letra fora das posições do CNPJ e letra minúscula.
+    for (sql, valor) in [
+        ("UPDATE notas_fiscais SET emitente_documento = $2 WHERE id = $1", "12abc34501de35"),
+        ("UPDATE notas_fiscais SET emitente_documento = $2 WHERE id = $1", "12ABC34501DEXX"),
+        ("UPDATE notas_fiscais SET chave_acesso = $2 WHERE id = $1", "2926121ABC34501DE35550010000002661233634671A"),
+    ] {
+        let recusada = sqlx::query(sql).bind(id).bind(valor).execute(&pool).await;
+        assert!(recusada.is_err(), "{valor}");
+    }
+    limpar(&pool, &[empresa_id]).await;
+}

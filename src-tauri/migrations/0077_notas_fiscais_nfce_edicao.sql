@@ -11,6 +11,11 @@
 --    letras (a NFS-e real da BMI termina em "70000IXON8"; o CNPJ alfanumérico também cabe).
 --    Os 44 dígitos continuam valendo para qualquer tipo, então nenhuma linha existente é recusada;
 --    a mesma unicidade por empresa (`ux_notas_fiscais_chave`) vale para as duas.
+-- 4. CNPJ alfanumérico (IN RFB 2.229/2024, emitido desde julho de 2026): o CNPJ do emitente pode
+--    ter letras nas 12 primeiras posições (os 2 DVs seguem números), e a chave de 44 posições da
+--    NF-e/NFC-e de um emitente assim também (posições 7 a 18, NT 2025.001). Tudo guardado em
+--    maiúsculas. Só alarga as regras da 0076: nenhuma linha existente é recusada. Os DVs são
+--    conferidos no backend (`cnpj_valido`, `chave_acesso_valida`), não aqui.
 --
 -- Os arquivos continuam só no Storage: esta migration não guarda bytes.
 
@@ -34,7 +39,13 @@ ALTER TABLE public.notas_fiscais ADD CONSTRAINT ck_notas_fiscais_campos_do_xml C
 ALTER TABLE public.notas_fiscais DROP CONSTRAINT IF EXISTS ck_notas_fiscais_chave;
 ALTER TABLE public.notas_fiscais ADD CONSTRAINT ck_notas_fiscais_chave CHECK (
     chave_acesso IS NULL
-    OR chave_acesso ~ '^[0-9]{44}$'
+    OR chave_acesso ~ '^[0-9]{6}[0-9A-Z]{12}[0-9]{26}$'
     OR (tipo_documento = 'NFSE'
         AND chave_acesso ~ '^[0-9]{9}[0-9A-Z]{14}[0-9]{17}[0-9A-Z]{10}$')
+);
+
+-- CPF (11 dígitos) ou CNPJ numérico ou alfanumérico (12 posições 0-9/A-Z e 2 DVs numéricos).
+ALTER TABLE public.notas_fiscais DROP CONSTRAINT IF EXISTS ck_notas_fiscais_documento;
+ALTER TABLE public.notas_fiscais ADD CONSTRAINT ck_notas_fiscais_documento CHECK (
+    emitente_documento IS NULL OR emitente_documento ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'
 );

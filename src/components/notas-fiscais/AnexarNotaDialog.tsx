@@ -20,6 +20,7 @@ import {
   juntarArquivos,
   listarCampos,
   normalizarChave,
+  soAlfanumerico,
   soDigitos,
   tamanhoLegivel,
   tipoDoArquivo,
@@ -177,7 +178,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
       valor_total: dados.valor_total ?? null,
       data_emissao: dados.data_emissao || null,
       emitente_nome: dados.emitente_nome?.trim() || null,
-      emitente_documento: dados.emitente_documento ? soDigitos(dados.emitente_documento) : null,
+      emitente_documento: dados.emitente_documento ? soAlfanumerico(dados.emitente_documento) : null,
       observacao: dados.observacao?.trim() || null,
     };
     setSalvando(true);
@@ -350,7 +351,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
 
             <div className="space-y-2">
               <Label htmlFor="nf-chave">Chave de acesso</Label>
-              <Input id="nf-chave" inputMode={form.watch("tipo_documento") === "NFSE" ? "text" : "numeric"} autoComplete="off" className="font-mono" aria-invalid={Boolean(errors.chave_acesso)} {...register("chave_acesso")} />
+              <Input id="nf-chave" autoComplete="off" autoCapitalize="characters" className="font-mono" aria-invalid={Boolean(errors.chave_acesso)} {...register("chave_acesso")} />
               {errors.chave_acesso && <p className="text-sm text-status-bad">{errors.chave_acesso.message}</p>}
             </div>
 
@@ -362,7 +363,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
               </div>
               <div className="space-y-2">
                 <Label htmlFor="nf-documento">CNPJ ou CPF</Label>
-                <Input id="nf-documento" inputMode="numeric" autoComplete="off" {...register("emitente_documento")} />
+                <Input id="nf-documento" autoComplete="off" autoCapitalize="characters" {...register("emitente_documento")} />
                 {errors.emitente_documento && <p className="text-sm text-status-bad">{errors.emitente_documento.message}</p>}
               </div>
             </div>

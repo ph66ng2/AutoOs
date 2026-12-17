@@ -279,6 +279,37 @@ describe("NFS-e do Padrão Nacional", () => {
   });
 });
 
+describe("CNPJ alfanumérico", () => {
+  it("editar: CNPJ e chave com letras vão normalizados ao backend; DV errado fica na tela", async () => {
+    mocks.db.editarNotaFiscal.mockResolvedValue(undefined);
+    renderizar();
+    await abrirMenu("Fornecedor Exemplo");
+    await userEvent.click(await screen.findByRole("option", { name: "Editar nota" }));
+    const dialogo = await screen.findByRole("dialog", { name: "Editar nota fiscal" });
+    const documento = within(dialogo).getByLabelText("CNPJ ou CPF");
+    await userEvent.clear(documento);
+    await userEvent.type(documento, "12.ABC.345/01DE-36");
+    await userEvent.click(within(dialogo).getByRole("button", { name: "Salvar" }));
+    expect(await within(dialogo).findByText(/CNPJ ou CPF inválido/)).toBeInTheDocument();
+    expect(mocks.db.editarNotaFiscal).not.toHaveBeenCalled();
+    await userEvent.clear(documento);
+    await userEvent.type(documento, "12.abc.345/01de-35");
+    const chave = within(dialogo).getByLabelText("Chave de acesso");
+    await userEvent.clear(chave);
+    await userEvent.type(chave, "2926 1212ab c345 01de 3555 0010 0000 0266 1233 6346 71");
+    await userEvent.click(within(dialogo).getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.db.editarNotaFiscal).toHaveBeenCalledWith(expect.objectContaining({
+      emitente_documento: "12ABC34501DE35", chave_acesso: "29261212ABC34501DE35550010000002661233634671",
+    })));
+  });
+
+  it("lista mostra o CNPJ com letras formatado", async () => {
+    mocks.db.listarNotasFiscais.mockResolvedValue({ itens: [{ ...soPdf, emitente_documento: "12ABC34501DE35" }], total: 1 });
+    renderizar();
+    expect(await screen.findByText("12.ABC.345/01DE-35")).toBeInTheDocument();
+  });
+});
+
 describe("permissões", () => {
   it("quem só consulta baixa, mas não edita, não acrescenta nem troca arquivo", async () => {
     mocks.permissoes = ["VIEW_EXPENSES"];

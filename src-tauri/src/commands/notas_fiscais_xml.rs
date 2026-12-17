@@ -40,21 +40,95 @@ pub struct DadosXmlNota {
     pub avisos: Vec<String>,
 }
 
-/// Chave de acesso de NF-e: 44 dígitos e dígito verificador módulo 11 (pesos 2 a 9 da direita).
-pub fn chave_acesso_valida(chave: &str) -> bool {
-    if chave.len() != 44 || !chave.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let digitos: Vec<u32> = chave.bytes().map(|b| u32::from(b - b'0')).collect();
-    let soma: u32 = digitos[..43]
+/// Valor de um caractere no cálculo dos DVs do CNPJ alfanumérico e da chave de acesso
+/// (NT 2025.001 e IN RFB 2.229/2024): código ASCII − 48. Para dígitos dá o próprio dígito,
+/// então a conta das chaves e CNPJs só numéricos não muda; "A" vale 17 e "Z" vale 42.
+fn valor_ascii(c: u8) -> u32 {
+    u32::from(c - b'0')
+}
+
+fn so_digitos_em(b: &[u8]) -> bool {
+    b.iter().all(u8::is_ascii_digit)
+}
+
+fn alfanumerico_em(b: &[u8]) -> bool {
+    b.iter().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+}
+
+/// DV módulo 11 com pesos 2 a 9 da direita para a esquerda (resto 0 ou 1 → 0).
+fn dv_modulo_11(base: &[u8]) -> u32 {
+    let soma: u32 = base
         .iter()
         .rev()
         .enumerate()
-        .map(|(i, d)| d * (2 + (i as u32 % 8)))
+        .map(|(i, &c)| valor_ascii(c) * (2 + (i as u32 % 8)))
         .sum();
     let resto = soma % 11;
-    let dv = if resto < 2 { 0 } else { 11 - resto };
-    dv == digitos[43]
+    if resto < 2 {
+        0
+    } else {
+        11 - resto
+    }
+}
+
+/// Chave de acesso de NF-e e NFC-e: 44 posições e dígito verificador módulo 11 (pesos 2 a 9 da
+/// direita). Desde a NT 2025.001, o CNPJ do emitente (posições 7 a 20) pode ter letras: as 12
+/// primeiras posições dele aceitam A–Z e o DV usa o valor ASCII − 48 de cada caractere. O
+/// restante (UF, ano e mês, DV do CNPJ, modelo, série, número, código) continua só dígitos.
+pub fn chave_acesso_valida(chave: &str) -> bool {
+    let b = chave.as_bytes();
+    if b.len() != 44 || !so_digitos_em(&b[..6]) || !alfanumerico_em(&b[6..18]) || !so_digitos_em(&b[18..]) {
+        return false;
+    }
+    dv_modulo_11(&b[..43]) == valor_ascii(b[43])
+}
+
+/// CNPJ, numérico ou alfanumérico (IN RFB 2.229/2024): 12 posições de 0–9 e A–Z e 2 DVs
+/// numéricos, módulo 11 com o valor ASCII − 48 de cada caractere. O CNPJ só de dígitos é o caso
+/// particular de sempre. Recusa o de um caractere só repetido ("00000000000000").
+pub fn cnpj_valido(cnpj: &str) -> bool {
+    let b = cnpj.as_bytes();
+    if b.len() != 14 || !alfanumerico_em(&b[..12]) || !so_digitos_em(&b[12..]) || b.iter().all(|&c| c == b[0]) {
+        return false;
+    }
+    dv_modulo_11(&b[..12]) == valor_ascii(b[12]) && dv_modulo_11(&b[..13]) == valor_ascii(b[13])
+}
+
+/// CPF: 11 dígitos e os dois DVs módulo 11 (pesos 10..2 e 11..2).
+pub fn cpf_valido(cpf: &str) -> bool {
+    let b = cpf.as_bytes();
+    if b.len() != 11 || !so_digitos_em(b) || b.iter().all(|&c| c == b[0]) {
+        return false;
+    }
+    let dv = |n: usize| {
+        let soma: u32 = b[..n]
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| valor_ascii(c) * (n as u32 + 1 - i as u32))
+            .sum();
+        let resto = soma % 11;
+        if resto < 2 {
+            0
+        } else {
+            11 - resto
+        }
+    };
+    dv(9) == valor_ascii(b[9]) && dv(10) == valor_ascii(b[10])
+}
+
+/// CNPJ ou CPF como é guardado: sem pontuação, letras em maiúsculas ("12.ABC.345/01DE-35" →
+/// "12ABC34501DE35").
+pub fn documento_normalizado(valor: &str) -> String {
+    valor
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// CPF (11 dígitos) ou CNPJ (14 posições, numérico ou alfanumérico), com os DVs conferidos.
+pub fn documento_valido(documento: &str) -> bool {
+    cpf_valido(documento) || cnpj_valido(documento)
 }
 
 /// Chave de acesso da NFS-e do Padrão Nacional: 50 posições, conferidas por estrutura (o
@@ -282,8 +356,16 @@ fn montar_nfe(coleta: &Coleta) -> DadosXmlNota {
         .and_then(|n| texto_curto(n, 200));
     dados.emitente_documento = coleta
         .primeiro(&["/infNFe/emit/CNPJ", "/infNFe/emit/CPF"])
-        .map(so_digitos)
-        .filter(|d| d.len() == 11 || d.len() == 14);
+        .map(documento_normalizado);
+    if let Some(documento) = dados.emitente_documento.take() {
+        if documento_valido(&documento) {
+            dados.emitente_documento = Some(documento);
+        } else {
+            dados
+                .avisos
+                .push("O CNPJ ou CPF do emitente no XML é inválido (dígito verificador não confere).".into());
+        }
+    }
 
     let do_id = coleta
         .id_inf_nfe
@@ -346,8 +428,16 @@ fn montar_nfse(coleta: &Coleta) -> DadosXmlNota {
         .and_then(|n| texto_curto(n, 200));
     dados.emitente_documento = coleta
         .primeiro(&["/infNFSe/emit/CNPJ", "/infNFSe/emit/CPF"])
-        .map(so_digitos)
-        .filter(|d| d.len() == 11 || d.len() == 14);
+        .map(documento_normalizado);
+    if let Some(documento) = dados.emitente_documento.take() {
+        if documento_valido(&documento) {
+            dados.emitente_documento = Some(documento);
+        } else {
+            dados
+                .avisos
+                .push("O CNPJ ou CPF do emitente no XML é inválido (dígito verificador não confere).".into());
+        }
+    }
     // Chave de 50 posições do Padrão Nacional, no Id da infNFSe.
     if let Some(id) = coleta.id_inf_nfse.as_deref() {
         let chave = id.strip_prefix("NFS").unwrap_or(id).trim().to_ascii_uppercase();

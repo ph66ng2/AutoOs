@@ -52,9 +52,9 @@ Desde a `0077` (segunda parte):
 - `notas_fiscais`: empresa, pasta no bucket, OS e cliente opcionais (FKs compostas
   `(x_id, empresa_id)`; apagar a OS ou o cliente **desvincula** a nota com
   `ON DELETE SET NULL (coluna)`, nunca apaga a nota), tipo (`NFE`, `NFCE`, `NFSE`, `OUTRO`),
-  número, série, chave de acesso (44 dígitos; na NFS-e, 50 posições do Padrão Nacional, com
+  número, série, chave de acesso (44 posições; na NFS-e, 50 posições do Padrão Nacional, com
   letras; única por empresa), valor `NUMERIC(14,2)`, emissão,
-  emitente, CNPJ/CPF, observação, quem anexou e `campos_do_xml` (0077, ver abaixo).
+  emitente, CNPJ/CPF (sem pontuação, em maiúsculas; ver "CNPJ alfanumérico"), observação, quem anexou e `campos_do_xml` (0077, ver abaixo).
 - `notas_fiscais_arquivos`: tipo (`PDF`/`XML`, um de cada por nota), `storage_path`, nome
   original, MIME, tamanho e SHA-256. **Nunca os bytes** (nem data URI, nem base64, nem o XML em
   coluna). Ao abrir, o app confere o SHA-256 do que veio do armazenamento.
@@ -160,6 +160,16 @@ arquivo sem dono fica só no bucket privado e vai para o log (`NOTA_FISCAL_STORA
   - Fica em `chave_acesso` (decisão da 0077): a busca, a unicidade por empresa e a tela já
     funcionam; a CHECK aceita 44 dígitos para qualquer tipo e as 50 posições só para `NFSE`. A busca
     pela chave não diferencia maiúsculas.
+- **CNPJ alfanumérico** (IN RFB 2.229/2024, emitido desde julho de 2026). O CNPJ do emitente pode
+  ter letras nas 12 primeiras posições (os 2 DVs são números), e os DVs usam o valor ASCII − 48 de
+  cada caractere (`cnpj_valido`; o exemplo oficial `12.ABC.345/01DE-35` está nos testes). A chave de
+  44 posições da NF-e/NFC-e de um emitente assim também tem letras, nas posições 7 a 18 (NT
+  2025.001), com o DV módulo 11 calculado do mesmo jeito (`chave_acesso_valida`). Para CNPJ e chave
+  só de números, a conta é a de sempre. Tela e backend guardam sem pontuação e em maiúsculas e
+  conferem os DVs do CNPJ e do CPF; no XML, CNPJ/CPF com DV errado fica vazio, com aviso. A 0077
+  alarga as CHECKs de `emitente_documento` e `chave_acesso` da 0076 para isso, sem recusar nenhuma
+  linha existente. A lista mostra `12.ABC.345/01DE-35`, e a busca pelo CNPJ ou pela chave não
+  diferencia maiúsculas.
 - Seguro: `<!DOCTYPE>` é recusado (sem DTD não há XXE nem "billion laughs"), só as cinco entidades
   do XML e referências numéricas, limite de 10 MB e de profundidade.
 - Falha na leitura ou XML que não é nota vira **aviso** na tela; o operador preenche à mão.
@@ -167,8 +177,9 @@ arquivo sem dono fica só no bucket privado e vai para o log (`NOTA_FISCAL_STORA
 ## Passos de produção da 0077 (nada disto foi feito pelo PR)
 
 1. Aplicar a `0077` pelo workflow **Aplicar migrations SQLx na produção**
-   (`production-sqlx-migrations.yml`). Só muda a CHECK do tipo e acrescenta `campos_do_xml`
-   (padrão `{}`); nenhuma linha existente muda.
+   (`production-sqlx-migrations.yml`). Alarga as CHECKs do tipo (NFC-e), da chave (NFS-e de 50
+   posições e CNPJ alfanumérico) e do CNPJ/CPF (alfanumérico), e acrescenta `campos_do_xml` (padrão
+   `{}`); nenhuma linha existente muda.
 2. A Edge Function `notas-fiscais` **não** precisa ser publicada de novo.
 3. Instalar a versão do app com esta mudança. Antes do passo 1, o app novo falha ao listar notas
    (coluna `campos_do_xml` ausente): aplique a migration antes de distribuir o app.
@@ -197,7 +208,7 @@ Antes do passo 3, anexar falha com "O armazenamento de notas recusou o pedido" e
 
 - `src-tauri/src/commands/notas_fiscais_tests.rs`: parser (NF-e 4.00 anonimizada, layout antigo com
   `dEmi`, NF-e real de dez/2026 anonimizada (layout da reforma, com assinatura), NFS-e real do
-  Padrão Nacional (Salvador) anonimizada, chave da NFS-e, NFC-e 4.00 fictícia, modelo por `ide/mod` ou pela chave, NFS-e, XML inválido, não-NF-e,
+  Padrão Nacional (Salvador) anonimizada, chave da NFS-e, CNPJ alfanumérico (DVs, chave e XML), NFC-e 4.00 fictícia, modelo por `ide/mod` ou pela chave, NFS-e, XML inválido, não-NF-e,
   chave com DV errado, XXE/DOCTYPE, tamanho), permissões por perfil-modelo e por comando
   (`exigir_gerencia`), validação (tipo × modelo da chave), mescla do XML, armazenamento em memória e
   "falha do provedor não grava linha" (anexar e acrescentar arquivo). Com
@@ -210,4 +221,5 @@ Antes do passo 3, anexar falha com "O armazenamento de notas recusou o pedido" e
   confirmação, aba da OS.
 - `src/pages/NotasFiscaisEdicao.test.tsx`: NFC-e na lista, acrescentar XML com PIN e avisos, trocar
   XML, arquivo de outro tipo recusado, falha do armazenamento, PIN negado, editar (pré-preenchido,
-  campos do XML, versão enviada), conflito com outro computador, tipo × chave e permissões.
+  campos do XML, versão enviada), conflito com outro computador, tipo × chave, CNPJ alfanumérico
+  (DV errado na tela, envio normalizado, lista formatada) e permissões.
