@@ -287,6 +287,7 @@ async fn main() -> Result<()> {
         cenario_dedup_e_atraso(&ctx).await.context("dedup e atraso")?;
         cenario_reconhecido(&ctx).await.context("reconhecido")?;
         cenario_eco(&ctx).await.context("eco")?;
+        cenario_restauracao_estados_eco(&ctx).await.context("restauração dos estados de ação")?;
         cenario_eco_antes_e_24h(&ctx).await.context("eco antes / 24 h")?;
         cenario_reserva_cancela(&ctx).await.context("reserva cancela")?;
         cenario_flow(&ctx).await.context("Flow")?;
@@ -803,6 +804,32 @@ async fn cenario_eco_antes_e_24h(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+async fn cenario_restauracao_estados_eco(ctx: &Ctx) -> Result<()> {
+    for (i, (tipo, estado, esperado)) in [
+        ("REPETIR_CONFIRMACAO", "AGUARDANDO_CONFIRMACAO", "AGUARDANDO_CONFIRMACAO"),
+        ("PASSAGEM", "ENCAMINHADA", "ENCAMINHADA"),
+        ("AVISO_FORA_HORARIO", "ENCAMINHADA", "ENCAMINHADA"),
+    ].into_iter().enumerate() {
+        let de = format!("55719999901{i:02}");
+        let (_, sessao, _) = ctx.msg(NUMERO_A, &de).await?;
+        let sessao = sessao.context("sessão para restaurar")?;
+        sqlx::query("UPDATE portaria_sessoes SET estado = $2 WHERE id = $1")
+            .bind(sessao).bind(estado).execute(&ctx.pool).await?;
+        sqlx::query("UPDATE portaria_acoes SET tipo = $2 WHERE sessao_id = $1 AND estado = 'PENDENTE'")
+            .bind(sessao).bind(tipo).execute(&ctx.pool).await?;
+        let acao = ctx.reservar().await?.into_iter().find(|a| a.sessao_id == sessao)
+            .with_context(|| format!("ação {tipo} reservada"))?;
+        let wamid = ctx.wamid("eco_restaurar");
+        let resultado: String = sqlx::query_scalar("SELECT resultado FROM portaria_registrar_eco($1, $2, $3, NULL, 'text', NULL)")
+            .bind(NUMERO_A).bind(&wamid).bind(&de).fetch_one(&ctx.pool).await?;
+        ensure!(resultado == "HUMANO", "eco provisório para {tipo}");
+        ctx.concluir(acao.acao_id, "ENVIADA", Some(&wamid)).await?;
+        ensure!(ctx.estado(sessao).await? == esperado, "{tipo} restaura {esperado}");
+        ctx.encerrar(sessao).await?;
+    }
+    Ok(())
+}
+
 async fn cenario_reserva_cancela(ctx: &Ctx) -> Result<()> {
     let (_, sessao, _) = ctx.msg(NUMERO_A, "5571999990040").await?;
     let sessao = sessao.unwrap();
@@ -1167,6 +1194,31 @@ async fn cenario_horario(ctx: &Ctx) -> Result<()> {
 
 async fn cenario_expiracao(ctx: &Ctx) -> Result<()> {
     let pool = &ctx.pool;
+    // O corte deve considerar a hora da EXPIRADA mesmo quando a janela de expiração é menor que 24 h.
+    sqlx::query("UPDATE portaria_config SET sessao_expira_horas = 1 WHERE empresa_id = $1").bind(ctx.empresa_a).execute(pool).await?;
+    let de_corte = "5571999990086";
+    let (_, sessao_corte, _) = ctx.msg(NUMERO_A, de_corte).await?;
+    let sessao_corte = sessao_corte.context("sessão para testar corte após expiração")?;
+    ctx.eco(NUMERO_A, de_corte, None).await?;
+    sqlx::query("UPDATE portaria_sessoes SET ultima_entrada_em = now() - interval '2 hours', ultimo_humano_em = now() - interval '2 hours' WHERE id = $1").bind(sessao_corte).execute(pool).await?;
+    sqlx::query("SELECT * FROM portaria_expirar_sessoes()").execute(pool).await?;
+    ensure!(ctx.estado(sessao_corte).await? == "EXPIRADA", "sessão humana expira com limite de uma hora");
+    let (depois_corte, nova_corte, _) = ctx.msg(NUMERO_A, de_corte).await?;
+    ensure!(depois_corte == "NOVA_SESSAO" && nova_corte != Some(sessao_corte), "eco anterior à expiração não mantém a nova conversa humana com janela menor que 24 h");
+    ctx.encerrar(nova_corte.unwrap()).await?;
+
+    let de_eco_novo = "5571999990087";
+    let (_, sessao_eco_novo, _) = ctx.msg(NUMERO_A, de_eco_novo).await?;
+    let sessao_eco_novo = sessao_eco_novo.context("sessão para eco após expiração")?;
+    ctx.eco(NUMERO_A, de_eco_novo, None).await?;
+    sqlx::query("UPDATE portaria_sessoes SET ultima_entrada_em = now() - interval '2 hours', ultimo_humano_em = now() - interval '2 hours' WHERE id = $1").bind(sessao_eco_novo).execute(pool).await?;
+    sqlx::query("SELECT * FROM portaria_expirar_sessoes()").execute(pool).await?;
+    ctx.eco(NUMERO_A, de_eco_novo, None).await?;
+    let (eco_pos_expiracao, sessao_pos_expiracao, _) = ctx.msg(NUMERO_A, de_eco_novo).await?;
+    ensure!(eco_pos_expiracao == "HUMANO" && sessao_pos_expiracao != Some(sessao_eco_novo), "eco novo após expiração assume a nova conversa");
+    ctx.encerrar(sessao_pos_expiracao.unwrap()).await?;
+    sqlx::query("UPDATE portaria_config SET sessao_expira_horas = 24 WHERE empresa_id = $1").bind(ctx.empresa_a).execute(pool).await?;
+
     // Formulário parado: marca FORMULARIO_ABANDONADO + alerta, sem expirar ainda.
     let de = "5571999990080";
     let (sessao, _) = ctx.ate_formulario(de).await?;
