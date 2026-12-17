@@ -181,11 +181,14 @@ impl EdicaoNotaFiscalInput {
 }
 
 /// Acrescentar o arquivo que falta a uma nota (PDF ou XML) ou, com `substituir`, trocar o que ela
-/// já tem do mesmo tipo.
+/// já tem do mesmo tipo. `versao` é o `atualizado_em` que a tela mostrou: se outro computador
+/// mexeu na nota depois (trocou o mesmo arquivo, por exemplo), o pedido é recusado em vez de
+/// apagar um arquivo que este operador nem viu.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 pub struct ArquivoDaNotaInput {
     pub nota_id: i32,
+    pub versao: Option<String>,
     pub arquivo: ArquivoNotaInput,
     pub substituir: bool,
 }
@@ -1095,18 +1098,27 @@ pub struct AlvoArquivo {
     pub nota_id: i32,
     pub pasta: String,
     pub ja_tem: bool,
+    /// Versão da nota que a tela viu; conferida de novo dentro da transação.
+    pub versao: Option<String>,
 }
 
+const MSG_ARQUIVO_MUDOU: &str = "Esta nota foi alterada em outro computador (talvez o arquivo já \
+    tenha sido trocado). Feche, confira a nota e tente de novo. Nada foi salvo.";
+
+/// Confere a nota antes de subir o arquivo: existe, é da empresa e não mudou desde que a tela a
+/// mostrou (`versao`). A mesma conferência se repete com a nota travada, na transação.
 pub async fn alvo_do_arquivo(
     pool: &PgPool,
     empresa_id: i32,
     nota_id: i32,
     tipo: &str,
+    versao: Option<&str>,
 ) -> Result<AlvoArquivo, String> {
-    let linha: Option<(String, bool)> = sqlx::query_as(
+    let linha: Option<(String, bool, String)> = sqlx::query_as(
         "SELECT n.pasta, EXISTS (
                 SELECT 1 FROM notas_fiscais_arquivos a
-                WHERE a.nota_fiscal_id = n.id AND a.empresa_id = n.empresa_id AND a.tipo = $3)
+                WHERE a.nota_fiscal_id = n.id AND a.empresa_id = n.empresa_id AND a.tipo = $3),
+                to_char(n.atualizado_em AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
          FROM notas_fiscais n WHERE n.id = $1 AND n.empresa_id = $2",
     )
     .bind(nota_id)
@@ -1115,11 +1127,42 @@ pub async fn alvo_do_arquivo(
     .fetch_optional(pool)
     .await
     .map_err(|e| format!("Não foi possível conferir a nota: {e}"))?;
-    let (pasta, ja_tem) = linha.ok_or(MSG_NOTA_SUMIU)?;
+    let (pasta, ja_tem, atual) = linha.ok_or(MSG_NOTA_SUMIU)?;
+    if versao.is_some_and(|v| v != atual) {
+        return Err(MSG_ARQUIVO_MUDOU.into());
+    }
     Ok(AlvoArquivo {
         nota_id,
         pasta,
         ja_tem,
+        versao: versao.map(str::to_string),
+    })
+}
+
+/// O resultado da mescla do XML precisa passar pela mesma validação da edição: senão um XML de
+/// NFC-e sobre uma chave de NF-e digitada à mão (por exemplo) gravaria uma nota que a própria
+/// edição recusa depois.
+fn conferir_mescla(salva: &NotaSalva, campos: &CamposNota) -> Result<(), String> {
+    let entrada = NovaNotaFiscalInput {
+        equipamento_id: salva.equipamento_id,
+        cliente_id: salva.cliente_id,
+        tipo_documento: Some(campos.tipo_documento.clone()),
+        numero: campos.numero.clone(),
+        serie: campos.serie.clone(),
+        chave_acesso: campos.chave_acesso.clone(),
+        valor_total: campos.valor_total.as_deref().and_then(|v| v.parse().ok()),
+        data_emissao: campos.data_emissao.clone(),
+        emitente_nome: campos.emitente_nome.clone(),
+        emitente_documento: campos.emitente_documento.clone(),
+        observacao: salva.observacao.clone(),
+        arquivos: Vec::new(),
+    };
+    validar_nota(&entrada).map(|_| ()).map_err(|erro| {
+        format!(
+            "Com este XML a nota ficaria inconsistente: {erro} Os campos digitados à mão são \
+             mantidos ao trocar o XML; corrija-os em \"Editar nota\" (apague a chave, por exemplo, \
+             para o XML preenchê-la) e tente de novo. Nada foi salvo."
+        )
     })
 }
 
@@ -1177,6 +1220,9 @@ pub async fn acrescentar_arquivo_com<A: ArmazenamentoNotas>(
             .await
             .map_err(falha)?
             .ok_or(MSG_NOTA_SUMIU)?;
+        if alvo.versao.as_deref().is_some_and(|v| v != salva.versao) {
+            return Err(MSG_ARQUIVO_MUDOU.to_string());
+        }
         let antigo: Option<String> = if substituir {
             sqlx::query_scalar(
                 "DELETE FROM notas_fiscais_arquivos
@@ -1212,6 +1258,7 @@ pub async fn acrescentar_arquivo_com<A: ArmazenamentoNotas>(
         match xml {
             Some(xml) => {
                 let mescla = mesclar_xml(&salva.campos(), &salva.campos_do_xml, xml);
+                conferir_mescla(&salva, &mescla.campos)?;
                 gravar_campos(&mut tx, empresa_id, alvo.nota_id, &mescla.campos, &mescla.campos_do_xml)
                     .await
                     .map_err(falha)?;
@@ -1356,7 +1403,14 @@ pub async fn acrescentar_arquivo_nota_fiscal(
     let pool = pool().await?;
     let empresa_id = require_active_session_company_id(&pool).await?;
     let arquivo = validar_arquivo(&input.arquivo)?;
-    let alvo = alvo_do_arquivo(&pool, empresa_id, input.nota_id, arquivo.tipo).await?;
+    let alvo = alvo_do_arquivo(
+        &pool,
+        empresa_id,
+        input.nota_id,
+        arquivo.tipo,
+        input.versao.as_deref(),
+    )
+    .await?;
     let mut avisos = Vec::new();
     let xml = if arquivo.tipo == "XML" {
         match ler_xml_em_segundo_plano(arquivo.bytes.clone()).await {

@@ -1652,6 +1652,8 @@ export interface EdicaoNotaFiscalInput extends Omit<NovaNotaFiscalInput, "arquiv
 /** Acrescentar o PDF/XML que falta ou trocar o existente (Rust: `acrescentar_arquivo_nota_fiscal`). */
 export interface ArquivoDaNotaInput {
   nota_id: number;
+  /** `atualizado_em` que a tela mostrou: se a nota mudou depois, o backend recusa (não troca às cegas). */
+  versao: string | null;
   arquivo: { nome: string; conteudo_base64: string };
   substituir: boolean;
 }

@@ -673,6 +673,7 @@ fn alvo(ja_tem: bool) -> AlvoArquivo {
         nota_id: 1,
         pasta: pasta_nova(),
         ja_tem,
+        versao: None,
     }
 }
 
@@ -1052,7 +1053,7 @@ async fn nota_so_com_pdf_recebe_o_xml_e_depois_troca_o_xml_sem_perder_o_editado(
 
     // Acrescenta o XML: preenche os vazios, mantém o valor digitado e avisa.
     let xml = validar_arquivo(&arquivo("nf.xml", NFE_400)).unwrap();
-    let alvo = alvo_do_arquivo(&pool, empresa_id, id, "XML").await.unwrap();
+    let alvo = alvo_do_arquivo(&pool, empresa_id, id, "XML", None).await.unwrap();
     assert!(!alvo.ja_tem);
     let feito = acrescentar_arquivo_com(&memoria, &pool, empresa_id, &alvo, xml, false, Some(&campos_do(NFE_400)))
         .await
@@ -1075,7 +1076,7 @@ async fn nota_so_com_pdf_recebe_o_xml_e_depois_troca_o_xml_sem_perder_o_editado(
     assert_eq!(pastas, 1);
 
     // Mandar outro XML sem "trocar" é recusado.
-    let alvo = alvo_do_arquivo(&pool, empresa_id, id, "XML").await.unwrap();
+    let alvo = alvo_do_arquivo(&pool, empresa_id, id, "XML", None).await.unwrap();
     assert!(alvo.ja_tem);
 
     // Edita o emitente à mão: ele sai de campos_do_xml.
@@ -1177,7 +1178,7 @@ async fn editar_troca_vinculos_e_recusa_chave_de_outra_nota_e_empresa_alheia() {
 
     // Outra empresa não edita nem acrescenta arquivo.
     assert!(editar_com(&pool, alheia, primeira, &com_os, None).await.is_err());
-    assert!(alvo_do_arquivo(&pool, alheia, primeira, "XML").await.is_err());
+    assert!(alvo_do_arquivo(&pool, alheia, primeira, "XML", None).await.is_err());
     limpar(&pool, &[empresa_id, alheia]).await;
 }
 
@@ -1359,4 +1360,119 @@ async fn nota_de_cnpj_alfanumerico_e_gravada_e_achada_pela_busca() {
         assert!(recusada.is_err(), "{valor}");
     }
     limpar(&pool, &[empresa_id]).await;
+}
+
+// ─── Revisão do PR: troca às cegas e mescla inconsistente ──────────────────
+
+#[tokio::test]
+async fn trocar_arquivo_com_versao_velha_nao_apaga_a_troca_do_outro_computador() {
+    let Some((pool, empresa_id, _, _)) = banco_de_teste().await else {
+        return;
+    };
+    let memoria = ArmazenamentoEmMemoria::default();
+    let nota = validar_nota(&entrada_valida()).unwrap();
+    let id = anexar_com(
+        &memoria,
+        &pool,
+        empresa_id,
+        None,
+        &nota,
+        validar_arquivos(&[arquivo("nf.pdf", PDF)]).unwrap(),
+    )
+    .await
+    .unwrap();
+    let vista = nota_lida(&pool, empresa_id, id).await.atualizado_em.unwrap();
+    // Os dois computadores abrem "Trocar PDF" vendo a mesma versão.
+    let alvo_1 = alvo_do_arquivo(&pool, empresa_id, id, "PDF", Some(&vista)).await.unwrap();
+    let alvo_2 = alvo_do_arquivo(&pool, empresa_id, id, "PDF", Some(&vista)).await.unwrap();
+    let pdf_1 = validar_arquivo(&arquivo("troca-1.pdf", PDF)).unwrap();
+    acrescentar_arquivo_com(&memoria, &pool, empresa_id, &alvo_1, pdf_1, true, None)
+        .await
+        .unwrap();
+    // O segundo chega depois: recusado, e a troca do primeiro fica (no banco e no armazenamento).
+    let pdf_2 = validar_arquivo(&arquivo("troca-2.pdf", PDF)).unwrap();
+    let erro = acrescentar_arquivo_com(&memoria, &pool, empresa_id, &alvo_2, pdf_2, true, None)
+        .await
+        .unwrap_err();
+    assert!(erro.contains("outro computador"), "{erro}");
+    let lida = nota_lida(&pool, empresa_id, id).await;
+    assert_eq!(lida.arquivos.0.len(), 1);
+    assert_eq!(lida.arquivos.0[0].nome_original, "troca-1.pdf");
+    assert_eq!(memoria.caminhos().len(), 1, "o envio recusado sai do armazenamento");
+    // Pedido novo com a versão velha nem sobe o arquivo.
+    let erro = alvo_do_arquivo(&pool, empresa_id, id, "PDF", Some(&vista)).await.unwrap_err();
+    assert!(erro.contains("outro computador"), "{erro}");
+    // Com a versão atual, passa.
+    let atual = lida.atualizado_em.unwrap();
+    assert!(alvo_do_arquivo(&pool, empresa_id, id, "PDF", Some(&atual)).await.is_ok());
+    limpar(&pool, &[empresa_id]).await;
+}
+
+#[tokio::test]
+async fn xml_que_deixaria_a_nota_inconsistente_e_recusado_sem_gravar() {
+    let Some((pool, empresa_id, _, _)) = banco_de_teste().await else {
+        return;
+    };
+    let memoria = ArmazenamentoEmMemoria::default();
+    // NF-e digitada à mão com chave de modelo 55; chega o XML de uma NFC-e (modelo 65).
+    let nota = validar_nota(&entrada_valida()).unwrap();
+    let id = anexar_com(
+        &memoria,
+        &pool,
+        empresa_id,
+        None,
+        &nota,
+        validar_arquivos(&[arquivo("nf.pdf", PDF)]).unwrap(),
+    )
+    .await
+    .unwrap();
+    let alvo = alvo_do_arquivo(&pool, empresa_id, id, "XML", None).await.unwrap();
+    let xml = validar_arquivo(&arquivo("nfce.xml", NFCE)).unwrap();
+    let erro = acrescentar_arquivo_com(&memoria, &pool, empresa_id, &alvo, xml, false, Some(&campos_do(NFCE)))
+        .await
+        .unwrap_err();
+    assert!(erro.contains("inconsistente") && erro.contains("Editar nota"), "{erro}");
+    let lida = nota_lida(&pool, empresa_id, id).await;
+    assert_eq!(lida.tipo_documento, "NFE");
+    assert_eq!(lida.chave_acesso.as_deref(), Some(CHAVE));
+    assert_eq!(lida.arquivos.0.len(), 1, "o XML não entrou");
+    assert_eq!(memoria.caminhos().len(), 1, "o XML enviado sai do armazenamento");
+    // Apagando a chave pela edição, o mesmo XML entra e preenche a chave da NFC-e.
+    let sem_chave = validar_nota(&NovaNotaFiscalInput { chave_acesso: None, ..entrada_valida() }).unwrap();
+    let versao = lida.atualizado_em;
+    editar_com(&pool, empresa_id, id, &sem_chave, versao.as_deref()).await.unwrap();
+    let xml = validar_arquivo(&arquivo("nfce.xml", NFCE)).unwrap();
+    acrescentar_arquivo_com(&memoria, &pool, empresa_id, &alvo, xml, false, Some(&campos_do(NFCE)))
+        .await
+        .unwrap();
+    let lida = nota_lida(&pool, empresa_id, id).await;
+    assert_eq!(lida.tipo_documento, "NFCE");
+    assert_eq!(lida.chave_acesso.as_deref(), Some(CHAVE_NFCE));
+    limpar(&pool, &[empresa_id]).await;
+}
+
+#[test]
+fn mescla_e_conferida_como_a_edicao() {
+    let salva = |chave: Option<&str>| NotaSalva {
+        tipo_documento: "NFE".into(),
+        numero: Some("1".into()),
+        serie: None,
+        chave_acesso: chave.map(str::to_string),
+        valor_total: Some("10.00".into()),
+        data_emissao: None,
+        emitente_nome: None,
+        emitente_documento: None,
+        equipamento_id: None,
+        cliente_id: None,
+        observacao: None,
+        campos_do_xml: Vec::new(),
+        versao: String::new(),
+    };
+    let com_chave_manual = salva(Some(CHAVE));
+    let mescla = mesclar_xml(&com_chave_manual.campos(), &[], &campos_do(NFCE));
+    assert_eq!(mescla.campos.tipo_documento, "NFCE");
+    assert!(conferir_mescla(&com_chave_manual, &mescla.campos).is_err());
+    let sem_chave = salva(None);
+    let mescla = mesclar_xml(&sem_chave.campos(), &[], &campos_do(NFCE));
+    assert!(conferir_mescla(&sem_chave, &mescla.campos).is_ok());
 }

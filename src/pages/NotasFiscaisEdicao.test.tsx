@@ -122,6 +122,7 @@ describe("acrescentar e trocar arquivo", () => {
     await waitFor(() => expect(mocks.db.acrescentarArquivoNotaFiscal).toHaveBeenCalledTimes(1));
     expect(mocks.db.acrescentarArquivoNotaFiscal).toHaveBeenCalledWith({
       nota_id: 7,
+      versao: VERSAO,
       substituir: false,
       arquivo: { nome: "nf.xml", conteudo_base64: btoa("<nfeProc/>") },
     });
@@ -151,7 +152,7 @@ describe("acrescentar e trocar arquivo", () => {
 
     await userEvent.upload(seletor, new File(["<nfeProc/>"], "nfce-v2.xml", { type: "text/xml" }));
     await userEvent.click(within(dialogo).getByRole("button", { name: "Trocar XML" }));
-    await waitFor(() => expect(mocks.db.acrescentarArquivoNotaFiscal).toHaveBeenCalledWith(expect.objectContaining({ nota_id: 8, substituir: true })));
+    await waitFor(() => expect(mocks.db.acrescentarArquivoNotaFiscal).toHaveBeenCalledWith(expect.objectContaining({ nota_id: 8, versao: comXml.atualizado_em, substituir: true })));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 

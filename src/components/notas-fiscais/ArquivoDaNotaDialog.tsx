@@ -81,6 +81,7 @@ export function ArquivoDaNotaDialog({ alvo, onOpenChange, onEnviar }: ArquivoDaN
     try {
       const resultado = await onEnviar({
         nota_id: nota.id,
+        versao: nota.atualizado_em,
         substituir,
         arquivo: { nome: arquivo.name, conteudo_base64: await arquivoEmBase64(arquivo) },
       });

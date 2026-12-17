@@ -89,6 +89,12 @@ e a tela avisa.
 
 A edição leva `versao` (o `atualizado_em` que a tela mostrou). Se outro computador mudou a nota
 depois, a edição é recusada ("Esta nota foi alterada em outro computador…") em vez de sobrescrever.
+"Acrescentar/Trocar PDF ou XML" leva a mesma `versao`, conferida antes do envio e de novo com a nota
+travada: se dois computadores trocam o mesmo arquivo, o segundo é recusado em vez de apagar a troca
+que o primeiro acabou de fazer (e que ele nem viu). E o resultado da mescla do XML passa pela mesma
+validação da edição antes de gravar: se o XML deixaria a nota inconsistente (XML de NFC-e sobre uma
+chave de NF-e digitada à mão, por exemplo), nada é gravado e a tela diz o que corrigir em "Editar
+nota".
 A vinculação segue a regra do anexo: com OS e sem cliente, usa o cliente da OS; OS ou cliente de
 outra empresa e chave de outra nota da empresa são recusados.
 
