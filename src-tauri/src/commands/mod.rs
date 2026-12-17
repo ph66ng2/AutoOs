@@ -19,6 +19,7 @@ pub mod cofre_passagem;
 pub mod pin_banco;
 pub mod equipamentos;
 pub mod equipamento_imagens;
+pub mod fotos_storage;
 pub mod photo_server;
 pub mod photo_tunnel;
 pub mod clientes;

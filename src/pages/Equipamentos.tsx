@@ -2963,7 +2963,8 @@ export default function Equipamentos() {
   async function exportarImagemEquipamento(imagem: EquipamentoImagemDraft) {
     try {
       const caminho = await invoke<string>("salvar_imagem_equipamento", {
-        storagePath: imagem.storage_path,
+        // A prévia é sempre a data URI (foto nova do Storage ou antiga do banco).
+        storagePath: imagem.preview_url,
         fileName: imagem.filename,
         mimeType: imagem.mime_type,
       });

@@ -523,6 +523,11 @@ pub struct EquipamentoImagemRow {
     pub storage_path: String,
     pub criado_em: Option<String>,
     pub atualizado_em: Option<String>,
+    /// Data URI pronta para `<img>`/PDF quando a foto está no Storage (`storage_path` é o
+    /// caminho no bucket). `None` em foto antiga (o próprio `storage_path` já é a data URI) ou
+    /// quando o Storage não respondeu.
+    #[sqlx(default)]
+    pub url_exibicao: Option<String>,
 }
 
 /// Cliente completo retornado ao frontend (PF/PJ).

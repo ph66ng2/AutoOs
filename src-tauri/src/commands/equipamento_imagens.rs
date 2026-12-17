@@ -5,9 +5,14 @@ use crate::commands::auth::{
 use crate::commands::types::{
     EquipamentoImagemInput, EquipamentoImagemRow, EQUIPAMENTO_IMAGEM_SELECT,
 };
+use crate::commands::fotos_storage::{
+    apagar_em_segundo_plano, eh_caminho_storage, preencher_exibicao, preparar_para_gravar,
+    ClienteFotos, FotoPreparada,
+};
 use crate::db::get_pool;
 use reqwest::Client;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
+use std::collections::HashSet;
 use keyring::Entry;
 use tracing::{debug, error, info, instrument};
 
@@ -242,7 +247,107 @@ pub async fn listar_imagens_equipamento(
     let pool = get_pool().await.map_err(|e| e.to_string())?;
 
     let empresa_id = require_active_session_company_id_without_touch(&pool).await?;
-    listar_imagens_da_empresa(&pool, equipamento_id, empresa_id).await
+    let mut imagens = listar_imagens_da_empresa(&pool, equipamento_id, empresa_id).await?;
+    preencher_exibicao(&pool, empresa_id, &mut imagens).await;
+    Ok(imagens)
+}
+
+/// SHA-256 do `storage_path` de cada foto já gravada no equipamento. Uma foto antiga que volta
+/// igual da tela (data URI) é reconhecida e mantida, sem ser migrada sozinha.
+async fn hashes_das_fotos_gravadas(
+    pool: &PgPool,
+    equipamento_id: i32,
+    empresa_id: i32,
+) -> Result<HashSet<String>, String> {
+    let consulta = format!(
+        "SELECT encode(sha256(convert_to(storage_path, 'UTF8')), 'hex')
+         FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"
+    );
+    let hashes: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(consulta))
+        .bind(equipamento_id)
+        .bind(empresa_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            error!(
+                "Erro ao ler fotos gravadas do equipamento {}: {}",
+                equipamento_id, e
+            );
+            super::operator_errors::mapear_erro_sql(e)
+        })?;
+    Ok(hashes.into_iter().collect())
+}
+
+/// Garante que o equipamento é da empresa antes de enviar qualquer arquivo ao Storage.
+async fn equipamento_da_empresa(
+    pool: &PgPool,
+    equipamento_id: i32,
+    empresa_id: i32,
+) -> Result<(), String> {
+    let existe: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM equipamentos WHERE id = $1 AND empresa_id = $2)",
+    )
+    .bind(equipamento_id)
+    .bind(empresa_id)
+    .fetch_one(pool)
+    .await
+    .map_err(super::operator_errors::mapear_erro_sql)?;
+    if existe {
+        Ok(())
+    } else {
+        Err("Equipamento não encontrado ou não pertence à empresa ativa".to_string())
+    }
+}
+
+/// Envia ao Storage as fotos novas (data URI) antes da transação, para não segurar o bloqueio do
+/// equipamento durante a rede. Em erro, apaga o que já tinha subido.
+async fn preparar_fotos(
+    pool: &PgPool,
+    empresa_id: i32,
+    equipamento_id: i32,
+    caminhos: Vec<String>,
+) -> Result<Vec<FotoPreparada>, String> {
+    if caminhos.iter().any(String::is_empty) {
+        return Err("Imagem sem storage_path informado".to_string());
+    }
+    equipamento_da_empresa(pool, equipamento_id, empresa_id).await?;
+    let existentes = hashes_das_fotos_gravadas(pool, equipamento_id, empresa_id).await?;
+    let cliente = ClienteFotos::do_ambiente();
+    let mut preparadas: Vec<FotoPreparada> = Vec::with_capacity(caminhos.len());
+    for caminho in caminhos {
+        match preparar_para_gravar(
+            cliente.as_ref(),
+            pool,
+            empresa_id,
+            equipamento_id,
+            caminho,
+            &existentes,
+        )
+        .await
+        {
+            Ok(foto) => preparadas.push(foto),
+            Err(erro) => {
+                descartar_enviadas(pool, empresa_id, equipamento_id, &preparadas);
+                return Err(erro);
+            }
+        }
+    }
+    Ok(preparadas)
+}
+
+/// Apaga do Storage, em segundo plano, o que subiu para uma gravação que não se concretizou.
+fn descartar_enviadas(
+    pool: &PgPool,
+    empresa_id: i32,
+    equipamento_id: i32,
+    fotos: &[FotoPreparada],
+) {
+    let enviadas: Vec<String> = fotos
+        .iter()
+        .filter(|foto| foto.enviada)
+        .map(|foto| foto.storage_path.clone())
+        .collect();
+    apagar_em_segundo_plano(pool.clone(), empresa_id, equipamento_id, enviadas);
 }
 
 // Fotos antigas podem não ter empresa gravada. Nesse caso vale a empresa da OS.
@@ -287,6 +392,57 @@ pub async fn substituir_imagens_equipamento(
 
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = require_active_session_company_id(&pool).await?;
+    let preparadas = preparar_fotos(
+        &pool,
+        empresa_id,
+        equipamento_id,
+        imagens
+            .iter()
+            .map(|imagem| imagem.storage_path.clone())
+            .collect(),
+    )
+    .await?;
+
+    let resultado = substituir_no_banco(
+        &pool,
+        equipamento_id,
+        empresa_id,
+        imagens,
+        &preparadas,
+        expected_image_ids,
+    )
+    .await;
+    match resultado {
+        Ok((mut salvas, anteriores)) => {
+            let atuais: HashSet<&str> = salvas
+                .iter()
+                .map(|foto| foto.storage_path.as_str())
+                .collect();
+            let removidas: Vec<String> = anteriores
+                .into_iter()
+                .filter(|caminho| !atuais.contains(caminho.as_str()))
+                .collect();
+            apagar_em_segundo_plano(pool.clone(), empresa_id, equipamento_id, removidas);
+            preencher_exibicao(&pool, empresa_id, &mut salvas).await;
+            Ok(salvas)
+        }
+        Err(erro) => {
+            descartar_enviadas(&pool, empresa_id, equipamento_id, &preparadas);
+            Err(erro)
+        }
+    }
+}
+
+/// Transação da troca do conjunto de fotos. Devolve as fotos salvas e os caminhos do Storage
+/// que existiam antes (para limpar os que saíram).
+async fn substituir_no_banco(
+    pool: &PgPool,
+    equipamento_id: i32,
+    empresa_id: i32,
+    imagens: Vec<EquipamentoImagemInput>,
+    preparadas: &[FotoPreparada],
+    expected_image_ids: Vec<i32>,
+) -> Result<(Vec<EquipamentoImagemRow>, Vec<String>), String> {
     let mut tx = pool.begin().await.map_err(|e| {
         error!("Erro ao iniciar transação de imagens: {}", e);
         super::operator_errors::mapear_erro_sql(e)
@@ -317,12 +473,13 @@ pub async fn substituir_imagens_equipamento(
     }
 
     let consulta = format!(
-        "DELETE FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}"
+        "DELETE FROM equipamento_imagens WHERE equipamento_id = $1 AND {IMAGEM_DA_EMPRESA}
+         RETURNING storage_path"
     );
-    sqlx::query(sqlx::AssertSqlSafe(consulta))
+    let anteriores: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(consulta))
         .bind(equipamento_id)
         .bind(empresa_id)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| {
             error!(
@@ -331,11 +488,12 @@ pub async fn substituir_imagens_equipamento(
             );
             super::operator_errors::mapear_erro_sql(e)
         })?;
+    let anteriores: Vec<String> = anteriores
+        .into_iter()
+        .filter(|caminho| eh_caminho_storage(caminho))
+        .collect();
 
-    for (index, imagem) in imagens.into_iter().enumerate() {
-        if imagem.storage_path.is_empty() {
-            return Err("Imagem sem storage_path informado".to_string());
-        }
+    for (index, (imagem, foto)) in imagens.into_iter().zip(preparadas).enumerate() {
 
         let categoria = normalize_category(&imagem.categoria)?;
         let filename = sanitize_filename(&imagem.filename)?;
@@ -343,7 +501,7 @@ pub async fn substituir_imagens_equipamento(
         let largura = validate_dimension(imagem.largura, "Largura da imagem")?;
         let altura = validate_dimension(imagem.altura, "Altura da imagem")?;
         let observacao = normalize_optional_text(imagem.observacao.as_deref());
-        let tamanho_bytes = imagem.tamanho_bytes.unwrap_or(0);
+        let tamanho_bytes = foto.tamanho_bytes.or(imagem.tamanho_bytes).unwrap_or(0);
         let ordem = i32::try_from(index).map_err(|_| "Ordem de imagem inválida".to_string())?;
 
         sqlx::query(
@@ -364,7 +522,7 @@ pub async fn substituir_imagens_equipamento(
         .bind(altura)
         .bind(ordem)
         .bind(observacao)
-        .bind(imagem.storage_path)
+        .bind(&foto.storage_path)
         .bind(empresa_id)
         .execute(&mut *tx)
         .await
@@ -384,7 +542,7 @@ pub async fn substituir_imagens_equipamento(
     })?;
 
     info!("Imagens do equipamento {} atualizadas", equipamento_id);
-    Ok(imagens)
+    Ok((imagens, anteriores))
 }
 
 pub async fn adicionar_imagem_equipamento_raw(
@@ -397,11 +555,45 @@ pub async fn adicionar_imagem_equipamento_raw(
     observacao: Option<String>,
     empresa_id: i32,
 ) -> Result<EquipamentoImagemRow, String> {
-    if storage_path.is_empty() {
-        return Err("Imagem sem storage_path informado".to_string());
-    }
-
     let pool = get_pool().await.map_err(|e| e.to_string())?;
+    let preparadas = preparar_fotos(&pool, empresa_id, equipamento_id, vec![storage_path]).await?;
+    let foto = &preparadas[0];
+    let resultado = inserir_foto_do_celular(
+        &pool,
+        equipamento_id,
+        categoria,
+        filename,
+        mime_type,
+        foto.storage_path.clone(),
+        foto.tamanho_bytes.unwrap_or(tamanho_bytes),
+        observacao,
+        empresa_id,
+    )
+    .await;
+    match resultado {
+        Ok(mut row) => {
+            preencher_exibicao(&pool, empresa_id, std::slice::from_mut(&mut row)).await;
+            Ok(row)
+        }
+        Err(erro) => {
+            descartar_enviadas(&pool, empresa_id, equipamento_id, &preparadas);
+            Err(erro)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn inserir_foto_do_celular(
+    pool: &PgPool,
+    equipamento_id: i32,
+    categoria: String,
+    filename: String,
+    mime_type: String,
+    storage_path: String,
+    tamanho_bytes: i32,
+    observacao: Option<String>,
+    empresa_id: i32,
+) -> Result<EquipamentoImagemRow, String> {
     let mut tx = pool.begin().await.map_err(|e| {
         error!("Erro ao iniciar transação para adicionar imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
@@ -499,26 +691,31 @@ pub async fn remover_imagem_equipamento(imagem_id: i32) -> Result<(), String> {
     let equipamento_id = equipamento_id.ok_or_else(|| "Imagem não encontrada".to_string())?;
     lock_equipment_for_update(&mut *tx, equipamento_id, Some(empresa_id)).await?;
 
-    let consulta = format!("DELETE FROM equipamento_imagens WHERE id = $1 AND {IMAGEM_DA_EMPRESA}");
-    let result = sqlx::query(sqlx::AssertSqlSafe(consulta))
+    let consulta = format!(
+        "DELETE FROM equipamento_imagens WHERE id = $1 AND {IMAGEM_DA_EMPRESA} RETURNING storage_path"
+    );
+    let removida: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(consulta))
         .bind(imagem_id)
         .bind(empresa_id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
             error!("Erro ao remover imagem {}: {}", imagem_id, e);
             super::operator_errors::mapear_erro_sql(e)
         })?;
 
-    if result.rows_affected() == 0 {
+    let Some(removida) = removida else {
         return Err("Imagem não encontrada".to_string());
-    }
+    };
 
     tx.commit().await.map_err(|e| {
         error!("Erro ao concluir remoção de imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
     })?;
 
+    if eh_caminho_storage(&removida) {
+        apagar_em_segundo_plano(pool.clone(), empresa_id, equipamento_id, vec![removida]);
+    }
     info!("Imagem {} removida com sucesso", imagem_id);
     Ok(())
 }
@@ -533,6 +730,32 @@ pub async fn adicionar_imagem_equipamento(
 
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let empresa_id = require_active_session_company_id(&pool).await?;
+    let preparadas = preparar_fotos(
+        &pool,
+        empresa_id,
+        equipamento_id,
+        vec![imagem.storage_path.clone()],
+    )
+    .await?;
+    match inserir_imagem_avulsa(&pool, equipamento_id, empresa_id, imagem, &preparadas[0]).await {
+        Ok(mut row) => {
+            preencher_exibicao(&pool, empresa_id, std::slice::from_mut(&mut row)).await;
+            Ok(row)
+        }
+        Err(erro) => {
+            descartar_enviadas(&pool, empresa_id, equipamento_id, &preparadas);
+            Err(erro)
+        }
+    }
+}
+
+async fn inserir_imagem_avulsa(
+    pool: &PgPool,
+    equipamento_id: i32,
+    empresa_id: i32,
+    imagem: EquipamentoImagemInput,
+    foto: &FotoPreparada,
+) -> Result<EquipamentoImagemRow, String> {
     let mut tx = pool.begin().await.map_err(|e| {
         error!("Erro ao iniciar transação para adicionar imagem: {}", e);
         super::operator_errors::mapear_erro_sql(e)
@@ -562,17 +785,13 @@ pub async fn adicionar_imagem_equipamento(
         ));
     }
 
-    if imagem.storage_path.is_empty() {
-        return Err("Imagem sem storage_path informado".to_string());
-    }
-
     let categoria = normalize_category(&imagem.categoria)?;
     let filename = sanitize_filename(&imagem.filename)?;
     let mime_type = normalize_mime_type(&imagem.mime_type)?;
     let largura = validate_dimension(imagem.largura, "Largura da imagem")?;
     let altura = validate_dimension(imagem.altura, "Altura da imagem")?;
     let observacao = normalize_optional_text(imagem.observacao.as_deref());
-    let tamanho_bytes = imagem.tamanho_bytes.unwrap_or(0);
+    let tamanho_bytes = foto.tamanho_bytes.or(imagem.tamanho_bytes).unwrap_or(0);
     let ordem = imagem
         .ordem
         .unwrap_or(count.0 as i32);
@@ -594,7 +813,7 @@ pub async fn adicionar_imagem_equipamento(
         .bind(altura)
         .bind(ordem)
         .bind(observacao)
-        .bind(&imagem.storage_path)
+        .bind(&foto.storage_path)
         .bind(empresa_id)
         .fetch_one(&mut *tx)
         .await

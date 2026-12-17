@@ -14,6 +14,7 @@ type RpcCall = { name: string; args: Record<string, unknown> };
 let handler: Handler;
 let rpcCalls: RpcCall[];
 let externalCalls: string[];
+let signCalls: Array<Record<string, unknown>>;
 let rpcResponses: Record<string, (args: Record<string, unknown>) => { status?: number; body: unknown }>;
 
 function mockResponse(body: unknown, status = 200) {
@@ -39,6 +40,7 @@ beforeAll(async () => {
 beforeEach(() => {
   rpcCalls = [];
   externalCalls = [];
+  signCalls = [];
   rpcResponses = {
     consumir_limite_status_publico: () => ({ body: true }),
     portal_documentos_atendimento: () => ({ body: [] }),
@@ -62,6 +64,11 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+    if (url.origin === SUPABASE_URL && url.pathname === "/storage/v1/object/sign/equipamento-imagens") {
+      signCalls.push(body);
+      const paths = (body.paths as string[]) ?? [];
+      return mockResponse(paths.map((path) => ({ path, signedURL: `/object/sign/equipamento-imagens/${path}?token=t-${path}`, error: null })));
+    }
     if (url.origin === SUPABASE_URL && url.pathname.startsWith("/rest/v1/rpc/")) {
       const name = url.pathname.replace("/rest/v1/rpc/", "");
       rpcCalls.push({ name, args: body });
@@ -209,7 +216,7 @@ describe("portal-cliente: sessão e orçamento", () => {
     expect(body).toEqual({ erro: "Confira o telefone ou o e-mail informado.", codigo: "CONTATO_INVALIDO" });
   });
 
-  it("no detalhe, fotos ganham url absoluta e perdem o caminho", async () => {
+  it("no detalhe, fotos do bucket privado ganham url assinada e perdem o caminho", async () => {
     rpcResponses.portal_detalhe_atendimento = () => ({
       body: {
         id: 28, status: "PRONTO", equipamento: "Impressora Zebra",
@@ -225,19 +232,52 @@ describe("portal-cliente: sessão e orçamento", () => {
           { id: 5, categoria: "ENTRADA", caminho: "http://inseguro.invalid/x.jpg", largura: 1, altura: 1 },
           { id: 6, categoria: "ENTRADA", caminho: "javascript:alert(1)", largura: 1, altura: 1 },
           { id: 7, categoria: "ENTRADA", caminho: null, largura: 1, altura: 1 },
+          { id: 11, categoria: "ENTRADA", caminho: "equipamento-imagens/1/29/outra-os.jpg", largura: 1, altura: 1 },
+          { id: 12, categoria: "ENTRADA", caminho: "portal-documentos/1/28/ORCAMENTO/1/x.pdf", largura: 1, altura: 1 },
+          { id: 13, categoria: "ENTRADA", caminho: "equipamento-imagens/1/28/../../2/28/x.jpg", largura: 1, altura: 1 },
         ],
       },
     });
     const { body } = await call({ acao: "detalhe", sessao: SESSION, equipamentoId: 28 });
     const fotos = body.fotos as Array<Record<string, unknown>>;
+    const assinada = (path: string) => `${SUPABASE_URL}/storage/v1/object/sign/equipamento-imagens/${path}?token=t-${path}`;
     expect(fotos).toEqual([
-      { id: 1, categoria: "ENTRADA", url: `${SUPABASE_URL}/storage/v1/object/public/equipamento-imagens/1/28/10.jpg`, largura: 640, altura: 480 },
-      { id: 2, categoria: "VERIFICACAO", url: `${SUPABASE_URL}/storage/v1/object/public/equipamento-imagens/1/28/11.png`, largura: null, altura: null },
-      { id: 3, categoria: "SAIDA", url: `${SUPABASE_URL}/storage/v1/object/public/equipamento-imagens/1/28/12.jpg`, largura: 800, altura: 600 },
+      { id: 1, categoria: "ENTRADA", url: assinada("1/28/10.jpg"), largura: 640, altura: 480 },
+      { id: 2, categoria: "VERIFICACAO", url: assinada("1/28/11.png"), largura: null, altura: null },
+      { id: 3, categoria: "SAIDA", url: assinada("1/28/12.jpg"), largura: 800, altura: 600 },
     ]);
+    // Só caminhos desta OS no bucket de fotos chegam a ser assinados.
+    expect(signCalls).toEqual([{ expiresIn: 3600, paths: ["1/28/10.jpg", "1/28/11.png", "1/28/12.jpg"] }]);
     expect(JSON.stringify(body)).not.toContain("caminho");
+    expect(JSON.stringify(body)).not.toContain("/object/public/");
     expect(body.defeitoRelatado).toBe("Não imprime");
     expect(body.valores).toEqual({ orcamento: 120, final: null, atual: 120 });
+  });
+
+  it("falha ao assinar as fotos não derruba o detalhe", async () => {
+    rpcResponses.portal_detalhe_atendimento = () => ({
+      body: { id: 28, status: "PRONTO", equipamento: "Impressora Zebra", fotos: [
+        { id: 1, categoria: "ENTRADA", caminho: "equipamento-imagens/1/28/10.jpg", largura: 640, altura: 480 },
+      ] },
+    });
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.startsWith("/storage/")) return mockResponse({ message: "falhou" }, 500);
+      return original(input, init);
+    }));
+    const { response, body } = await call({ acao: "detalhe", sessao: SESSION, equipamentoId: 28 });
+    expect(response.status).toBe(200);
+    expect(body.fotos).toEqual([]);
+  });
+
+  it("detalhe só com fotos antigas (data URI, filtradas no banco) não chama o Storage", async () => {
+    rpcResponses.portal_detalhe_atendimento = () => ({
+      body: { id: 28, status: "PRONTO", equipamento: "Impressora Zebra", fotos: [] },
+    });
+    const { body } = await call({ acao: "detalhe", sessao: SESSION, equipamentoId: 28 });
+    expect(body.fotos).toEqual([]);
+    expect(signCalls).toEqual([]);
   });
 
   it("detalhe sem fotos (função antiga) continua funcionando", async () => {
