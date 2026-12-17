@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { argSegundoPlano } from "@/lib/ao-vivo";
 import { useAtualizacaoAoVivo, useDestaquesAoVivo } from "@/hooks/useAtualizacaoAoVivo";
 import { db } from "@/lib/db";
+import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import type { Cliente, NotaFiscal, NovaNotaFiscalInput } from "@/types";
 
 export interface UseNotasFiscaisParams {
@@ -30,6 +31,11 @@ function mensagem(err: unknown, padrao: string): string {
  * mutações que recarregam e recarga silenciosa quando outro computador muda `notas_fiscais`.
  */
 export function useNotasFiscais(params: UseNotasFiscaisParams = {}) {
+  const { status } = useSensitiveAccess();
+  const sessao = status?.unlocked
+    ? `${status.active_profile_id ?? ""}:${status.active_empresa_id ?? ""}`
+    : "bloqueada";
+  const habilitado = params.habilitado !== false && status?.unlocked === true;
   const [notas, setNotas] = useState<NotaFiscal[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(params.habilitado !== false);
@@ -41,6 +47,7 @@ export function useNotasFiscais(params: UseNotasFiscaisParams = {}) {
   const recargaPendente = useRef(false);
   const mountedRef = useRef(false);
   const paramsRef = useRef(params);
+  const sessaoRef = useRef(sessao);
 
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -52,13 +59,24 @@ export function useNotasFiscais(params: UseNotasFiscaisParams = {}) {
 
   useLayoutEffect(() => {
     paramsRef.current = params;
+    if (sessaoRef.current !== sessao) {
+      sessaoRef.current = sessao;
+      requestIdRef.current += 1;
+      cargaVisivelPendente.current = false;
+      recargaPendente.current = false;
+      carregouUmaVez.current = false;
+      setNotas([]);
+      setTotal(0);
+      setError(null);
+      setLoading(habilitado);
+    }
     requestIdRef.current += 1;
-  }, [params.busca, params.de, params.ate, params.equipamentoId, params.pagina, params.habilitado]);
+  }, [params.busca, params.de, params.ate, params.equipamentoId, params.pagina, params.habilitado, sessao, habilitado]);
 
   const carregar = useCallback(async (opcoes?: { silencioso?: boolean }) => {
     if (!mountedRef.current) return;
     const atuais = paramsRef.current;
-    if (atuais.habilitado === false) {
+    if (atuais.habilitado === false || !status?.unlocked || sessaoRef.current !== sessao) {
       setNotas([]);
       setTotal(0);
       setLoading(false);
@@ -105,7 +123,9 @@ export function useNotasFiscais(params: UseNotasFiscaisParams = {}) {
         }
       }
     }
-  }, []);
+  // A chave da sessão identifica o escopo dos dados de empresa e perfil.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessao, status?.unlocked]);
 
   useEffect(() => {
     void carregar();
@@ -114,7 +134,7 @@ export function useNotasFiscais(params: UseNotasFiscaisParams = {}) {
       cargaVisivelPendente.current = false;
       recargaPendente.current = false;
     };
-  }, [carregar, params.busca, params.de, params.ate, params.equipamentoId, params.pagina, params.habilitado]);
+  }, [carregar, params.busca, params.de, params.ate, params.equipamentoId, params.pagina, params.habilitado, sessao]);
 
   const { destaques, lembrar } = useDestaquesAoVivo(notas, (nota) => nota.id, (nota) => nota.atualizado_em);
 

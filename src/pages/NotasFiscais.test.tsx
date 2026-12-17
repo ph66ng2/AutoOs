@@ -17,10 +17,12 @@ const mocks = vi.hoisted(() => ({
   permissoes: [] as SensitivePermission[],
   ensure: vi.fn(),
   erro: vi.fn(),
+  status: { unlocked: true, active_profile_id: 1, active_empresa_id: 10 },
 }));
 vi.mock("@/lib/db", () => ({ db: mocks.db }));
 vi.mock("@/hooks/useSensitiveAccess", () => ({
   useSensitiveAccess: () => ({
+    status: mocks.status,
     ensureSensitiveAccess: mocks.ensure,
     hasPermission: (p: SensitivePermission) => mocks.permissoes.includes(p),
   }),
@@ -54,6 +56,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
   mocks.permissoes = [...FINANCEIRO];
+  mocks.status = { unlocked: true, active_profile_id: 1, active_empresa_id: 10 };
   mocks.ensure.mockResolvedValue(true);
   mocks.db.listarNotasFiscais.mockResolvedValue({ itens: [nota], total: 1 });
   mocks.db.listarClientes.mockResolvedValue([]);
@@ -103,6 +106,19 @@ describe("Notas fiscais", () => {
     expect(await screen.findByText("Fornecedor Exemplo")).toBeInTheDocument();
   });
 
+  it("limpa as notas ao trocar perfil/empresa e ignora a resposta atrasada da sessão anterior", async () => {
+    let resolver!: (valor: { itens: NotaFiscal[]; total: number }) => void;
+    mocks.db.listarNotasFiscais.mockImplementationOnce(() => new Promise((resolve) => { resolver = resolve; }));
+    const view = renderizar();
+    mocks.status = { unlocked: true, active_profile_id: 2, active_empresa_id: 20 };
+    view.rerender(<MemoryRouter><NotasFiscais /></MemoryRouter>);
+    await screen.findByText("Fornecedor Exemplo");
+    resolver({ itens: [{ ...nota, id: 99, emitente_nome: "Empresa anterior" }], total: 1 });
+    await waitFor(() => expect(screen.queryByText("Empresa anterior")).not.toBeInTheDocument());
+    expect(screen.getByText("Fornecedor Exemplo")).toBeInTheDocument();
+    expect(mocks.db.listarNotasFiscais).toHaveBeenCalledTimes(2);
+  });
+
   it("anexar: o XML preenche os campos para conferência e o envio leva os dois arquivos", async () => {
     mocks.db.lerXmlNotaFiscal.mockResolvedValue({
       tipo_documento: "NFE", numero: "12345", serie: "1", chave_acesso: CHAVE, valor_total: "467.40",
@@ -127,6 +143,24 @@ describe("Notas fiscais", () => {
     expect(input).toMatchObject({ equipamento_id: 28, numero: "12345", chave_acesso: CHAVE, valor_total: 467.4, data_emissao: "2024-11-18" });
     expect(input.arquivos.map((a: { nome: string }) => a.nome)).toEqual(["nf.pdf", "nf.xml"]);
     expect(input.arquivos[0].conteudo_base64).toBe(btoa("%PDF-1.7"));
+  });
+
+  it("ao substituir XML remove campos XML anteriores ausentes no novo, preservando edição manual", async () => {
+    mocks.db.lerXmlNotaFiscal
+      .mockResolvedValueOnce({ tipo_documento: "NFE", numero: "12345", chave_acesso: CHAVE, avisos: [] })
+      .mockResolvedValueOnce({ tipo_documento: "NFSE", numero: "77", avisos: [] });
+    renderizar();
+    await userEvent.click(await screen.findByRole("button", { name: "Anexar nota" }));
+    const dialogo = await screen.findByRole("dialog");
+    const seletor = within(dialogo).getByLabelText("Escolher arquivos da nota");
+    await userEvent.upload(seletor, new File(["<nfe/>"], "primeira.xml"));
+    await waitFor(() => expect(within(dialogo).getByLabelText("Chave de acesso")).toHaveValue(CHAVE));
+    await userEvent.clear(within(dialogo).getByLabelText("Número"));
+    await userEvent.type(within(dialogo).getByLabelText("Número"), "manual");
+    await userEvent.upload(seletor, new File(["<nfse/>"], "segunda.xml"));
+    await waitFor(() => expect(within(dialogo).getByLabelText("Tipo")).toHaveTextContent("NFS-e"));
+    expect(within(dialogo).getByLabelText("Chave de acesso")).toHaveValue("");
+    expect(within(dialogo).getByLabelText("Número")).toHaveValue("manual");
   });
 
   it("XML que não é NF-e só avisa; o operador preenche e salva", async () => {

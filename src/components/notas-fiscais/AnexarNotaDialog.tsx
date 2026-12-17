@@ -62,6 +62,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
   const [erro, setErro] = useState<string | null>(null);
   const seletorRef = useRef<HTMLInputElement>(null);
   const xmlLido = useRef<File | null>(null);
+  const camposXmlAplicados = useRef<Partial<Record<keyof NotaFiscalFormData, unknown>>>({});
   const lerXmlNota = useLeituraXmlNota();
 
   const form = useForm<NotaFiscalFormData>({ resolver: zodResolver(notaFiscalSchema), defaultValues: VAZIO });
@@ -77,9 +78,18 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
     setCliente(null);
     setErro(null);
     xmlLido.current = null;
+    camposXmlAplicados.current = {};
   }, [open, reset]);
 
   async function lerXml(arquivo: File) {
+    // Só limpamos valores ainda iguais aos aplicados pelo XML anterior; edições manuais ficam.
+    const editadosManualmente = new Set<keyof NotaFiscalFormData>();
+    for (const [campo, valorXml] of Object.entries(camposXmlAplicados.current) as [keyof NotaFiscalFormData, unknown][]) {
+      if (Object.is(form.getValues(campo), valorXml)) {
+        setValue(campo, VAZIO[campo] as never, { shouldValidate: true, shouldDirty: true });
+      } else editadosManualmente.add(campo);
+    }
+    camposXmlAplicados.current = {};
     xmlLido.current = arquivo;
     setLeitura({ estado: "lendo" });
     try {
@@ -87,7 +97,10 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
       if (xmlLido.current !== arquivo) return;
       const campos = camposDoXml(dados);
       for (const [campo, valor] of Object.entries(campos)) {
-        setValue(campo as keyof NotaFiscalFormData, valor as never, { shouldValidate: true, shouldDirty: true });
+        const chave = campo as keyof NotaFiscalFormData;
+        if (editadosManualmente.has(chave)) continue;
+        camposXmlAplicados.current[chave] = valor;
+        setValue(chave, valor as never, { shouldValidate: true, shouldDirty: true });
       }
       setLeitura({ estado: "lido", avisos: dados.avisos });
     } catch (err) {
@@ -108,6 +121,12 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
     setArquivos((atuais) => atuais.filter((item) => item !== arquivo));
     if (arquivo === xmlLido.current) {
       xmlLido.current = null;
+      for (const [campo, valorXml] of Object.entries(camposXmlAplicados.current) as [keyof NotaFiscalFormData, unknown][]) {
+        if (Object.is(form.getValues(campo), valorXml)) {
+          setValue(campo, VAZIO[campo] as never, { shouldValidate: true, shouldDirty: true });
+        }
+      }
+      camposXmlAplicados.current = {};
       setLeitura({ estado: "nenhum" });
     }
   }

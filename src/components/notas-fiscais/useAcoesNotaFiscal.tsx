@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { PdfPreviewDialog } from "@/components/equipamentos/PdfPreviewDialog";
@@ -22,11 +22,22 @@ interface Opcoes {
  */
 export function useAcoesNotaFiscal({ podeGerenciar, excluir }: Opcoes) {
   const { abrir, baixar } = useArquivosNota();
-  const { ensureSensitiveAccess } = useSensitiveAccess();
+  const { ensureSensitiveAccess, status } = useSensitiveAccess();
   const { error: mostrarErro } = useNotification();
   const [previa, setPrevia] = useState<{ artifact: PdfArtifact; arquivoId: number } | null>(null);
   const [apagando, setApagando] = useState<NotaFiscal | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  const sessao = status?.unlocked ? `${status.active_profile_id ?? ""}:${status.active_empresa_id ?? ""}` : "bloqueada";
+  const sessaoRef = useRef(sessao);
+  const pedido = useRef(0);
+  useLayoutEffect(() => {
+    if (sessaoRef.current === sessao) return;
+    sessaoRef.current = sessao;
+    pedido.current += 1;
+    setPrevia(null);
+    setApagando(null);
+    setOcupado(false);
+  }, [sessao]);
 
   async function baixarArquivo(arquivo: ArquivoNotaFiscal) {
     try {
@@ -38,6 +49,7 @@ export function useAcoesNotaFiscal({ podeGerenciar, excluir }: Opcoes) {
   }
 
   async function abrirNota(nota: NotaFiscal) {
+    const meuPedido = pedido.current;
     const pdf = nota.arquivos.find((arquivo) => arquivo.tipo === "PDF");
     if (!pdf) {
       const xml = nota.arquivos.find((arquivo) => arquivo.tipo === "XML");
@@ -47,14 +59,16 @@ export function useAcoesNotaFiscal({ podeGerenciar, excluir }: Opcoes) {
     setOcupado(true);
     try {
       const conteudo = await abrir(pdf.id);
+      if (meuPedido !== pedido.current) return;
       setPrevia({
         arquivoId: pdf.id,
         artifact: { filename: conteudo.nome, bytes: bytesDeBase64(conteudo.conteudo_base64), mimeType: "application/pdf" },
       });
     } catch (err) {
+      if (meuPedido !== pedido.current) return;
       mostrarErro("Notas fiscais", "Abrir nota", err);
     } finally {
-      setOcupado(false);
+      if (meuPedido === pedido.current) setOcupado(false);
     }
   }
 
