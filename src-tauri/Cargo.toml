@@ -139,3 +139,7 @@ quick-xml = "0.38"
 # mesmas features que o keyring 2.3.3 usa, para ser o mesmo crate e as mesmas entradas.
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "=3.1.0", features = ["rt-async-io-crypto-rust"] }
+
+[dev-dependencies]
+# Relógio pausado nos testes de prazo das consultas (`db.rs`), sem esperar de verdade.
+tokio = { version = "1", features = ["full", "test-util"] }

@@ -36,4 +36,20 @@ describe("mensagens de acesso sensível", () => {
       .toContain("Não foi possível consultar o banco");
     expect(sensitiveAccessErrorMessage("PIN incorreto", "Falha")).toBe("PIN incorreto");
   });
+
+  it.each([
+    "AUTOOS:DB:REDE#K7Q2M9XA\nNão foi possível concluir esta ação. O detalhe técnico foi registrado no log do aplicativo.",
+    "AUTOOS:DB:POOL_TIMEOUT#K7Q2M9XA\nNão foi possível concluir esta ação. O detalhe técnico foi registrado no log do aplicativo.",
+    "AUTOOS:DB:08006#K7Q2M9XA\nNão foi possível concluir esta ação. O detalhe técnico foi registrado no log do aplicativo.",
+  ])("falha de conexão com o PIN no keyring não mostra o código cru: %s", (error) => {
+    const message = sensitiveAccessErrorMessage(error, "Falha");
+    expect(message).toContain("Seu PIN não foi recusado");
+    expect(message).not.toContain("AUTOOS:");
+    expect(isTemporaryDatabaseAccessMessage(message)).toBe(true);
+  });
+
+  it("erro de banco que não é de conexão continua como veio", () => {
+    const error = "AUTOOS:DB:42P01#K7Q2M9XA\nNão foi possível concluir esta ação. O detalhe técnico foi registrado no log do aplicativo.";
+    expect(sensitiveAccessErrorMessage(error, "Falha")).toBe(error);
+  });
 });

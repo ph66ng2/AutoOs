@@ -44,6 +44,8 @@ interface ProfileSessionDialogProps {
   confirmPin: string;
   busy: boolean;
   error: string | null;
+  /** O status falhou por conexão e está sendo tentado de novo: aviso neutro, não erro. */
+  reconnecting?: boolean;
   onClose: () => void;
   onSelectProfile: (profileId: string) => void;
   onPinChange: (value: string) => void;
@@ -109,6 +111,7 @@ export function ProfileSessionDialog({
   confirmPin,
   busy,
   error,
+  reconnecting = false,
   onClose,
   onSelectProfile,
   onPinChange,
@@ -320,6 +323,9 @@ export function ProfileSessionDialog({
                   autoFocus
                 />
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                {!error && reconnecting && (
+                  <p role="status" className="text-sm text-muted-foreground">Reconectando ao banco…</p>
+                )}
                 <Button size="lg" type="submit" disabled={primaryDisabled} className="w-full">
                   {busy ? "Validando..." : <>Criar meu acesso e entrar <ArrowRight className="ml-2 h-4 w-4" /></>}
                 </Button>
@@ -466,6 +472,9 @@ export function ProfileSessionDialog({
                 )}
 
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                {!error && reconnecting && (
+                  <p role="status" className="text-sm text-muted-foreground">Reconectando ao banco…</p>
+                )}
 
                 {mode === "startup" && !canStartFirstAccess && !isAdminWithoutPin && (
                   <div className="w-full text-left">
