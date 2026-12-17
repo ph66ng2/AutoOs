@@ -143,7 +143,11 @@ export function ProfileSessionDialog({
 
   const primaryActionLabel = (() => {
     if (!selectedProfile) return "Selecione um perfil";
-    if (canStartFirstAccess) return selectedProfile.onboarding_pendente ? "Fazer primeiro acesso" : "Ativar neste computador";
+    if (canStartFirstAccess) {
+      if (selectedProfile.onboarding_pendente) return "Fazer primeiro acesso";
+      // Com o PIN no banco não há ativação por computador: o código cria o PIN que vale em todos.
+      return pinNoBanco ? "Criar PIN com código" : "Ativar neste computador";
+    }
     if (missingRequiredPin) return pinNaoConfigurado;
     if (isAdminWithoutPin) return "Configurar PIN e continuar";
     if (mode === "startup") return "Entrar";
@@ -351,7 +355,9 @@ export function ProfileSessionDialog({
                   // computador mantém o próprio avatar e só precisa ativá-lo neste.
                   const neverSetUp = pendingHere && Boolean(profile.onboarding_pendente);
                   const look = profileAppearance(profile);
-                  const rotulo = neverSetUp ? "Primeiro acesso" : pendingHere ? "Ativar neste computador" : securityRoleLabel(profile.role);
+                  const rotulo = neverSetUp
+                    ? "Primeiro acesso"
+                    : pendingHere && !pinNoBanco ? "Ativar neste computador" : securityRoleLabel(profile.role);
                   return (
                     <button
                       key={profile.id}
@@ -379,8 +385,8 @@ export function ProfileSessionDialog({
                           {rotulo}
                         </span>
                         {isCurrent && <span className="mt-1 rounded-full bg-status-ok/15 px-2 py-0.5 text-[11px] font-medium text-status-ok">Perfil atual</span>}
-                        {!cofreBloqueiaPerfil(profile) && !pendingHere && !profile.pin_configured && (
-                          <span className="mt-1 text-[11px] text-muted-foreground">
+                        {!cofreBloqueiaPerfil(profile) && (!pendingHere || (pinNoBanco && !neverSetUp)) && !profile.pin_configured && (
+                          <span className="mt-1 block w-full truncate text-center text-[11px] text-muted-foreground">
                             {pinOptionalFor(profile) ? "Não exige PIN" : pinNaoConfigurado}
                           </span>
                         )}

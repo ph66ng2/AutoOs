@@ -73,7 +73,7 @@ describe("primeiro acesso a partir da janela de perfis", () => {
     renderWith({ ...statusWith(admin, recepcao), pin_no_banco: true });
     press(await screen.findByRole("button", { name: /Recepção/ }));
     expect(screen.getByText(/O PIN que você criar vai valer em todos os computadores/, { selector: "p" })).toBeInTheDocument();
-    press(button("Ativar neste computador"));
+    press(button("Criar PIN com código"));
 
     expect(await screen.findByText(/Ele vai valer em todos os computadores/)).toBeInTheDocument();
     await waitFor(() => expect(document.activeElement?.id).toBe("primeiro-acesso-codigo"));
