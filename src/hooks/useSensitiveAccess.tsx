@@ -29,6 +29,7 @@ import { PrimeiroAcessoWizard } from "@/components/perfil/PrimeiroAcessoWizard";
 import { toast } from "sonner";
 import { SensitiveAccessService } from "@/lib/sensitive-access";
 import { isTemporaryDatabaseAccessMessage, sensitiveAccessErrorMessage } from "@/lib/sensitive-access-error";
+import { pareceFalhaDeConexao } from "@/lib/database-health";
 import { registerSensitiveAccessPrompt } from "@/lib/sensitive-action-retry";
 import { useRecarregarAoDesbloquear } from "@/hooks/useRecarregarAoDesbloquear";
 import { requestTour } from "@/lib/tour-request";
@@ -144,6 +145,8 @@ const SensitiveAccessContext = createContext<SensitiveAccessContextValue | null>
 
 /** Tempo do cadeadinho abrindo no campo do PIN depois de um PIN certo. */
 const PIN_ACCEPTED_MS = 800;
+/** Nova tentativa do status logo depois de uma falha de conexão, em vez de esperar 30-60 s. */
+const RECONEXAO_RAPIDA_MS = 3_000;
 const KEYRING_BLOCKED_MESSAGE = "O cofre de senhas do sistema está bloqueado ou indisponível. Desbloqueie-o e tente de novo.";
 
 export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
@@ -188,6 +191,12 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [connectionUnavailable, setConnectionUnavailable] = useState(false);
   const refreshFailuresRef = useRef(0);
+  /** Primeira falha de conexão do status: a tela mostra "Reconectando" e tenta de novo logo, sem erro. */
+  const [reconectando, setReconectando] = useState(false);
+  const tentativaRapidaRef = useRef(false);
+  const reconexaoTimerRef = useRef<number | undefined>(undefined);
+  const refreshStatusRef = useRef<() => Promise<void>>(async () => undefined);
+  const jaTeveStatusRef = useRef(false);
   const [bootProgress, setBootProgress] = useState(6);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMandatory, setDialogMandatory] = useState(false);
@@ -233,8 +242,13 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
         setBootProgress((p) => Math.max(p, 86));
       }
       setStatus(nextStatus);
+      jaTeveStatusRef.current = true;
       setConnectionUnavailable(false);
       refreshFailuresRef.current = 0;
+      tentativaRapidaRef.current = false;
+      setReconectando(false);
+      window.clearTimeout(reconexaoTimerRef.current);
+      // Banco de volta: some o erro da consulta periódica e qualquer aviso passageiro de conexão.
       const statusError = statusErrorRef.current;
       setError((current) => current && (current === statusError || isTemporaryDatabaseAccessMessage(current)) ? null : current);
       statusErrorRef.current = null;
@@ -266,6 +280,16 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
         setDialogOpen(true);
       }
     } catch (refreshError: any) {
+      // Com a tela já montada, a primeira falha de conexão não vira erro: o backend já tentou uma
+      // conexão nova; aqui mostramos "Reconectando" e tentamos mais uma vez em instantes.
+      if (jaTeveStatusRef.current && !tentativaRapidaRef.current && pareceFalhaDeConexao(refreshError)) {
+        tentativaRapidaRef.current = true;
+        setReconectando(true);
+        window.clearTimeout(reconexaoTimerRef.current);
+        reconexaoTimerRef.current = window.setTimeout(() => void refreshStatusRef.current(), RECONEXAO_RAPIDA_MS);
+        return;
+      }
+      setReconectando(false);
       setConnectionUnavailable(true);
       refreshFailuresRef.current += 1;
       const message = sensitiveAccessErrorMessage(refreshError, "Não foi possível verificar o acesso sensível.");
@@ -304,7 +328,9 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   }, [sessaoEquipe]);
 
   useEffect(() => {
+    refreshStatusRef.current = refreshStatus;
     void refreshStatus();
+    return () => window.clearTimeout(reconexaoTimerRef.current);
   }, [refreshStatus]);
 
   useEffect(() => {
@@ -688,7 +714,13 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     } catch (submitError: any) {
       const message = sensitiveAccessErrorMessage(submitError, "Falha ao validar o acesso sensível.", status?.pin_no_banco);
       setError(message);
-      if (isTemporaryDatabaseAccessMessage(message)) setConnectionUnavailable(true);
+      if (isTemporaryDatabaseAccessMessage(message)) {
+        setConnectionUnavailable(true);
+        // Confere o banco logo em vez de esperar a consulta periódica: quando ele volta, o aviso
+        // passageiro sai da tela sozinho (ver o sucesso de `refreshStatus`).
+        window.clearTimeout(reconexaoTimerRef.current);
+        reconexaoTimerRef.current = window.setTimeout(() => void refreshStatusRef.current(), RECONEXAO_RAPIDA_MS);
+      }
     } finally {
       setBusy(false);
     }
@@ -791,6 +823,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
         confirmPin={confirmPin}
         busy={busy}
         error={error}
+        reconnecting={reconectando}
         // Esc durante o voo do avatar cancela o primeiro acesso e deixa a janela de perfis aberta.
         onClose={() => (firstAccessOrigin ? cancelFirstAccess() : closeDialog(pinAccepted))}
         // Já o clique fora durante o voo (ex.: no assistente que está abrindo) não cancela nada.
