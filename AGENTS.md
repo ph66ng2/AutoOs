@@ -73,6 +73,7 @@ Desktop app for printer management, technical reception, operational communicati
 | WhatsApp Cloud API webhook | `supabase/functions/whatsapp-webhook/` + `0069_webhook_whatsapp_cloud.sql` | Signed POST only (`WHATSAPP_APP_SECRET`); delivery in `envios_whatsapp_entregas` (never regresses), client replies linked to the OS by quoted message or by a single matching phone, written to `comunicacoes` (`RESPOSTA_CLIENTE`) + bell alert `WHATSAPP_RECEBIDO`; dedupe in `whatsapp_webhook_eventos`. Never answers, approves or touches passwords. See `docs/FILA_ENVIOS_WHATSAPP.md` |
 | WhatsApp Cloud API templates and OS-opened notice | `src-tauri/src/commands/envio_whatsapp.rs` + `docs/MODELOS_WHATSAPP_META.md` + `0070_aviso_os_aberta_whatsapp.sql` | Template names/parameter order are the contract with the Meta templates (`orcamento_pronto_v3`, `equipamento_pronto_v3`, `os_aberta_v3`); a new portal password never goes into the queue (`senhaRetida`, manual send). A unit test checks the doc's `{{n}}` count against the code. Only `provedor = 'CLOUD_API'` in `envio_whatsapp_config_empresa` counts: since `0071` the `modo` column is ignored (a legacy `LOCAL` row behaves as central); no config or the old provider makes the attempt fail with a clear reason. `criar_equipamento` queues `os_aberta` best effort after the insert, only with CLOUD_API configured, client `receber_whatsapp` not false and a valid phone (key `o:<id>`). See `docs/FILA_ENVIOS_WHATSAPP.md` |
 | Mobile photo upload | `photo_server.rs` + `qr_code.rs` | Axum server, auto-shutdown after 15min idle |
+| Equipment photos (Storage) | `fotos_storage.rs` + `equipamento_imagens.rs` + `supabase/functions/fotos-equipamento/` + `0075_fotos_equipamento_storage.sql` | Private bucket, one-time tickets, `migrar_fotos_storage` bin for old `data:` photos. See `docs/FOTOS_STORAGE.md` |
 | Backup/restore | `util.rs` | Orchestrates `pg_dump`/`pg_restore`/`psql`. Restore path restricted to `~/AutoOS/backups` |
 
 ## COMMANDS
@@ -105,6 +106,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin p1_windows_support_check   
 cargo run --manifest-path src-tauri/Cargo.toml --bin p1_photo_integration        # HTTP de fotos (JPEG, HEIC, até 3) sem banco
 cargo run --manifest-path src-tauri/Cargo.toml --bin test_auth_integration      # Comprehensive auth tests
 cargo run --manifest-path src-tauri/Cargo.toml --bin test_pin_no_banco          # PIN no banco (0073, flag pin_no_banco); keyring + DATABASE_URL com senha
+cargo run --manifest-path src-tauri/Cargo.toml --bin migrar_fotos_storage       # Fotos antigas (data URI) → Storage; simulação por padrão, --executar só quando mandarem
 npm run qa:integrations          # Runs p1_critical + p1_communication
 npm run e2e:real                 # qa:integrations + Playwright E2E (needs real DB)
 npm run qa:tier:jornada-real     # lint + test:run + e2e:real (full pipeline)
@@ -193,7 +195,7 @@ npm run bundle:prep:windows:sign # Injects certThumbprint from env into tauri.co
   - Standard: `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`
   - PostgreSQL-specific workaround (no `ADD CONSTRAINT IF NOT EXISTS`): `DO $$ BEGIN ... EXCEPTION WHEN duplicate_object THEN NULL; END; $$` — used in `0009_idempotencia_final.sql`.
 - **`NOT VALID` CHECK constraints** — migration `0002` adds many `CHECK ... NOT VALID` constraints. Existing bad data is grandfathered in; new inserts/updates must comply.
-- **BYTEA image storage** — equipment images stored as binary blobs in PostgreSQL (`equipamento_imagens.conteudo BYTEA`), not filesystem references.
+- **Equipment photos in Supabase Storage** — since `0075`, new photos go to the private bucket `equipamento-imagens` and `equipamento_imagens.storage_path` keeps only `equipamento-imagens/<empresa>/<equipamento>/<arquivo>`; older rows keep a `data:` URI and still display. No Supabase key on the PC: the app writes a one-time ticket hash (`autoos_fotos_emitir_tiquete`) and the Edge Function `fotos-equipamento` (service key) uploads/signs/deletes only those paths. Display goes through `url_exibicao` (data URI downloaded by Rust). If Storage fails, the photo stays a `data:` URI as before. Old photos move only via the `migrar_fotos_storage` bin, on demand. See `docs/FOTOS_STORAGE.md`.
 - **`serial_number` is no longer unique** — `0008` dropped the UNIQUE constraint to allow multiple maintenance cycles per physical device.
 
 ## ANTI-PATTERNS (THIS PROJECT)
