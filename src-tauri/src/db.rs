@@ -553,13 +553,45 @@ async fn conexao_para_tentativa(
         return pool.acquire().await;
     }
     for _ in 0..DATABASE_MAX_CONNECTIONS {
-        let mut conexao = pool.acquire().await?;
-        match tokio::time::timeout(DATABASE_IDLE_PING_TIMEOUT, conexao.ping()).await {
-            Ok(Ok(())) => return Ok(conexao),
-            _ => descartar_conexao(conexao),
+        // Se o prazo da tentativa vence durante o ping, este futuro é largado: a guarda
+        // descarta a conexão em vez de deixá-la voltar ao pool pelo ping sem limite do sqlx.
+        let mut guarda = GuardaDeConexao::nova(pool.acquire().await?, descartar_conexao);
+        match tokio::time::timeout(DATABASE_IDLE_PING_TIMEOUT, guarda.conexao().ping()).await {
+            Ok(Ok(())) => return Ok(guarda.liberar()),
+            _ => drop(guarda),
         }
     }
     pool.acquire().await
+}
+
+/// Segura a conexão durante um trecho que pode ser cancelado (ping da nova tentativa).
+/// Se for largada sem `liberar`, a conexão vai para `descartar`, nunca de volta ao pool.
+struct GuardaDeConexao<C, D: FnMut(C)> {
+    conexao: Option<C>,
+    descartar: D,
+}
+
+impl<C, D: FnMut(C)> GuardaDeConexao<C, D> {
+    fn nova(conexao: C, descartar: D) -> Self {
+        Self { conexao: Some(conexao), descartar }
+    }
+
+    fn conexao(&mut self) -> &mut C {
+        self.conexao.as_mut().expect("conexão já liberada")
+    }
+
+    /// A conexão passou no teste: sai da guarda e segue para a consulta.
+    fn liberar(mut self) -> C {
+        self.conexao.take().expect("conexão já liberada")
+    }
+}
+
+impl<C, D: FnMut(C)> Drop for GuardaDeConexao<C, D> {
+    fn drop(&mut self) {
+        if let Some(conexao) = self.conexao.take() {
+            (self.descartar)(conexao);
+        }
+    }
 }
 
 /// Tira a conexão do pool e fecha o socket já, sem o `ping()` de devolução do sqlx.
@@ -1371,6 +1403,33 @@ mod tests {
         .await;
         assert_eq!(database_error_kind(&resultado.unwrap_err()), DatabaseErrorKind::Rede);
         assert_eq!(inicio.elapsed(), LIMITE_LEITURA_LOGIN * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prazo_vencido_durante_o_ping_da_nova_tentativa_descarta_a_conexao() {
+        // Achado do review do PR #326: o prazo de fora vence antes do ping de 1 s terminar.
+        let descartadas = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let registro = descartadas.clone();
+        let ping_pendurado = async move {
+            let mut guarda = GuardaDeConexao::nova(ConexaoFalsa { id: 7, estado: Falsa::Pendurada }, move |c: ConexaoFalsa| {
+                registro.lock().unwrap().push(c.id)
+            });
+            let _ = guarda.conexao();
+            std::future::pending::<()>().await;
+            guarda.liberar()
+        };
+        let resultado = tokio::time::timeout(Duration::from_millis(200), ping_pendurado).await;
+        assert!(resultado.is_err());
+        assert_eq!(*descartadas.lock().unwrap(), vec![7], "cancelada no meio, a conexão não pode voltar ao pool");
+    }
+
+    #[test]
+    fn conexao_testada_sai_da_guarda_sem_ser_descartada() {
+        let mut descartadas = Vec::new();
+        let guarda = GuardaDeConexao::nova(ConexaoFalsa { id: 3, estado: Falsa::Boa }, |c: ConexaoFalsa| descartadas.push(c.id));
+        let conexao = guarda.liberar();
+        assert_eq!(conexao.id, 3);
+        assert!(descartadas.is_empty());
     }
 
     #[test]
