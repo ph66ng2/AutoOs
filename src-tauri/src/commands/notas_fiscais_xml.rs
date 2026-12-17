@@ -1,0 +1,290 @@
+//! Leitura do XML de uma nota fiscal para pré-preencher o cadastro.
+//!
+//! - NF-e (layout 4.00 e anteriores): `nfeProc/NFe/infNFe` ou `NFe/infNFe`.
+//! - NFS-e do Padrão Nacional (melhor esforço): `NFSe/infNFSe` com a DPS dentro.
+//!
+//! Seguro por construção: o leitor não resolve entidades externas e qualquer `<!DOCTYPE>` é
+//! recusado (sem DTD não há XXE nem "billion laughs"); só as cinco entidades do XML e
+//! referências numéricas são aceitas. O tamanho é limitado antes de ler.
+//!
+//! Nada aqui bloqueia o cadastro: se o XML não for reconhecido, a tela avisa e o operador
+//! preenche à mão.
+
+use quick_xml::events::{BytesRef, BytesStart, Event};
+use quick_xml::reader::Reader;
+use serde::Serialize;
+
+/// Mesmo limite do bucket `notas-fiscais` (migration 0076).
+pub const MAX_BYTES_ARQUIVO: usize = 10 * 1024 * 1024;
+/// Profundidade máxima de elementos aceita (uma NF-e real fica abaixo de 10).
+const PROFUNDIDADE_MAXIMA: usize = 64;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DadosXmlNota {
+    /// "NFE" ou "NFSE".
+    pub tipo_documento: String,
+    pub numero: Option<String>,
+    pub serie: Option<String>,
+    pub chave_acesso: Option<String>,
+    /// Valor com ponto decimal, como no XML ("1234.56"); nunca `float` no caminho.
+    pub valor_total: Option<String>,
+    /// AAAA-MM-DD.
+    pub data_emissao: Option<String>,
+    pub emitente_nome: Option<String>,
+    /// CNPJ (14) ou CPF (11), só dígitos.
+    pub emitente_documento: Option<String>,
+    /// Campos encontrados no XML mas descartados por formato inválido (ex.: chave com DV errado).
+    pub avisos: Vec<String>,
+}
+
+/// Chave de acesso de NF-e: 44 dígitos e dígito verificador módulo 11 (pesos 2 a 9 da direita).
+pub fn chave_acesso_valida(chave: &str) -> bool {
+    if chave.len() != 44 || !chave.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let digitos: Vec<u32> = chave.bytes().map(|b| u32::from(b - b'0')).collect();
+    let soma: u32 = digitos[..43]
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, d)| d * (2 + (i as u32 % 8)))
+        .sum();
+    let resto = soma % 11;
+    let dv = if resto < 2 { 0 } else { 11 - resto };
+    dv == digitos[43]
+}
+
+/// Valor monetário do XML ("1234.5", "1234.56") → texto normalizado com duas casas.
+pub fn valor_normalizado(valor: &str) -> Option<String> {
+    let valor = valor.trim();
+    let (inteiro, centavos) = match valor.split_once('.') {
+        Some((i, c)) => (i, c),
+        None => (valor, ""),
+    };
+    let ok = (1..=12).contains(&inteiro.len())
+        && inteiro.bytes().all(|b| b.is_ascii_digit())
+        && centavos.len() <= 2
+        && centavos.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| format!("{inteiro}.{centavos:0<2}"))
+}
+
+/// "2024-05-10T14:30:00-03:00" ou "2024-05-10" → "2024-05-10".
+fn data_normalizada(valor: &str) -> Option<String> {
+    let data = valor.trim().get(..10)?;
+    chrono::NaiveDate::parse_from_str(data, "%Y-%m-%d")
+        .ok()
+        .map(|d| d.format("%Y-%m-%d").to_string())
+}
+
+fn so_digitos(valor: &str) -> String {
+    valor.chars().filter(char::is_ascii_digit).collect()
+}
+
+fn texto_curto(valor: &str, maximo: usize) -> Option<String> {
+    let limpo = valor.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!limpo.is_empty()).then(|| limpo.chars().take(maximo).collect())
+}
+
+fn entidade(referencia: &BytesRef<'_>) -> Result<String, String> {
+    if let Ok(Some(c)) = referencia.resolve_char_ref() {
+        return Ok(c.to_string());
+    }
+    let nome = referencia
+        .decode()
+        .map_err(|_| "XML com codificação inválida.".to_string())?;
+    match nome.as_ref() {
+        "amp" => Ok("&".into()),
+        "lt" => Ok("<".into()),
+        "gt" => Ok(">".into()),
+        "quot" => Ok("\"".into()),
+        "apos" => Ok("'".into()),
+        _ => Err("XML com entidade não suportada.".into()),
+    }
+}
+
+fn atributo(elemento: &BytesStart<'_>, nome: &[u8]) -> Option<String> {
+    elemento
+        .attributes()
+        .flatten()
+        .find(|a| a.key.local_name().as_ref() == nome)
+        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+}
+
+/// Campos brutos lidos, por caminho (nomes locais, sem prefixo de namespace).
+#[derive(Default)]
+struct Coleta {
+    raiz_nfe: bool,
+    raiz_nfse: bool,
+    id_inf_nfe: Option<String>,
+    campos: Vec<(String, String)>,
+}
+
+impl Coleta {
+    fn primeiro(&self, sufixos: &[&str]) -> Option<&str> {
+        sufixos.iter().find_map(|sufixo| {
+            self.campos
+                .iter()
+                .find(|(caminho, _)| caminho.ends_with(sufixo))
+                .map(|(_, valor)| valor.as_str())
+        })
+    }
+}
+
+fn coletar(bytes: &[u8]) -> Result<Coleta, String> {
+    if bytes.len() > MAX_BYTES_ARQUIVO {
+        return Err("XML maior que 10 MB.".into());
+    }
+    let mut leitor = Reader::from_reader(bytes);
+    let mut buffer = Vec::new();
+    let mut pilha: Vec<String> = Vec::new();
+    let mut texto = String::new();
+    let mut coleta = Coleta::default();
+    let mut viu_elemento = false;
+
+    loop {
+        let evento = leitor
+            .read_event_into(&mut buffer)
+            .map_err(|_| "O arquivo não é um XML válido.".to_string())?;
+        match evento {
+            Event::DocType(_) => {
+                return Err("XML com DOCTYPE não é aceito.".into());
+            }
+            Event::Start(elemento) => {
+                viu_elemento = true;
+                let nome = String::from_utf8_lossy(elemento.local_name().as_ref()).into_owned();
+                if pilha.is_empty() {
+                    coleta.raiz_nfe = matches!(nome.as_str(), "nfeProc" | "NFe");
+                    coleta.raiz_nfse = matches!(nome.as_str(), "NFSe" | "nfseProc");
+                }
+                if nome == "infNFe" && coleta.id_inf_nfe.is_none() {
+                    coleta.id_inf_nfe = atributo(&elemento, b"Id");
+                }
+                pilha.push(nome);
+                if pilha.len() > PROFUNDIDADE_MAXIMA {
+                    return Err("XML com aninhamento excessivo.".into());
+                }
+                texto.clear();
+            }
+            Event::Empty(_) => {
+                viu_elemento = true;
+            }
+            Event::Text(conteudo) => {
+                let parte = conteudo
+                    .decode()
+                    .map_err(|_| "XML com codificação inválida.".to_string())?;
+                texto.push_str(&parte);
+            }
+            Event::CData(conteudo) => {
+                texto.push_str(&String::from_utf8_lossy(&conteudo));
+            }
+            Event::GeneralRef(referencia) => {
+                texto.push_str(&entidade(&referencia)?);
+            }
+            Event::End(_) => {
+                let caminho = format!("/{}", pilha.join("/"));
+                let valor = texto.trim();
+                if !valor.is_empty() && coleta.campos.len() < 5_000 {
+                    coleta.campos.push((caminho, valor.to_string()));
+                }
+                texto.clear();
+                pilha.pop();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    if !viu_elemento {
+        return Err("O arquivo não é um XML válido.".into());
+    }
+    Ok(coleta)
+}
+
+/// Lê o XML e devolve os campos reconhecidos. `Err` = não é XML, é XML perigoso ou não é uma
+/// nota reconhecida (a mensagem vai para a tela como aviso; o cadastro segue à mão).
+pub fn ler_xml_nota(bytes: &[u8]) -> Result<DadosXmlNota, String> {
+    let coleta = coletar(bytes)?;
+    if coleta.raiz_nfe {
+        Ok(montar_nfe(&coleta))
+    } else if coleta.raiz_nfse {
+        Ok(montar_nfse(&coleta))
+    } else {
+        Err("O XML não é de uma NF-e nem de uma NFS-e reconhecida.".into())
+    }
+}
+
+fn montar_nfe(coleta: &Coleta) -> DadosXmlNota {
+    let mut dados = DadosXmlNota {
+        tipo_documento: "NFE".into(),
+        ..Default::default()
+    };
+    dados.numero = coleta
+        .primeiro(&["/infNFe/ide/nNF"])
+        .map(so_digitos)
+        .filter(|n| (1..=9).contains(&n.len()));
+    dados.serie = coleta
+        .primeiro(&["/infNFe/ide/serie"])
+        .map(so_digitos)
+        .filter(|n| (1..=3).contains(&n.len()));
+    dados.data_emissao = coleta
+        .primeiro(&["/infNFe/ide/dhEmi", "/infNFe/ide/dEmi"])
+        .and_then(data_normalizada);
+    dados.valor_total = coleta
+        .primeiro(&["/infNFe/total/ICMSTot/vNF"])
+        .and_then(valor_normalizado);
+    dados.emitente_nome = coleta
+        .primeiro(&["/infNFe/emit/xNome"])
+        .and_then(|n| texto_curto(n, 200));
+    dados.emitente_documento = coleta
+        .primeiro(&["/infNFe/emit/CNPJ", "/infNFe/emit/CPF"])
+        .map(so_digitos)
+        .filter(|d| d.len() == 11 || d.len() == 14);
+
+    let do_id = coleta
+        .id_inf_nfe
+        .as_deref()
+        .and_then(|id| id.strip_prefix("NFe"))
+        .map(str::to_string);
+    let do_protocolo = coleta
+        .primeiro(&["/protNFe/infProt/chNFe"])
+        .map(str::to_string);
+    let candidatas: Vec<String> = do_id.into_iter().chain(do_protocolo).collect();
+    dados.chave_acesso = candidatas.iter().find(|c| chave_acesso_valida(c)).cloned();
+    if dados.chave_acesso.is_none() && !candidatas.is_empty() {
+        dados
+            .avisos
+            .push("A chave de acesso do XML é inválida (dígito verificador não confere).".into());
+    }
+    dados
+}
+
+fn montar_nfse(coleta: &Coleta) -> DadosXmlNota {
+    let mut dados = DadosXmlNota {
+        tipo_documento: "NFSE".into(),
+        ..Default::default()
+    };
+    dados.numero = coleta
+        .primeiro(&["/infNFSe/nNFSe"])
+        .map(so_digitos)
+        .filter(|n| (1..=15).contains(&n.len()))
+        .map(|n| n.chars().take(20).collect());
+    dados.serie = coleta
+        .primeiro(&["/infDPS/serie"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| (1..=5).contains(&s.chars().count()));
+    dados.data_emissao = coleta
+        .primeiro(&["/infDPS/dhEmi", "/infNFSe/dhProc"])
+        .and_then(data_normalizada);
+    dados.valor_total = coleta
+        .primeiro(&["/infDPS/valores/vServPrest/vServ", "/infNFSe/valores/vLiq"])
+        .and_then(valor_normalizado);
+    dados.emitente_nome = coleta
+        .primeiro(&["/infNFSe/emit/xNome"])
+        .and_then(|n| texto_curto(n, 200));
+    dados.emitente_documento = coleta
+        .primeiro(&["/infNFSe/emit/CNPJ", "/infNFSe/emit/CPF"])
+        .map(so_digitos)
+        .filter(|d| d.len() == 11 || d.len() == 14);
+    // A chave da NFS-e nacional tem 50 dígitos e outro formato: não vai para `chave_acesso`.
+    dados
+}
