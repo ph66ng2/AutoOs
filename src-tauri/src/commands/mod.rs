@@ -16,6 +16,7 @@ pub mod types;
 pub mod operator_errors;
 pub mod auth;
 pub mod cofre_passagem;
+pub mod pin_banco;
 pub mod equipamentos;
 pub mod equipamento_imagens;
 pub mod photo_server;

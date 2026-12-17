@@ -90,6 +90,10 @@ name = "test_orcamento_envio"
 path = "src/bin/test_orcamento_envio.rs"
 
 [[bin]]
+name = "test_pin_no_banco"
+path = "src/bin/test_pin_no_banco.rs"
+
+[[bin]]
 name = "test_portaria_digital"
 path = "src/bin/test_portaria_digital.rs"
 

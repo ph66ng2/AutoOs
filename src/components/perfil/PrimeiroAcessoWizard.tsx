@@ -35,7 +35,6 @@ function errorMessage(cause: unknown) {
 export const SAVE_TIMEOUT_MS = 20_000;
 const SAVE_TIMEOUT_MESSAGE = "O AutoOS não recebeu resposta ao salvar seu perfil. Confira a conexão e tente de novo.";
 const SAVE_STILL_RUNNING_MESSAGE = "O AutoOS não recebeu resposta ao salvar seu perfil. A tentativa anterior ainda está em andamento; quando ela terminar, você pode tentar de novo.";
-const SESSION_LOCKED_MESSAGE = "Sua sessão de segurança foi bloqueada. Digite o PIN deste computador para salvar seu perfil.";
 
 class SaveTimeoutError extends Error {}
 
@@ -58,6 +57,7 @@ export function PrimeiroAcessoWizard({
   profile,
   needsCode,
   recovery = false,
+  pinNoBanco = false,
   onStatusChange,
   onCancel,
   onFinish,
@@ -67,6 +67,7 @@ export function PrimeiroAcessoWizard({
   needsCode: boolean;
   /** Perfil que já tem PIN e o esqueceu: só código + PIN novo, sem nome/visual/tour. */
   recovery?: boolean;
+  pinNoBanco?: boolean;
   onStatusChange: (status: SensitiveAccessStatus) => void;
   /** Só disponível antes da ativação: depois dela o perfil já está em uso. */
   onCancel: () => void;
@@ -86,6 +87,7 @@ export function PrimeiroAcessoWizard({
     return { reactivation, shortFlow, steps };
   });
   const { reactivation, shortFlow, steps } = initialFlow;
+  const rotuloPinSessao = pinNoBanco ? "PIN do perfil" : "PIN deste computador";
   const [step, setStep] = useState<Step>(steps[0]);
   const [redeemed, setRedeemed] = useState(false);
   const [direction, setDirection] = useState<1 | -1>(1);
@@ -191,7 +193,7 @@ export function PrimeiroAcessoWizard({
   async function savePersonalization() {
     if (saveInFlight.current) return;
     if (nome.trim().length < 3) return setError("O nome deve ter pelo menos 3 caracteres.");
-    if (unlockPinNeeded && unlockPin.trim().length < 4) return setError("Digite o PIN deste computador (4 a 8 dígitos).");
+    if (unlockPinNeeded && unlockPin.trim().length < 4) return setError(`Digite o ${rotuloPinSessao} (4 a 8 dígitos).`);
     saveInFlight.current = true;
     const attempt = ++saveAttempt.current;
     const stale = () => attempt !== saveAttempt.current;
@@ -258,7 +260,7 @@ export function PrimeiroAcessoWizard({
       setSaveFailed(true);
       if (isSensitiveAccessLockedError(cause)) {
         setUnlockPinNeeded(true);
-        setError(SESSION_LOCKED_MESSAGE);
+        setError(`Sua sessão de segurança foi bloqueada. Digite o ${rotuloPinSessao} para salvar seu perfil.`);
         window.setTimeout(() => document.getElementById("primeiro-acesso-pin-sessao")?.focus(), 0);
       } else if (cause instanceof SaveTimeoutError) {
         setError(waitingOnBackend ? SAVE_STILL_RUNNING_MESSAGE : SAVE_TIMEOUT_MESSAGE);
@@ -346,7 +348,9 @@ export function PrimeiroAcessoWizard({
                 >
                   <header className="space-y-2">
                     <h1 id="primeiro-acesso-titulo" className="text-2xl font-semibold tracking-tight">Código e PIN definidos</h1>
-                    <p className="text-sm text-foreground">O código já foi usado e o PIN deste computador está salvo. Para trocar o PIN depois, use Perfil › Segurança.</p>
+                    <p className="text-sm text-foreground">{pinNoBanco
+                      ? "O código já foi usado e o PIN vale em todos os computadores. Para trocar o PIN depois, use Perfil › Segurança."
+                      : "O código já foi usado e o PIN deste computador está salvo. Para trocar o PIN depois, use Perfil › Segurança."}</p>
                   </header>
                 </form>
               )}
@@ -369,7 +373,9 @@ export function PrimeiroAcessoWizard({
                           : "Bem-vindo ao AutoOS"}
                     </h1>
                     <p className="text-sm text-foreground">
-                      {recovery
+                      {pinNoBanco
+                        ? "Digite o código que o administrador te passou e crie um PIN. Ele vai valer em todos os computadores."
+                        : recovery
                         ? "Digite o código que o administrador gerou para você e crie o novo PIN deste computador. O PIN antigo deixa de valer neste computador; nos outros, ele continua valendo até você usar um código lá."
                         : reactivation
                           ? "Digite o código que o administrador gerou e crie o PIN que você vai usar neste computador. Seu nome e seu visual continuam os mesmos."
@@ -434,7 +440,7 @@ export function PrimeiroAcessoWizard({
                     />
                     {unlockPinNeeded && (
                       <div className="space-y-2">
-                        <Label htmlFor="primeiro-acesso-pin-sessao">PIN deste computador</Label>
+                        <Label htmlFor="primeiro-acesso-pin-sessao">{rotuloPinSessao}</Label>
                         <Input
                           id="primeiro-acesso-pin-sessao"
                           type="password"

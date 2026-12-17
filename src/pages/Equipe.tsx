@@ -54,6 +54,7 @@ export default function Equipe() {
           key={sessao}
           sessao={sessao}
           perfisIniciais={status.profiles}
+          pinNoBanco={status.pin_no_banco}
           activeProfileId={status.active_profile_id}
           onChanged={refreshStatus}
         />
