@@ -225,6 +225,7 @@ CREATE TABLE IF NOT EXISTS portaria_eventos (
     CONSTRAINT chk_portaria_eventos_wamid CHECK (char_length(wamid) BETWEEN 1 AND 200),
     CONSTRAINT chk_portaria_eventos_origem CHECK (origem IN ('CLIENTE', 'EQUIPE_APP', 'BOT')),
     CONSTRAINT chk_portaria_eventos_tipo CHECK (tipo ~ '^[a-z_]{1,40}$'),
+    CONSTRAINT uq_portaria_eventos_wamid_empresa UNIQUE (wamid, empresa_id),
     CONSTRAINT fk_portaria_eventos_sessao
         FOREIGN KEY (sessao_id, empresa_id) REFERENCES portaria_sessoes (id, empresa_id)
         ON DELETE SET NULL (sessao_id)
@@ -237,9 +238,9 @@ CREATE INDEX IF NOT EXISTS idx_portaria_eventos_recebido ON portaria_eventos (re
 -- Entradas recebidas durante o eco provisório de uma ação do bot. O conteúdo fica
 -- apenas até a reconciliação, para reprocessar em ordem ou descartar se houve humano real.
 CREATE TABLE IF NOT EXISTS portaria_entradas_pendentes_eco (
-    wamid TEXT PRIMARY KEY REFERENCES portaria_eventos(wamid) ON DELETE CASCADE,
+    wamid TEXT PRIMARY KEY,
     empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
-    sessao_id BIGINT NOT NULL REFERENCES portaria_sessoes(id) ON DELETE CASCADE,
+    sessao_id BIGINT NOT NULL,
     phone_number_id TEXT NOT NULL,
     de TEXT,
     wa_user_id TEXT,
@@ -247,7 +248,11 @@ CREATE TABLE IF NOT EXISTS portaria_entradas_pendentes_eco (
     argumento JSONB NOT NULL,
     momento TIMESTAMPTZ NOT NULL,
     flow_token_hash TEXT,
-    recebido_em TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp()
+    recebido_em TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+    CONSTRAINT fk_portaria_entradas_eco_evento FOREIGN KEY (wamid, empresa_id)
+        REFERENCES portaria_eventos (wamid, empresa_id) ON DELETE CASCADE,
+    CONSTRAINT fk_portaria_entradas_eco_sessao FOREIGN KEY (sessao_id, empresa_id)
+        REFERENCES portaria_sessoes (id, empresa_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_portaria_entradas_pendentes_eco_sessao
     ON portaria_entradas_pendentes_eco (sessao_id, recebido_em, wamid);
@@ -699,11 +704,12 @@ DECLARE
     v_cliente INTEGER;
     v_contato BIGINT;
 BEGIN
-    IF p_chave IS NULL OR p_chave !~ '^[0-9]{8,20}$' THEN
+    IF p_chave IS NULL THEN
         RETURN QUERY SELECT NULL::TEXT, NULL::INTEGER, NULL::TEXT, 0, NULL::BIGINT;
         RETURN;
     END IF;
 
+    IF p_chave ~ '^[0-9]{8,20}$' THEN
     v_direto := EXISTS (
         SELECT 1 FROM public.clientes c
         WHERE c.empresa_id = p_empresa AND COALESCE(c.ativo, TRUE)
@@ -736,9 +742,12 @@ BEGIN
             INTO v_nome FROM public.clientes c WHERE c.id = v_cliente;
         END IF;
     END IF;
+    END IF;
 
-    SELECT pc.id INTO v_contato FROM public.portaria_contatos pc
-    WHERE pc.empresa_id = p_empresa AND pc.telefone_chave = p_chave;
+    IF p_chave ~ '^[0-9]{8,20}$' OR p_chave ~ '^u:[A-Za-z0-9._:-]{1,180}$' THEN
+        SELECT pc.id INTO v_contato FROM public.portaria_contatos pc
+        WHERE pc.empresa_id = p_empresa AND pc.telefone_chave = p_chave;
+    END IF;
 
     -- Quem já preencheu a portaria antes também pula o formulário.
     IF v_por IS NULL AND v_contato IS NOT NULL THEN
@@ -1872,15 +1881,15 @@ BEGIN
         INSERT INTO public.portaria_eventos (wamid, empresa_id, sessao_id, telefone_chave, origem, tipo, momento)
         VALUES (v_wamid, v_a.empresa_id, v_a.sessao_id, v_chave, 'BOT', lower(v_a.tipo), statement_timestamp())
         ON CONFLICT (wamid) DO NOTHING;
-        -- O eco SMB pode chegar antes desta conclusão. Só reconciliamos se não houve
-        -- nenhum eco humano real desde a criação da ação, inclusive antes do eco do bot.
-        IF EXISTS (SELECT 1 FROM public.portaria_eventos e
-                   WHERE e.wamid = v_wamid AND e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP')
-           AND NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
-                           WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP'
-                             AND e.wamid <> v_wamid
-                             AND e.recebido_em >= v_a.criada_em) THEN
-            UPDATE public.portaria_eventos SET origem = 'BOT', tipo = lower(v_a.tipo) WHERE wamid = v_wamid;
+        -- O eco pode chegar antes da confirmação. Reclassifica sempre o wamid
+        -- confirmado; aguarda outras ações ENVIANDO antes de decidir se sobrou humano.
+        UPDATE public.portaria_eventos SET origem = 'BOT', tipo = lower(v_a.tipo)
+        WHERE wamid = v_wamid AND sessao_id = v_a.sessao_id AND origem = 'EQUIPE_APP';
+        IF NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
+                       WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP')
+           AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes a
+                           WHERE a.sessao_id = v_a.sessao_id AND a.id <> v_a.id
+                             AND a.estado = 'ENVIANDO' AND a.tipo <> 'LEMBRETE') THEN
             -- Reabre apenas o que este eco falso cancelou. Um formulário já recebido
             -- encerra a etapa e impede a restauração; lembrete enviado também nunca volta.
             IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
