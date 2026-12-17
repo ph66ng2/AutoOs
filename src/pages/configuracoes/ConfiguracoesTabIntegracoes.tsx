@@ -211,10 +211,10 @@ export function ConfiguracoesTabIntegracoes({
                 <p className="text-sm text-muted-foreground">{status}</p>
               )}
 
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" variant="outline" onClick={fecharSmtp} disabled={saving}>Cancelar</Button>
                 <Button type="submit" disabled={saving || !smtpEditUnlocked}>
-                  {saving ? "Salvando..." : "Salvar configuração"}
+                  {saving ? "Salvando..." : smtpDestino === "empresa" ? "Configurar para toda a empresa" : "Salvar neste computador"}
                 </Button>
               </div>
             </form>
