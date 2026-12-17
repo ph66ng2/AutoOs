@@ -675,11 +675,17 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     let (eco6, _) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT resultado, sessao_id FROM portaria_registrar_eco($1, $2, '5571999990026', NULL, 'text', NULL)")
         .bind(NUMERO_A).bind(&w6).fetch_one(&ctx.pool).await?;
     ensure!(eco6 == "HUMANO", "eco antes da conclusão deixa sessão humana provisória");
-    let (flow6, _, _) = ctx.flow(NUMERO_A, "5571999990026", &token6, serde_json::json!({"sem_cnpj": true, "nome_contato": "Contato recuperado"})).await?;
-    ensure!(flow6 == "HUMANO", "resposta do Flow aguarda reconciliação na janela humana provisória");
+    let flow6: String = sqlx::query_scalar("SELECT resultado FROM portaria_registrar_resposta_flow($1, $2, $3, NULL, NULL, $4, NULL)")
+        .bind(NUMERO_A).bind(ctx.wamid("flow_token_no_payload")).bind("5571999990026")
+        .bind(serde_json::json!({"sem_cnpj": true, "nome_contato": "Contato recuperado", "flow_token": token6}))
+        .fetch_one(&ctx.pool).await?;
+    ensure!(flow6 == "HUMANO", "resposta com token no JSON aguarda reconciliação");
     let (flow_hash6, flow_args6): (Option<String>, serde_json::Value) = sqlx::query_as("SELECT flow_token_hash, argumento FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1 AND tipo = 'flow'").bind(s6).fetch_one(&ctx.pool).await?;
     let hashes_s6: Vec<String> = sqlx::query_scalar("SELECT flow_tokens_hash FROM portaria_sessoes WHERE id = $1").bind(s6).fetch_one(&ctx.pool).await?;
     ensure!(flow_hash6.as_ref().is_some_and(|h| hashes_s6.contains(h)) && !flow_args6.to_string().contains(&token6), "buffer guarda somente hash do token e resposta sem token em claro");
+    let token_em_todas_colunas: bool = sqlx::query_scalar("SELECT row_to_json(e)::text LIKE '%' || $2 || '%' FROM portaria_entradas_pendentes_eco e WHERE e.sessao_id = $1 AND e.tipo = 'flow'")
+        .bind(s6).bind(&token6).fetch_one(&ctx.pool).await?;
+    ensure!(!token_em_todas_colunas, "token original não aparece em nenhuma coluna do buffer");
     ctx.concluir(r6.acao_id, "ENVIADA", Some(&w6)).await?;
     let estado_lembrete6: String = sqlx::query_scalar("SELECT estado FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'")
         .bind(s6).fetch_one(&ctx.pool).await?;
@@ -692,6 +698,22 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ensure!(ctx.pendentes(s6).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "próxima ação do Flow recuperado enfileirada");
     let pendentes_eco: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(s6).fetch_one(&ctx.pool).await?;
     ensure!(pendentes_eco == 0, "entrada pendente removida após processamento");
+
+    // Flow recebido antes do eco da saudação preserva a etapa de confirmação.
+    let (_, s_pre_eco, _) = ctx.msg(NUMERO_A, "5571999990036").await?;
+    let s_pre_eco = s_pre_eco.unwrap();
+    let saudacao_pre_eco = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s_pre_eco).context("saudação pré-eco")?;
+    let token_pre_eco = saudacao_pre_eco.flow_token.clone().context("token pré-eco")?;
+    let (flow_pre_eco, _, _) = ctx.flow(NUMERO_A, "5571999990036", &token_pre_eco,
+        serde_json::json!({"sem_cnpj": true, "nome_contato": "Antes do eco"})).await?;
+    ensure!(flow_pre_eco == "CONFIRMAR_EMPRESA" && ctx.estado(s_pre_eco).await? == "AGUARDANDO_CONFIRMACAO", "Flow avança antes do eco");
+    let w_pre_eco = ctx.wamid("eco_depois_flow");
+    let (eco_pre_eco, _) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT resultado, sessao_id FROM portaria_registrar_eco($1, $2, '5571999990036', NULL, 'text', NULL)")
+        .bind(NUMERO_A).bind(&w_pre_eco).fetch_one(&ctx.pool).await?;
+    ensure!(eco_pre_eco == "HUMANO", "eco posterior silencia provisoriamente");
+    ctx.concluir(saudacao_pre_eco.acao_id, "ENVIADA", Some(&w_pre_eco)).await?;
+    ensure!(ctx.estado(s_pre_eco).await? == "AGUARDANDO_CONFIRMACAO", "restaura estado avançado antes do eco");
+    ensure!(ctx.pendentes(s_pre_eco).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "reabre confirmação cancelada pelo eco falso");
 
     // Texto livre e botão/lista também devem atravessar a janela falsa na ordem recebida.
     let (_, s7, _) = ctx.msg(NUMERO_A, "5571999990027").await?;
@@ -1187,7 +1209,14 @@ async fn cenario_horario(ctx: &Ctx) -> Result<()> {
     let w = ctx.wamid("m");
     let (_, _, acao) = ctx.entrada(NUMERO_A, &w, de, Some(bahia(2026, 12, 12, 10, 5))).await?;
     ensure!(acao.is_none(), "sem segundo aviso fora do horário");
+    let w_buffer_close = ctx.wamid("buffer_encerrar");
+    sqlx::query("INSERT INTO portaria_eventos (wamid, empresa_id, sessao_id, telefone_chave, origem, tipo, momento) SELECT $1, empresa_id, id, telefone_chave, 'CLIENTE', 'text', now() FROM portaria_sessoes WHERE id = $2")
+        .bind(&w_buffer_close).bind(sessao).execute(pool).await?;
+    sqlx::query("INSERT INTO portaria_entradas_pendentes_eco (wamid, empresa_id, sessao_id, phone_number_id, tipo, argumento, momento) SELECT $1, empresa_id, id, $3, 'entrada', '{}'::jsonb, now() FROM portaria_sessoes WHERE id = $2")
+        .bind(&w_buffer_close).bind(sessao).bind(NUMERO_A).execute(pool).await?;
     ctx.encerrar(sessao).await?;
+    let buffer_fechado: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(sessao).fetch_one(pool).await?;
+    ensure!(buffer_fechado == 0, "encerrar sessão limpa entradas pendentes do eco");
     sqlx::query("UPDATE portaria_config SET feriados = '{}' WHERE empresa_id = $1").bind(ctx.empresa_a).execute(pool).await?;
     Ok(())
 }
@@ -1201,8 +1230,15 @@ async fn cenario_expiracao(ctx: &Ctx) -> Result<()> {
     let sessao_corte = sessao_corte.context("sessão para testar corte após expiração")?;
     ctx.eco(NUMERO_A, de_corte, None).await?;
     sqlx::query("UPDATE portaria_sessoes SET ultima_entrada_em = now() - interval '2 hours', ultimo_humano_em = now() - interval '2 hours' WHERE id = $1").bind(sessao_corte).execute(pool).await?;
-    sqlx::query("SELECT * FROM portaria_expirar_sessoes()").execute(pool).await?;
+    let w_expira_direta = ctx.wamid("buffer_expira_direta");
+    sqlx::query("INSERT INTO portaria_eventos (wamid, empresa_id, sessao_id, telefone_chave, origem, tipo, momento) SELECT $1, empresa_id, id, telefone_chave, 'CLIENTE', 'text', now() FROM portaria_sessoes WHERE id = $2")
+        .bind(&w_expira_direta).bind(sessao_corte).execute(pool).await?;
+    sqlx::query("INSERT INTO portaria_entradas_pendentes_eco (wamid, empresa_id, sessao_id, phone_number_id, tipo, argumento, momento) SELECT $1, empresa_id, id, $3, 'entrada', '{}'::jsonb, now() FROM portaria_sessoes WHERE id = $2")
+        .bind(&w_expira_direta).bind(sessao_corte).bind(NUMERO_A).execute(pool).await?;
+    sqlx::query("SELECT portaria_expirar_sessao($1)").bind(sessao_corte).execute(pool).await?;
     ensure!(ctx.estado(sessao_corte).await? == "EXPIRADA", "sessão humana expira com limite de uma hora");
+    let buffer_expirado_direto: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(sessao_corte).fetch_one(pool).await?;
+    ensure!(buffer_expirado_direto == 0, "portaria_expirar_sessao limpa entradas pendentes");
     let (depois_corte, nova_corte, _) = ctx.msg(NUMERO_A, de_corte).await?;
     ensure!(depois_corte == "NOVA_SESSAO" && nova_corte != Some(sessao_corte), "eco anterior à expiração não mantém a nova conversa humana com janela menor que 24 h");
     ctx.encerrar(nova_corte.unwrap()).await?;
@@ -1212,8 +1248,15 @@ async fn cenario_expiracao(ctx: &Ctx) -> Result<()> {
     let sessao_eco_novo = sessao_eco_novo.context("sessão para eco após expiração")?;
     ctx.eco(NUMERO_A, de_eco_novo, None).await?;
     sqlx::query("UPDATE portaria_sessoes SET ultima_entrada_em = now() - interval '2 hours', ultimo_humano_em = now() - interval '2 hours' WHERE id = $1").bind(sessao_eco_novo).execute(pool).await?;
+    let w_expira_lote = ctx.wamid("buffer_expira_lote");
+    sqlx::query("INSERT INTO portaria_eventos (wamid, empresa_id, sessao_id, telefone_chave, origem, tipo, momento) SELECT $1, empresa_id, id, telefone_chave, 'CLIENTE', 'text', now() FROM portaria_sessoes WHERE id = $2")
+        .bind(&w_expira_lote).bind(sessao_eco_novo).execute(pool).await?;
+    sqlx::query("INSERT INTO portaria_entradas_pendentes_eco (wamid, empresa_id, sessao_id, phone_number_id, tipo, argumento, momento) SELECT $1, empresa_id, id, $3, 'entrada', '{}'::jsonb, now() FROM portaria_sessoes WHERE id = $2")
+        .bind(&w_expira_lote).bind(sessao_eco_novo).bind(NUMERO_A).execute(pool).await?;
     sqlx::query("SELECT * FROM portaria_expirar_sessoes()").execute(pool).await?;
     ctx.eco(NUMERO_A, de_eco_novo, None).await?;
+    let buffer_expirado_lote: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(sessao_eco_novo).fetch_one(pool).await?;
+    ensure!(buffer_expirado_lote == 0, "portaria_expirar_sessoes limpa entradas pendentes");
     let (eco_pos_expiracao, sessao_pos_expiracao, _) = ctx.msg(NUMERO_A, de_eco_novo).await?;
     ensure!(eco_pos_expiracao == "HUMANO" && sessao_pos_expiracao != Some(sessao_eco_novo), "eco novo após expiração assume a nova conversa");
     ctx.encerrar(sessao_pos_expiracao.unwrap()).await?;

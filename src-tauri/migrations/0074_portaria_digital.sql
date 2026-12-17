@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS portaria_sessoes (
     ultimo_bot_em TIMESTAMPTZ,
     humano_assumiu_em TIMESTAMPTZ,
     ultimo_humano_em TIMESTAMPTZ,
+    estado_antes_eco TEXT,
     encaminhada_em TIMESTAMPTZ,
     encerrada_em TIMESTAMPTZ,
     encerrada_por_profile_id INTEGER,
@@ -824,14 +825,22 @@ BEGIN
 END;
 $$;
 
--- Expira uma sessão (já travada pelo chamador). Formulário nunca preenchido gera, uma vez, a
+-- Expira uma sessão (adquire o advisory da conversa antes de travar a sessão). Formulário nunca preenchido gera, uma vez, a
 -- marcação FORMULARIO_ABANDONADO e o alerta para a equipe atender manualmente.
 CREATE OR REPLACE FUNCTION public.portaria_expirar_sessao(p_sessao BIGINT)
 RETURNS VOID
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
 AS $$
+DECLARE
+    v_empresa INTEGER;
+    v_chave TEXT;
 BEGIN
+    SELECT empresa_id, telefone_chave INTO v_empresa, v_chave
+    FROM public.portaria_sessoes WHERE id = p_sessao;
+    IF NOT FOUND THEN RETURN; END IF;
+    -- Também para chamadas diretas: advisory da conversa antes de travar/atualizar a sessão.
+    PERFORM public.portaria_travar_conversa(v_empresa, v_chave);
     PERFORM public.portaria_marcar_abandono(p_sessao);
     UPDATE public.portaria_sessoes
     SET estado = 'EXPIRADA', encerrada_em = statement_timestamp(), atualizado_em = statement_timestamp()
@@ -1326,7 +1335,8 @@ BEGIN
     END IF;
 
     UPDATE public.portaria_sessoes s
-    SET estado = 'EM_ATENDIMENTO_HUMANO',
+    SET estado_antes_eco = CASE WHEN s.estado <> 'EM_ATENDIMENTO_HUMANO' THEN s.estado ELSE s.estado_antes_eco END,
+        estado = 'EM_ATENDIMENTO_HUMANO',
         humano_assumiu_em = COALESCE(s.humano_assumiu_em, v_momento),
         ultimo_humano_em = GREATEST(COALESCE(s.ultimo_humano_em, v_momento), v_momento),
         tentativas_invalidas = 0,
@@ -1430,7 +1440,10 @@ BEGIN
         INSERT INTO public.portaria_entradas_pendentes_eco
             (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento, flow_token_hash)
         VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
-                'flow', jsonb_build_object('resposta', p_resposta), v_momento,
+                'flow', jsonb_build_object('resposta', CASE
+                    WHEN jsonb_typeof(p_resposta -> 'resposta') = 'object'
+                    THEN jsonb_set(p_resposta - 'flow_token', '{resposta}', (p_resposta -> 'resposta') - 'flow_token')
+                    ELSE p_resposta - 'flow_token' END), v_momento,
                 CASE WHEN p_token_e_hash THEN v_token ELSE encode(sha256(convert_to(v_token, 'UTF8')), 'hex') END)
         ON CONFLICT (wamid) DO NOTHING;
         RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
@@ -1712,6 +1725,7 @@ DECLARE
     v_motivo TEXT;
     v_token TEXT;
     v_payload JSONB;
+    v_chave TEXT;
 BEGIN
     IF p_limite IS NULL OR p_limite < 1 OR p_limite > 50 THEN
         RAISE EXCEPTION 'LIMITE_INVALIDO';
@@ -1734,9 +1748,14 @@ BEGIN
         WHERE a.estado = 'PENDENTE' AND a.enviar_apos <= statement_timestamp()
         ORDER BY a.enviar_apos, a.id
         LIMIT p_limite
-        FOR UPDATE SKIP LOCKED
     LOOP
-        -- Sessão travada por uma entrada/eco em andamento: fica para a próxima rodada.
+        SELECT s.telefone_chave INTO v_chave FROM public.portaria_sessoes s WHERE s.id = v_a.sessao_id;
+        IF NOT FOUND THEN CONTINUE; END IF;
+        -- Ordem global: advisory da conversa, ação e linha da sessão; SKIP LOCKED permanece.
+        PERFORM public.portaria_travar_conversa(v_a.empresa_id, v_chave);
+        SELECT * INTO v_a FROM public.portaria_acoes a
+        WHERE a.id = v_a.id AND a.estado = 'PENDENTE' FOR UPDATE SKIP LOCKED;
+        IF NOT FOUND THEN CONTINUE; END IF;
         SELECT * INTO v_s FROM public.portaria_sessoes s WHERE s.id = v_a.sessao_id FOR UPDATE SKIP LOCKED;
         IF NOT FOUND THEN
             CONTINUE;
@@ -1812,6 +1831,7 @@ DECLARE
     v_a public.portaria_acoes%ROWTYPE;
     v_wamid TEXT := NULLIF(btrim(COALESCE(p_wamid, '')), '');
     v_chave TEXT;
+    v_empresa INTEGER;
 BEGIN
     IF p_estado IS NULL OR p_estado NOT IN ('ENVIADA', 'FALHOU', 'INCERTA') THEN
         RAISE EXCEPTION 'ESTADO_INVALIDO';
@@ -1819,6 +1839,13 @@ BEGIN
     IF v_wamid IS NOT NULL AND char_length(v_wamid) > 200 THEN
         RAISE EXCEPTION 'WAMID_INVALIDO';
     END IF;
+    -- Ordem global: advisory lock da conversa antes de qualquer lock/UPDATE da sessão.
+    -- Lemos a chave sem lock; a ação é então relida com lock após serializar a conversa.
+    SELECT a.empresa_id, s.telefone_chave INTO v_empresa, v_chave
+    FROM public.portaria_acoes a JOIN public.portaria_sessoes s ON s.id = a.sessao_id
+    WHERE a.id = p_acao;
+    IF NOT FOUND THEN RETURN 'IGNORADA'; END IF;
+    PERFORM public.portaria_travar_conversa(v_empresa, v_chave);
     SELECT * INTO v_a FROM public.portaria_acoes WHERE id = p_acao FOR UPDATE;
     IF NOT FOUND OR v_a.estado <> 'ENVIANDO' THEN
         RETURN 'IGNORADA';
@@ -1857,10 +1884,7 @@ BEGIN
             -- Reabre apenas o que este eco falso cancelou. Um formulário já recebido
             -- encerra a etapa e impede a restauração; lembrete enviado também nunca volta.
             IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
-                       WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO')
-               AND NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
-                               WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'CLIENTE'
-                                 AND e.tipo = 'nfm_reply' AND e.recebido_em >= v_a.criada_em) THEN
+                       WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO') THEN
                 UPDATE public.portaria_acoes a
                 SET estado = 'PENDENTE', motivo = NULL, concluida_em = NULL,
                     eco_cancelamento_wamid = NULL
@@ -1882,8 +1906,8 @@ BEGIN
                 ultimo_humano_em = (SELECT max(e.momento) FROM public.portaria_eventos e
                                     WHERE e.sessao_id = s.id AND e.origem = 'EQUIPE_APP')
             WHERE s.id = v_a.sessao_id;
-            UPDATE public.portaria_sessoes
-            SET estado = CASE v_a.tipo
+            UPDATE public.portaria_sessoes s
+            SET estado = COALESCE(s.estado_antes_eco, CASE v_a.tipo
                     WHEN 'SAUDACAO_FLOW' THEN 'AGUARDANDO_FORMULARIO'
                     WHEN 'LEMBRETE' THEN 'AGUARDANDO_FORMULARIO'
                     WHEN 'REENVIAR_FLOW' THEN 'AGUARDANDO_FORMULARIO'
@@ -1893,9 +1917,10 @@ BEGIN
                     WHEN 'REPETIR_CONFIRMACAO' THEN 'AGUARDANDO_CONFIRMACAO'
                     WHEN 'PASSAGEM' THEN 'ENCAMINHADA'
                     WHEN 'AVISO_FORA_HORARIO' THEN 'ENCAMINHADA'
-                    ELSE estado END,
+                    ELSE s.estado END),
+                estado_antes_eco = NULL,
                 atualizado_em = statement_timestamp()
-            WHERE id = v_a.sessao_id AND estado = 'EM_ATENDIMENTO_HUMANO';
+            WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO';
             PERFORM public.portaria_reprocessar_entradas_eco(v_a.sessao_id);
         END IF;
     END IF;
@@ -2056,7 +2081,7 @@ DECLARE
     v_abandonos INTEGER := 0;
 BEGIN
     FOR v_s IN
-        SELECT s.id, s.estado, s.marcacoes,
+        SELECT s.id, s.empresa_id, s.telefone_chave, s.estado, s.marcacoes,
                GREATEST(s.ultima_entrada_em, COALESCE(s.ultimo_humano_em, s.ultima_entrada_em))
                    < statement_timestamp() - make_interval(hours => c.sessao_expira_horas) AS vencida,
                s.ultima_entrada_em < statement_timestamp()
@@ -2065,8 +2090,19 @@ BEGIN
         JOIN public.portaria_config c ON c.empresa_id = s.empresa_id
         WHERE s.estado NOT IN ('ENCERRADA', 'EXPIRADA')
         ORDER BY s.id
-        FOR UPDATE OF s SKIP LOCKED
     LOOP
+        -- Mesma ordem das entradas: advisory da conversa e depois linha da sessão.
+        PERFORM public.portaria_travar_conversa(v_s.empresa_id, v_s.telefone_chave);
+        SELECT s.id, s.estado, s.marcacoes,
+               GREATEST(s.ultima_entrada_em, COALESCE(s.ultimo_humano_em, s.ultima_entrada_em))
+                   < statement_timestamp() - make_interval(hours => c.sessao_expira_horas) AS vencida,
+               s.ultima_entrada_em < statement_timestamp()
+                   - make_interval(secs => c.atraso_primeira_resposta_s, mins => 2 * c.lembrete_apos_min) AS parada
+        INTO v_s
+        FROM public.portaria_sessoes s JOIN public.portaria_config c ON c.empresa_id = s.empresa_id
+        WHERE s.id = v_s.id AND s.estado NOT IN ('ENCERRADA', 'EXPIRADA')
+        FOR UPDATE OF s SKIP LOCKED;
+        IF NOT FOUND THEN CONTINUE; END IF;
         IF v_s.vencida THEN
             IF v_s.estado = 'AGUARDANDO_FORMULARIO' AND NOT ('FORMULARIO_ABANDONADO' = ANY (v_s.marcacoes)) THEN
                 v_abandonos := v_abandonos + 1;
