@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS portaria_entradas_pendentes_eco (
     tipo TEXT NOT NULL CHECK (tipo IN ('entrada', 'botao', 'flow')),
     argumento JSONB NOT NULL,
     momento TIMESTAMPTZ NOT NULL,
+    flow_token_hash TEXT,
     recebido_em TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp()
 );
 CREATE INDEX IF NOT EXISTS idx_portaria_entradas_pendentes_eco_sessao
@@ -835,6 +836,7 @@ BEGIN
     UPDATE public.portaria_sessoes
     SET estado = 'EXPIRADA', encerrada_em = statement_timestamp(), atualizado_em = statement_timestamp()
     WHERE id = p_sessao AND estado NOT IN ('ENCERRADA', 'EXPIRADA');
+    DELETE FROM public.portaria_entradas_pendentes_eco WHERE sessao_id = p_sessao;
     PERFORM public.portaria_cancelar_pendentes(p_sessao, 'SESSAO_EXPIRADA');
 END;
 $$;
@@ -1206,11 +1208,12 @@ BEGIN
             nome_perfil = COALESCE(v_nome, s.nome_perfil), atualizado_em = statement_timestamp()
         WHERE s.id = v_sessao;
         UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
-        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sessao AND s.estado = 'EM_ATENDIMENTO_HUMANO') THEN
+        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sessao AND s.estado = 'EM_ATENDIMENTO_HUMANO') AND EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO') THEN
             INSERT INTO public.portaria_entradas_pendentes_eco
                 (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
-            VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
-                    'entrada', jsonb_build_object('nome_perfil', p_nome_perfil, 'tipo', p_tipo), v_momento)
+            SELECT v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
+                    'entrada', jsonb_build_object('nome_perfil', p_nome_perfil, 'tipo', p_tipo), v_momento
+            WHERE EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO')
             ON CONFLICT (wamid) DO NOTHING;
             RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
             RETURN;
@@ -1223,7 +1226,7 @@ BEGIN
     -- Nova conversa. Eco da equipe para este número nas últimas 24 h, depois do último
     -- encerramento, inclusive eco que chegou antes desta mensagem: a equipe já está conversando.
     SELECT max(s.encerrada_em) INTO v_fechada FROM public.portaria_sessoes s
-    WHERE s.empresa_id = v_cfg.empresa_id AND s.telefone_chave = v_chave AND s.estado = 'ENCERRADA';
+    WHERE s.empresa_id = v_cfg.empresa_id AND s.telefone_chave = v_chave AND s.estado IN ('ENCERRADA', 'EXPIRADA');
     SELECT max(e.momento) INTO v_eco FROM public.portaria_eventos e
     WHERE e.empresa_id = v_cfg.empresa_id AND e.telefone_chave = v_chave AND e.origem = 'EQUIPE_APP'
       AND e.momento >= v_momento - INTERVAL '24 hours'
@@ -1344,14 +1347,15 @@ $$;
 -- nome_contato, whatsapp_contato). O token vale só se o hash (sha256) for de um token emitido para
 -- esta sessão. resultado: NUMERO_DESCONHECIDO, INVALIDA, DUPLICADO, SEM_SESSAO, TOKEN_INVALIDO,
 -- HUMANO, OBSERVACAO, IGNORADA (sessão em outra etapa), PEDIR_CNPJ, CONSULTAR_CNPJ, CONFIRMAR_EMPRESA.
-CREATE OR REPLACE FUNCTION public.portaria_registrar_resposta_flow(
+CREATE OR REPLACE FUNCTION public.portaria_registrar_resposta_flow_interno(
     p_phone_number_id TEXT,
     p_wamid TEXT,
     p_de TEXT,
     p_wa_user_id TEXT,
     p_flow_token TEXT,
     p_resposta JSONB,
-    p_momento TIMESTAMPTZ
+    p_momento TIMESTAMPTZ,
+    p_token_e_hash BOOLEAN
 )
 RETURNS TABLE (resultado TEXT, sessao_id BIGINT, acao TEXT)
 LANGUAGE plpgsql
@@ -1416,16 +1420,18 @@ BEGIN
     RETURNING * INTO v_s;
     UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
 
-    IF char_length(v_token) NOT BETWEEN 16 AND 200
-       OR NOT (encode(sha256(convert_to(v_token, 'UTF8')), 'hex') = ANY (v_s.flow_tokens_hash)) THEN
+    IF (NOT p_token_e_hash AND (char_length(v_token) NOT BETWEEN 16 AND 200
+            OR encode(sha256(convert_to(v_token, 'UTF8')), 'hex') <> ALL (v_s.flow_tokens_hash)))
+       OR (p_token_e_hash AND (char_length(v_token) <> 64 OR v_token <> ALL (v_s.flow_tokens_hash))) THEN
         RETURN QUERY SELECT 'TOKEN_INVALIDO'::TEXT, v_sessao, NULL::TEXT;
         RETURN;
     END IF;
-    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' THEN
+    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' AND EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO') THEN
         INSERT INTO public.portaria_entradas_pendentes_eco
-            (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
+            (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento, flow_token_hash)
         VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
-                'flow', jsonb_build_object('flow_token', v_token, 'resposta', p_resposta), v_momento)
+                'flow', jsonb_build_object('resposta', p_resposta), v_momento,
+                CASE WHEN p_token_e_hash THEN v_token ELSE encode(sha256(convert_to(v_token, 'UTF8')), 'hex') END)
         ON CONFLICT (wamid) DO NOTHING;
         RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
         RETURN;
@@ -1518,6 +1524,18 @@ BEGIN
     PERFORM public.portaria_enfileirar(v_sessao, 'CONFIRMAR_EMPRESA', public.portaria_payload_confirmacao(v_sessao));
     RETURN QUERY SELECT 'CONFIRMAR_EMPRESA'::TEXT, v_sessao, 'CONFIRMAR_EMPRESA'::TEXT;
 END;
+$$;
+
+-- A RPC pública aceita exclusivamente o token original emitido pelo Flow.
+CREATE OR REPLACE FUNCTION public.portaria_registrar_resposta_flow(
+    p_phone_number_id TEXT, p_wamid TEXT, p_de TEXT, p_wa_user_id TEXT,
+    p_flow_token TEXT, p_resposta JSONB, p_momento TIMESTAMPTZ
+)
+RETURNS TABLE (resultado TEXT, sessao_id BIGINT, acao TEXT)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public
+AS $$
+    SELECT * FROM public.portaria_registrar_resposta_flow_interno(
+        p_phone_number_id, p_wamid, p_de, p_wa_user_id, p_flow_token, p_resposta, p_momento, FALSE)
 $$;
 
 -- Resposta de botão ou da lista. `p_wa_user_id` mantém a chave `u:<id>` e também segue para a
@@ -1622,7 +1640,7 @@ BEGIN
         END IF;
     END IF;
 
-    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' THEN
+    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' AND EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO') THEN
         INSERT INTO public.portaria_entradas_pendentes_eco
             (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
         VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
@@ -1650,8 +1668,8 @@ BEGIN
         DELETE FROM public.portaria_eventos WHERE wamid = v_p.wamid;
         DELETE FROM public.portaria_entradas_pendentes_eco WHERE wamid = v_p.wamid;
         IF v_p.tipo = 'flow' THEN
-            PERFORM * FROM public.portaria_registrar_resposta_flow(v_p.phone_number_id, v_p.wamid, v_p.de,
-                v_p.wa_user_id, v_p.argumento ->> 'flow_token', v_p.argumento -> 'resposta', v_p.momento);
+            PERFORM * FROM public.portaria_registrar_resposta_flow_interno(v_p.phone_number_id, v_p.wamid, v_p.de,
+                v_p.wa_user_id, v_p.flow_token_hash, v_p.argumento -> 'resposta', v_p.momento, TRUE);
         ELSIF v_p.tipo = 'botao' THEN
             PERFORM * FROM public.portaria_registrar_botao(v_p.phone_number_id, v_p.wamid, v_p.de,
                 v_p.wa_user_id, v_p.argumento ->> 'id_botao', v_p.momento);
@@ -1702,6 +1720,9 @@ BEGIN
         RAISE EXCEPTION 'ABANDONO_INVALIDO';
     END IF;
 
+    DELETE FROM public.portaria_entradas_pendentes_eco e USING public.portaria_acoes a
+    WHERE e.sessao_id = a.sessao_id AND a.estado = 'ENVIANDO'
+      AND a.reservada_em < statement_timestamp() - make_interval(mins => p_abandono_minutos);
     UPDATE public.portaria_acoes a
     SET estado = 'INCERTA', concluida_em = statement_timestamp(),
         motivo = 'O motor foi interrompido durante o envio. A mensagem pode ter sido enviada.'
@@ -1814,6 +1835,9 @@ BEGIN
         motivo = CASE WHEN p_estado = 'ENVIADA' THEN NULL ELSE public.portaria_texto(p_erro, 300) END
     WHERE id = p_acao;
 
+    IF p_estado <> 'ENVIADA' THEN
+        DELETE FROM public.portaria_entradas_pendentes_eco WHERE sessao_id = v_a.sessao_id;
+    END IF;
     IF p_estado = 'ENVIADA' AND v_wamid IS NOT NULL THEN
         UPDATE public.portaria_sessoes SET ultimo_bot_em = statement_timestamp(), atualizado_em = statement_timestamp()
         WHERE id = v_a.sessao_id
@@ -1866,6 +1890,9 @@ BEGIN
                     WHEN 'MENU_ASSUNTO' THEN 'AGUARDANDO_ASSUNTO'
                     WHEN 'REPETIR_MENU' THEN 'AGUARDANDO_ASSUNTO'
                     WHEN 'CONFIRMAR_EMPRESA' THEN 'AGUARDANDO_CONFIRMACAO'
+                    WHEN 'REPETIR_CONFIRMACAO' THEN 'AGUARDANDO_CONFIRMACAO'
+                    WHEN 'PASSAGEM' THEN 'ENCAMINHADA'
+                    WHEN 'AVISO_FORA_HORARIO' THEN 'ENCAMINHADA'
                     ELSE estado END,
                 atualizado_em = statement_timestamp()
             WHERE id = v_a.sessao_id AND estado = 'EM_ATENDIMENTO_HUMANO';
@@ -2137,6 +2164,7 @@ BEGIN
     SET estado = 'ENCERRADA', encerrada_em = statement_timestamp(), encerrada_por_profile_id = p_profile,
         atualizado_em = statement_timestamp()
     WHERE id = p_sessao;
+    DELETE FROM public.portaria_entradas_pendentes_eco WHERE sessao_id = p_sessao;
     PERFORM public.portaria_cancelar_pendentes(p_sessao, 'SESSAO_ENCERRADA');
     RETURN 'ENCERRADA';
 END;
@@ -2152,6 +2180,7 @@ ALTER TABLE portaria_protocolos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE portaria_eventos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE portaria_acoes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE portaria_cnpj_cache ENABLE ROW LEVEL SECURITY;
+ALTER TABLE portaria_entradas_pendentes_eco ENABLE ROW LEVEL SECURITY;
 
 -- Sem políticas e sem concessões: só o dono (o papel das migrations, que é o do app desktop) e as
 -- funções SECURITY DEFINER acima tocam as tabelas. Funções: EXECUTE só para o dono, exceto as RPCs

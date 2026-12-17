@@ -676,6 +676,9 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ensure!(eco6 == "HUMANO", "eco antes da conclusão deixa sessão humana provisória");
     let (flow6, _, _) = ctx.flow(NUMERO_A, "5571999990026", &token6, serde_json::json!({"sem_cnpj": true, "nome_contato": "Contato recuperado"})).await?;
     ensure!(flow6 == "HUMANO", "resposta do Flow aguarda reconciliação na janela humana provisória");
+    let (flow_hash6, flow_args6): (Option<String>, serde_json::Value) = sqlx::query_as("SELECT flow_token_hash, argumento FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1 AND tipo = 'flow'").bind(s6).fetch_one(&ctx.pool).await?;
+    let hashes_s6: Vec<String> = sqlx::query_scalar("SELECT flow_tokens_hash FROM portaria_sessoes WHERE id = $1").bind(s6).fetch_one(&ctx.pool).await?;
+    ensure!(flow_hash6.as_ref().is_some_and(|h| hashes_s6.contains(h)) && !flow_args6.to_string().contains(&token6), "buffer guarda somente hash do token e resposta sem token em claro");
     ctx.concluir(r6.acao_id, "ENVIADA", Some(&w6)).await?;
     let estado_lembrete6: String = sqlx::query_scalar("SELECT estado FROM portaria_acoes WHERE sessao_id = $1 AND tipo = 'LEMBRETE' AND payload ->> 'origem' = 'AGENDADO'")
         .bind(s6).fetch_one(&ctx.pool).await?;
@@ -721,6 +724,7 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     let (_, s5, _) = ctx.msg(NUMERO_A, "5571999990024").await?;
     let s5 = s5.unwrap();
     let r5 = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == s5).context("reserva humano antes")?;
+    let token5 = r5.flow_token.clone().context("token do Flow da sessão humana")?;
     let humano_em = Utc::now() + chrono::Duration::milliseconds(1);
     let (res_humano, _) = ctx.eco(NUMERO_A, "5571999990024", Some(humano_em)).await?;
     ensure!(res_humano == "HUMANO", "eco humano enquanto envio em andamento");
@@ -735,6 +739,10 @@ async fn cenario_eco(ctx: &Ctx) -> Result<()> {
     ensure!((assumiu5, ultimo5) == marcas_antes, "timestamps humanos preservados: antes={marcas_antes:?}, depois={assumiu5:?}/{ultimo5:?}");
     let (res_cliente, _, acao_cliente) = ctx.msg(NUMERO_A, "5571999990024").await?;
     ensure!(res_cliente == "HUMANO" && acao_cliente.is_none(), "mensagem seguinte continua silenciada");
+    let (res_flow_real, _, _) = ctx.flow(NUMERO_A, "5571999990024", &token5, serde_json::json!({"sem_cnpj": true})).await?;
+    let (res_botao_real, _, _) = ctx.botao(NUMERO_A, "5571999990024", "confirmo").await?;
+    let buffer_humano_real: i64 = sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(s5).fetch_one(&ctx.pool).await?;
+    ensure!(res_flow_real == "IGNORADA" && res_botao_real == "HUMANO" && buffer_humano_real == 0, "Flow/texto/botão do atendimento humano real não são guardados");
 
     // Um eco humano posterior sempre prevalece sobre a reconciliação do eco do bot.
     let (_, s4, _) = ctx.msg(NUMERO_A, "5571999990023").await?;
@@ -845,6 +853,8 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
     let (sessao, token) = ctx.ate_formulario(de).await?;
     let hash: Vec<String> = sqlx::query_scalar("SELECT flow_tokens_hash FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(pool).await?;
     ensure!(hash.len() == 1 && hash[0].len() == 64 && !hash[0].contains(&token), "só o hash do token fica na sessão");
+    let (hash_publico, _, _) = ctx.flow(NUMERO_A, de, &hash[0], serde_json::json!({"sem_cnpj": true})).await?;
+    ensure!(hash_publico == "TOKEN_INVALIDO", "RPC pública rejeita hash em vez do token original");
     let (res, _, _) = ctx.flow(NUMERO_A, de, "token-errado-123456789", serde_json::json!({"cnpj": "11222333000181"})).await?;
     ensure!(res == "TOKEN_INVALIDO", "token inválido: {res}");
     let resposta = serde_json::json!({"cnpj": "11.222.333/0001-81", "sem_cnpj": false, "nome_contato": "Carla", "whatsapp_contato": "71 99999-0050"});
@@ -1366,18 +1376,20 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
     .await?;
     // Simula a concessão padrão do Supabase (ALL nas tabelas novas) antes de reaplicar a 0074,
     // que precisa retirá-la.
-    sqlx::raw_sql("GRANT ALL ON portaria_sessoes, portaria_eventos TO anon, authenticated, service_role").execute(pool).await?;
+    sqlx::raw_sql("GRANT ALL ON portaria_sessoes, portaria_eventos, portaria_entradas_pendentes_eco TO anon, authenticated, service_role").execute(pool).await?;
     sqlx::raw_sql(MIGRATION_0074).execute(pool).await.context("reaplicar 0074 com os papéis")?;
 
     let resultado = async {
         let tabelas = [
             "portaria_config", "portaria_assuntos", "portaria_concorrentes", "portaria_contatos", "portaria_sessoes",
-            "portaria_protocolos", "portaria_eventos", "portaria_acoes", "portaria_cnpj_cache",
+            "portaria_protocolos", "portaria_eventos", "portaria_acoes", "portaria_cnpj_cache", "portaria_entradas_pendentes_eco",
         ];
         for tabela in tabelas {
             let rls: bool = sqlx::query_scalar("SELECT relrowsecurity FROM pg_class WHERE oid = $1::regclass").bind(tabela).fetch_one(pool).await?;
             ensure!(rls, "RLS ligado em {tabela}");
         }
+        let todas_rls: bool = sqlx::query_scalar("SELECT bool_and(c.relrowsecurity) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname LIKE 'portaria\\_%' ESCAPE '\\' AND c.relkind = 'r'").fetch_one(pool).await?;
+        ensure!(todas_rls, "RLS ligado em todas as tabelas portaria_*");
         let rpcs_servico = [
             format!("SELECT portaria_empresa_do_numero('{NUMERO_A}')"),
             format!("SELECT * FROM portaria_registrar_entrada('{NUMERO_A}', 'wamid.rls', '5571999990099', NULL, NULL, 'text', NULL)"),
@@ -1387,6 +1399,7 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
         ];
         let so_dono = [
             format!("SELECT portaria_encerrar_sessao({}, 1, {})", ctx.empresa_a, ctx.perfil_a),
+            format!("SELECT * FROM portaria_registrar_resposta_flow_interno('{NUMERO_A}', 'wamid.interno', '5571999990099', NULL, 'hash', '{{}}'::jsonb, NULL, true)"),
             "SELECT portaria_semear_assuntos(1)".to_string(),
             "SELECT * FROM portaria_reconhecer(1, '557199990099')".to_string(),
             "SELECT portaria_situacao_horario('{}'::jsonb, '{}', 'America/Bahia', now())".to_string(),
