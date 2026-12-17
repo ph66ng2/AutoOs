@@ -41,6 +41,8 @@ import { NotasFiscaisDaOs } from "@/components/notas-fiscais/NotasFiscaisDaOs";
 const CHAVE = "35241111222333000181550010000123451123456784";
 const CHAVE_NFCE = "29241211222333000181650020000043211876543217";
 const VERSAO = "2026-12-17T10:00:00.000000Z";
+/** Chave real (anonimizada) de uma NFS-e do Padrão Nacional: 50 posições, com letras. */
+const CHAVE_NFSE = "292740822112223330001810000000000049261270000IXON8";
 
 /** Nota só com PDF, digitada à mão. */
 const soPdf: NotaFiscal = {
@@ -236,6 +238,44 @@ describe("editar nota", () => {
     await userEvent.type(within(dialogo).getByLabelText("Chave de acesso"), CHAVE);
     await userEvent.click(within(dialogo).getByRole("button", { name: "Salvar" }));
     await waitFor(() => expect(mocks.db.editarNotaFiscal).toHaveBeenCalledWith(expect.objectContaining({ chave_acesso: CHAVE })));
+  });
+});
+
+describe("NFS-e do Padrão Nacional", () => {
+  it("anexar: a chave de 50 posições com letras vem do XML e vai inteira para o backend", async () => {
+    mocks.db.lerXmlNotaFiscal.mockResolvedValue({
+      tipo_documento: "NFSE", numero: "49", serie: "70000", chave_acesso: CHAVE_NFSE, valor_total: "120.00",
+      data_emissao: "2026-12-16", emitente_nome: "Prestador Exemplo", emitente_documento: "11222333000181", avisos: [],
+    });
+    mocks.db.anexarNotaFiscal.mockResolvedValue(10);
+    renderizar();
+    await userEvent.click(await screen.findByRole("button", { name: "Anexar nota" }));
+    const dialogo = await screen.findByRole("dialog");
+    await userEvent.upload(within(dialogo).getByLabelText("Escolher arquivos da nota"), new File(["<NFSe/>"], "nfse.xml", { type: "text/xml" }));
+    await waitFor(() => expect(within(dialogo).getByLabelText("Chave de acesso")).toHaveValue(CHAVE_NFSE));
+    expect(within(dialogo).getByLabelText("Tipo")).toHaveTextContent("NFS-e");
+    await userEvent.click(within(dialogo).getByRole("button", { name: "Anexar nota" }));
+    await waitFor(() => expect(mocks.db.anexarNotaFiscal).toHaveBeenCalledWith(expect.objectContaining({
+      tipo_documento: "NFSE", numero: "49", serie: "70000", chave_acesso: CHAVE_NFSE, valor_total: 120,
+    })));
+  });
+
+  it("editar: chave digitada em minúsculas e com espaços é aceita; curta é recusada", async () => {
+    mocks.db.listarNotasFiscais.mockResolvedValue({ itens: [{ ...soPdf, tipo_documento: "NFSE", numero: "49" }], total: 1 });
+    mocks.db.editarNotaFiscal.mockResolvedValue(undefined);
+    renderizar();
+    await abrirMenu("Fornecedor Exemplo");
+    await userEvent.click(await screen.findByRole("option", { name: "Editar nota" }));
+    const dialogo = await screen.findByRole("dialog", { name: "Editar nota fiscal" });
+    const campo = within(dialogo).getByLabelText("Chave de acesso");
+    await userEvent.type(campo, CHAVE_NFSE.slice(0, 30));
+    await userEvent.click(within(dialogo).getByRole("button", { name: "Salvar" }));
+    expect(await within(dialogo).findByText(/são 50 posições/)).toBeInTheDocument();
+    expect(mocks.db.editarNotaFiscal).not.toHaveBeenCalled();
+    await userEvent.clear(campo);
+    await userEvent.type(campo, CHAVE_NFSE.toLowerCase().replace(/(.{4})/g, "$1 "));
+    await userEvent.click(within(dialogo).getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.db.editarNotaFiscal).toHaveBeenCalledWith(expect.objectContaining({ chave_acesso: CHAVE_NFSE })));
   });
 });
 

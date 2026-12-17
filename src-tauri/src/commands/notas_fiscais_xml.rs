@@ -3,7 +3,8 @@
 //! - NF-e (modelo 55) e NFC-e (modelo 65), layout 4.00 e anteriores: `nfeProc/NFe/infNFe` ou
 //!   `NFe/infNFe`. Os dois modelos têm o mesmo leiaute; o tipo sai de `ide/mod` (ou, sem ele,
 //!   das posições 21–22 da chave de acesso).
-//! - NFS-e do Padrão Nacional (melhor esforço): `NFSe/infNFSe` com a DPS dentro.
+//! - NFS-e do Padrão Nacional (ADN, o que Salvador usa; conferido com uma NFS-e real 1.02 do
+//!   Emissor Nacional): `NFSe/infNFSe` com a DPS dentro. Chave de 50 posições no `Id="NFS…"`.
 //!
 //! Seguro por construção: o leitor não resolve entidades externas e qualquer `<!DOCTYPE>` é
 //! recusado (sem DTD não há XXE nem "billion laughs"); só as cinco entidades do XML e
@@ -54,6 +55,31 @@ pub fn chave_acesso_valida(chave: &str) -> bool {
     let resto = soma % 11;
     let dv = if resto < 2 { 0 } else { 11 - resto };
     dv == digitos[43]
+}
+
+/// Chave de acesso da NFS-e do Padrão Nacional: 50 posições, conferidas por estrutura (o
+/// leiaute nacional não usa o módulo 11 da NF-e, e não reproduzimos um DV sem a regra oficial):
+///
+/// município (7 dígitos) · ambiente gerador (1) · tipo de inscrição (1) · CNPJ/CPF (14, letras
+/// aceitas por causa do CNPJ alfanumérico) · número da NFS-e (13 dígitos) · ano e mês (4 dígitos)
+/// · código e DV (10, letras e números: a NFS-e real tem "70000IXON8").
+pub fn chave_nfse_valida(chave: &str) -> bool {
+    let b = chave.as_bytes();
+    let digitos = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    let alfanum = |r: std::ops::Range<usize>| {
+        b[r].iter().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+    };
+    b.len() == 50
+        && digitos(0..9)
+        && alfanum(9..23)
+        && digitos(23..40)
+        && alfanum(40..50)
+}
+
+/// Número da NFS-e gravado na chave (posições 24–36), sem zeros à esquerda.
+pub fn numero_da_chave_nfse(chave: &str) -> Option<String> {
+    let numero = chave.get(23..36)?.trim_start_matches('0');
+    Some(if numero.is_empty() { "0".into() } else { numero.into() })
 }
 
 /// Valor monetário do XML ("1234.5", "1234.56") → texto normalizado com duas casas.
@@ -118,6 +144,7 @@ struct Coleta {
     raiz_nfe: bool,
     raiz_nfse: bool,
     id_inf_nfe: Option<String>,
+    id_inf_nfse: Option<String>,
     campos: Vec<(String, String)>,
 }
 
@@ -160,6 +187,9 @@ fn coletar(bytes: &[u8]) -> Result<Coleta, String> {
                 }
                 if nome == "infNFe" && coleta.id_inf_nfe.is_none() {
                     coleta.id_inf_nfe = atributo(&elemento, b"Id");
+                }
+                if nome == "infNFSe" && coleta.id_inf_nfse.is_none() {
+                    coleta.id_inf_nfse = atributo(&elemento, b"Id");
                 }
                 pilha.push(nome);
                 if pilha.len() > PROFUNDIDADE_MAXIMA {
@@ -318,6 +348,23 @@ fn montar_nfse(coleta: &Coleta) -> DadosXmlNota {
         .primeiro(&["/infNFSe/emit/CNPJ", "/infNFSe/emit/CPF"])
         .map(so_digitos)
         .filter(|d| d.len() == 11 || d.len() == 14);
-    // A chave da NFS-e nacional tem 50 dígitos e outro formato: não vai para `chave_acesso`.
+    // Chave de 50 posições do Padrão Nacional, no Id da infNFSe.
+    if let Some(id) = coleta.id_inf_nfse.as_deref() {
+        let chave = id.strip_prefix("NFS").unwrap_or(id).trim().to_ascii_uppercase();
+        if chave_nfse_valida(&chave) {
+            if let (Some(numero), Some(da_chave)) = (&dados.numero, numero_da_chave_nfse(&chave)) {
+                if *numero != da_chave {
+                    dados.avisos.push(format!(
+                        "O número da NFS-e ({numero}) não confere com o da chave ({da_chave}). Confira."
+                    ));
+                }
+            }
+            dados.chave_acesso = Some(chave);
+        } else {
+            dados
+                .avisos
+                .push("A chave da NFS-e no XML não tem o formato do Padrão Nacional (50 posições).".into());
+        }
+    }
     dados
 }

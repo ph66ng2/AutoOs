@@ -19,6 +19,7 @@ import {
   camposDoXml,
   juntarArquivos,
   listarCampos,
+  normalizarChave,
   soDigitos,
   tamanhoLegivel,
   tipoDoArquivo,
@@ -172,7 +173,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
       tipo_documento: dados.tipo_documento,
       numero: dados.numero.trim(),
       serie: dados.serie?.trim() || null,
-      chave_acesso: dados.chave_acesso ? soDigitos(dados.chave_acesso) : null,
+      chave_acesso: dados.chave_acesso ? normalizarChave(dados.tipo_documento, dados.chave_acesso) || null : null,
       valor_total: dados.valor_total ?? null,
       data_emissao: dados.data_emissao || null,
       emitente_nome: dados.emitente_nome?.trim() || null,
@@ -349,7 +350,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
 
             <div className="space-y-2">
               <Label htmlFor="nf-chave">Chave de acesso</Label>
-              <Input id="nf-chave" inputMode="numeric" autoComplete="off" className="font-mono" aria-invalid={Boolean(errors.chave_acesso)} {...register("chave_acesso")} />
+              <Input id="nf-chave" inputMode={form.watch("tipo_documento") === "NFSE" ? "text" : "numeric"} autoComplete="off" className="font-mono" aria-invalid={Boolean(errors.chave_acesso)} {...register("chave_acesso")} />
               {errors.chave_acesso && <p className="text-sm text-status-bad">{errors.chave_acesso.message}</p>}
             </div>
 

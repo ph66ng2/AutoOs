@@ -30,7 +30,8 @@ use super::notas_fiscais_storage::{
     ArmazenamentoNotas, MIME_PDF, MIME_XML,
 };
 use super::notas_fiscais_xml::{
-    chave_acesso_valida, ler_xml_nota, modelo_da_chave, DadosXmlNota, MAX_BYTES_ARQUIVO,
+    chave_acesso_valida, chave_nfse_valida, ler_xml_nota, modelo_da_chave, DadosXmlNota,
+    MAX_BYTES_ARQUIVO,
 };
 
 pub const POR_PAGINA: i64 = 10;
@@ -336,8 +337,25 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
     if serie.as_ref().is_some_and(|s| s.chars().count() > 5) {
         return Err("Série com mais de 5 caracteres.".into());
     }
-    let chave_acesso = opcional(entrada.chave_acesso.clone()).map(|c| so_digitos(&c));
-    if let Some(chave) = &chave_acesso {
+    // NFS-e do Padrão Nacional: 50 posições com letras; as outras: 44 dígitos com DV.
+    let chave_acesso = opcional(entrada.chave_acesso.clone()).map(|c| {
+        if tipo_documento == "NFSE" {
+            c.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|c| c.to_ascii_uppercase())
+                .collect()
+        } else {
+            so_digitos(&c)
+        }
+    });
+    if let Some(chave) = chave_acesso.as_ref().filter(|_| tipo_documento == "NFSE") {
+        if !chave_nfse_valida(chave) && !chave_acesso_valida(chave) {
+            return Err(
+                "Chave da NFS-e inválida: são 50 posições (Padrão Nacional), como no PDF da nota."
+                    .into(),
+            );
+        }
+    } else if let Some(chave) = &chave_acesso {
         if !chave_acesso_valida(chave) {
             return Err(
                 "Chave de acesso inválida: são 44 dígitos e o dígito verificador não confere."
@@ -590,7 +608,7 @@ const SELECT_NOTAS: &str = "
       AND ($4::date IS NULL OR COALESCE(n.data_emissao, n.criado_em::date) >= $4)
       AND ($5::date IS NULL OR COALESCE(n.data_emissao, n.criado_em::date) <= $5)
       AND ($6::text IS NULL
-           OR n.numero ILIKE $6 OR n.chave_acesso LIKE $6 OR n.emitente_nome ILIKE $6
+           OR n.numero ILIKE $6 OR n.chave_acesso ILIKE $6 OR n.emitente_nome ILIKE $6
            OR n.emitente_documento LIKE $6 OR n.observacao ILIKE $6
            OR c.nome ILIKE $6 OR c.razao_social ILIKE $6 OR c.nome_fantasia ILIKE $6
            OR ($7::int IS NOT NULL AND n.equipamento_id = $7))

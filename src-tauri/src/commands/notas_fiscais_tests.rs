@@ -1,6 +1,6 @@
 use super::*;
 use crate::commands::notas_fiscais_storage::ArmazenamentoEmMemoria;
-use crate::commands::notas_fiscais_xml::valor_normalizado;
+use crate::commands::notas_fiscais_xml::{chave_nfse_valida, numero_da_chave_nfse, valor_normalizado};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::atomic::Ordering;
 
@@ -9,6 +9,9 @@ const NFE_ANTIGA: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfe
 const NFSE: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfse_nacional.xml");
 const NFCE: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfce_400_proc.xml");
 const CHAVE_NFCE: &str = "29241211222333000181650020000043211876543217";
+/// NFS-e real do Padrão Nacional (Salvador, 1.02, Emissor Nacional), anonimizada.
+const NFSE_REAL: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfse_nacional_real_2026.xml");
+const CHAVE_NFSE: &str = "292740822112223330001810000000000049261270000IXON8";
 /// NF-e real de dez/2026 (layout da reforma, com assinatura), anonimizada.
 const NFE_REAL_2026: &[u8] = include_bytes!("../../tests/fixtures/notas_fiscais/nfe_400_real_2026.xml");
 const CHAVE: &str = "35241111222333000181550010000123451123456784";
@@ -163,6 +166,59 @@ fn nfe_real_de_2026_anonimizada_preenche_todos_os_campos() {
             avisos: vec![],
         }
     );
+}
+
+#[test]
+fn nfse_real_de_salvador_padrao_nacional_preenche_todos_os_campos() {
+    // Salvador emite no Padrão Nacional (ADN): raiz NFSe 1.02, chave de 50 posições no Id da
+    // infNFSe, com letras no fim. Prestador e tomador anonimizados; valores e estrutura reais.
+    assert_eq!(
+        ler_xml_nota(NFSE_REAL).unwrap(),
+        DadosXmlNota {
+            tipo_documento: "NFSE".into(),
+            numero: Some("49".into()),
+            serie: Some("70000".into()),
+            chave_acesso: Some(CHAVE_NFSE.into()),
+            valor_total: Some("120.00".into()),
+            data_emissao: Some("2026-12-16".into()),
+            emitente_nome: Some("PRESTADOR EXEMPLO DE ASSISTENCIA TECNICA EM PERIFERICOS LTDA".into()),
+            emitente_documento: Some("11222333000181".into()),
+            avisos: vec![],
+        }
+    );
+}
+
+#[test]
+fn chave_da_nfse_e_conferida_pela_estrutura_do_padrao_nacional() {
+    assert!(chave_nfse_valida(CHAVE_NFSE));
+    assert_eq!(numero_da_chave_nfse(CHAVE_NFSE).as_deref(), Some("49"));
+    // CNPJ alfanumérico (2026) cabe na posição da inscrição.
+    assert!(chave_nfse_valida(&CHAVE_NFSE.replace("11222333000181", "12ABC34501DE35")));
+    for invalida in [
+        &CHAVE_NFSE[..49],
+        &format!("{CHAVE_NFSE}0"),
+        &CHAVE_NFSE.to_lowercase(),
+        &CHAVE_NFSE.replacen("2927408", "29274A8", 1),
+        &CHAVE_NFSE.replace("0000000000049", "00000000000X9"),
+        &CHAVE_NFSE.replace("IXON8", "IXON-"),
+    ] {
+        assert!(!chave_nfse_valida(invalida), "{invalida}");
+    }
+}
+
+#[test]
+fn nfse_com_chave_estranha_ou_numero_divergente_avisa() {
+    let texto = String::from_utf8(NFSE_REAL.to_vec()).unwrap();
+    let curta = texto.replace(CHAVE_NFSE, &CHAVE_NFSE[..40]);
+    let dados = ler_xml_nota(curta.as_bytes()).unwrap();
+    assert_eq!(dados.chave_acesso, None);
+    assert!(dados.avisos[0].contains("Padrão Nacional"), "{:?}", dados.avisos);
+    assert_eq!(dados.numero.as_deref(), Some("49"), "o resto continua preenchido");
+
+    let outro_numero = texto.replace("<nNFSe>49</nNFSe>", "<nNFSe>50</nNFSe>");
+    let dados = ler_xml_nota(outro_numero.as_bytes()).unwrap();
+    assert_eq!(dados.chave_acesso.as_deref(), Some(CHAVE_NFSE));
+    assert!(dados.avisos.iter().any(|a| a.contains("não confere")), "{:?}", dados.avisos);
 }
 
 #[test]
@@ -422,6 +478,31 @@ fn nfce_e_aceita_e_o_modelo_da_chave_precisa_bater_com_o_tipo() {
         ..entrada_valida()
     })
     .is_ok());
+}
+
+#[test]
+fn nfse_aceita_a_chave_de_50_posicoes_e_as_outras_nao() {
+    let nfse = validar_nota(&NovaNotaFiscalInput {
+        tipo_documento: Some("NFSE".into()),
+        numero: Some("49".into()),
+        chave_acesso: Some(" 2927 4082 2112 2233 3000 1810 0000 0000 0049 2612 7000 0ixo n8 ".into()),
+        ..entrada_valida()
+    })
+    .unwrap();
+    assert_eq!(nfse.chave_acesso.as_deref(), Some(CHAVE_NFSE), "maiúsculas, sem espaços");
+    let erro = validar_nota(&NovaNotaFiscalInput {
+        tipo_documento: Some("NFSE".into()),
+        chave_acesso: Some(CHAVE_NFSE[..45].into()),
+        ..entrada_valida()
+    })
+    .unwrap_err();
+    assert!(erro.contains("50 posições"), "{erro}");
+    // NF-e com chave de NFS-e: as letras saem e sobra uma chave inválida.
+    assert!(validar_nota(&NovaNotaFiscalInput {
+        chave_acesso: Some(CHAVE_NFSE.into()),
+        ..entrada_valida()
+    })
+    .is_err());
 }
 
 // ─── Mescla do XML (puro) ───────────────────────────────────────────────────
@@ -1098,4 +1179,47 @@ async fn editar_troca_vinculos_e_recusa_chave_de_outra_nota_e_empresa_alheia() {
     assert!(editar_com(&pool, alheia, primeira, &com_os, None).await.is_err());
     assert!(alvo_do_arquivo(&pool, alheia, primeira, "XML").await.is_err());
     limpar(&pool, &[empresa_id, alheia]).await;
+}
+
+#[tokio::test]
+async fn nfse_real_e_gravada_com_a_chave_de_50_posicoes_e_achada_pela_busca() {
+    let Some((pool, empresa_id, _, _)) = banco_de_teste().await else {
+        return;
+    };
+    let memoria = ArmazenamentoEmMemoria::default();
+    let dados = ler_xml_nota(NFSE_REAL).unwrap();
+    let mut nota = validar_nota(&NovaNotaFiscalInput {
+        tipo_documento: Some(dados.tipo_documento.clone()),
+        numero: dados.numero.clone(),
+        serie: dados.serie.clone(),
+        chave_acesso: dados.chave_acesso.clone(),
+        valor_total: Some(120.0),
+        data_emissao: dados.data_emissao.clone(),
+        emitente_nome: dados.emitente_nome.clone(),
+        emitente_documento: dados.emitente_documento.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    nota.campos_do_xml = campos_iguais_ao_xml(&CamposNota::da_nota(&nota), &CamposNota::do_xml(&dados));
+    assert_eq!(nota.campos_do_xml.len(), 7, "{:?}", nota.campos_do_xml);
+    let arquivos = validar_arquivos(&[arquivo("nfse.xml", NFSE_REAL)]).unwrap();
+    let id = anexar_com(&memoria, &pool, empresa_id, None, &nota, arquivos).await.unwrap();
+    let lida = nota_lida(&pool, empresa_id, id).await;
+    assert_eq!(lida.chave_acesso.as_deref(), Some(CHAVE_NFSE));
+    assert_eq!(lida.serie.as_deref(), Some("70000"));
+    let achou = listar_com(
+        &pool,
+        empresa_id,
+        &FiltroNotasFiscais { busca: Some("ixon8".into()), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    assert_eq!(achou.total, 1, "busca pela chave sem diferenciar maiúsculas");
+    // O banco recusa chave de 50 posições em tipo que não é NFS-e (mesmo pulando a validação).
+    let recusada = sqlx::query("UPDATE notas_fiscais SET tipo_documento = 'NFE' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await;
+    assert!(recusada.unwrap_err().to_string().contains("ck_notas_fiscais_chave"));
+    limpar(&pool, &[empresa_id]).await;
 }

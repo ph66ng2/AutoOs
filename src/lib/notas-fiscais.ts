@@ -45,6 +45,33 @@ export function chaveAcessoValida(valor: string): boolean {
   return dv === Number(valor[43]);
 }
 
+/**
+ * Chave da NFS-e do Padrão Nacional (Salvador usa): 50 posições com letras. Mesma estrutura de
+ * `chave_nfse_valida` no Rust: município (7) · ambiente (1) · tipo de inscrição (1) · CNPJ/CPF (14)
+ * · número (13) · ano e mês (4) · código e DV (10).
+ */
+export function chaveNfseValida(valor: string): boolean {
+  return /^[0-9]{9}[0-9A-Z]{14}[0-9]{17}[0-9A-Z]{10}$/.test(valor);
+}
+
+/** Chave como o backend guarda: NFS-e mantém letras (em maiúsculas); as outras, só dígitos. */
+export function normalizarChave(tipo: TipoDocumentoNota, valor: string): string {
+  return tipo === "NFSE" ? valor.replace(/[^0-9a-z]/gi, "").toUpperCase() : soDigitos(valor);
+}
+
+/** Mensagem da chave inválida para o tipo, ou null se vale. Vazia vale (a chave é opcional). */
+export function erroDaChave(tipo: TipoDocumentoNota, valor: string): string | null {
+  const chave = normalizarChave(tipo, valor);
+  if (!chave) return null;
+  if (tipo === "NFSE") {
+    return chaveNfseValida(chave) || chaveAcessoValida(chave)
+      ? null
+      : "Chave da NFS-e inválida: são 50 posições (Padrão Nacional), como no PDF da nota.";
+  }
+  if (!chaveAcessoValida(chave)) return "Chave inválida: são 44 dígitos e o dígito verificador não confere.";
+  return conflitoTipoChave(tipo, chave);
+}
+
 /** Modelo na chave (posições 21–22): "55" NF-e, "65" NFC-e. */
 export function modeloDaChave(chave: string): string | null {
   return /^\d{44}$/.test(chave) ? chave.slice(20, 22) : null;
@@ -78,7 +105,7 @@ export function listarCampos(campos: readonly (CampoDoXmlNota | string)[]): stri
 
 /** "3524 1111 2223 …" para leitura; o valor guardado é só dígitos. */
 export function formatarChave(chave: string): string {
-  return soDigitos(chave).replace(/(\d{4})(?=\d)/g, "$1 ");
+  return chave.replace(/[^0-9a-z]/gi, "").toUpperCase().replace(/([0-9A-Z]{4})(?=[0-9A-Z])/g, "$1 ");
 }
 
 export type TipoArquivoNota = "PDF" | "XML";

@@ -99,3 +99,20 @@ describe("NFC-e e campos do XML (0077)", () => {
     expect(listarCampos([])).toBe("");
   });
 });
+
+describe("chave da NFS-e do Padrão Nacional", () => {
+  it("50 posições com letras; NF-e continua com 44 dígitos e DV", async () => {
+    const { chaveNfseValida, erroDaChave, formatarChave, normalizarChave } = await import("./notas-fiscais");
+    const nfse = "292740822112223330001810000000000049261270000IXON8";
+    expect(chaveNfseValida(nfse)).toBe(true);
+    expect(chaveNfseValida(nfse.slice(0, 49))).toBe(false);
+    expect(chaveNfseValida(nfse.toLowerCase())).toBe(false);
+    expect(normalizarChave("NFSE", " 2927-4082 ixon8 ")).toBe("29274082IXON8");
+    expect(normalizarChave("NFE", "3524 1111 ab")).toBe("35241111");
+    expect(erroDaChave("NFSE", nfse.toLowerCase())).toBeNull();
+    expect(erroDaChave("NFSE", nfse.slice(0, 30))).toMatch(/50 posições/);
+    expect(erroDaChave("NFE", nfse)).toMatch(/44 dígitos/);
+    expect(erroDaChave("NFE", "")).toBeNull();
+    expect(formatarChave(nfse)).toBe("2927 4082 2112 2233 3000 1810 0000 0000 0049 2612 7000 0IXO N8");
+  });
+});

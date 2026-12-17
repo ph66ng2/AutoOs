@@ -52,7 +52,8 @@ Desde a `0077` (segunda parte):
 - `notas_fiscais`: empresa, pasta no bucket, OS e cliente opcionais (FKs compostas
   `(x_id, empresa_id)`; apagar a OS ou o cliente **desvincula** a nota com
   `ON DELETE SET NULL (coluna)`, nunca apaga a nota), tipo (`NFE`, `NFCE`, `NFSE`, `OUTRO`),
-  número, série, chave de acesso (44 dígitos; única por empresa), valor `NUMERIC(14,2)`, emissão,
+  número, série, chave de acesso (44 dígitos; na NFS-e, 50 posições do Padrão Nacional, com
+  letras; única por empresa), valor `NUMERIC(14,2)`, emissão,
   emitente, CNPJ/CPF, observação, quem anexou e `campos_do_xml` (0077, ver abaixo).
 - `notas_fiscais_arquivos`: tipo (`PDF`/`XML`, um de cada por nota), `storage_path`, nome
   original, MIME, tamanho e SHA-256. **Nunca os bytes** (nem data URI, nem base64, nem o XML em
@@ -146,10 +147,19 @@ arquivo sem dono fica só no bucket privado e vai para o log (`NOTA_FISCAL_STORA
   sai de `ide/mod` (55 → `NFE`, 65 → `NFCE`); sem ele, das posições 21–22 da chave. Se `ide/mod` e a
   chave discordarem, vale o `ide/mod` e a tela avisa. Na tela e no backend, tipo NF-e com chave de
   modelo 65 (ou NFC-e com 55) é recusado.
-- **NFS-e do Padrão Nacional, melhor esforço** (`NFSe/infNFSe`): número (`nNFSe`), série e emissão
-  da DPS, valor (`vServ`, senão `vLiq`), emitente. A chave de 50 dígitos da NFS-e não vai para
-  `chave_acesso`. **Pendente:** validar com uma NFS-e real da BMI (Salvador), descobrir pelo XML se
-  é o Padrão Nacional ou o municipal e decidir onde guardar a chave de 50 dígitos.
+- **NFS-e do Padrão Nacional** (`NFSe/infNFSe`). **Salvador emite no Padrão Nacional** (ADN):
+  conferido com uma NFS-e real da BMI (versão 1.02, Emissor Nacional, dez/2026; não é o padrão
+  municipal ABRASF). Lê número (`nNFSe`), série e emissão da DPS (`infDPS/serie`, `infDPS/dhEmi`),
+  valor (`vServPrest/vServ`, senão `vLiq`), emitente (`infNFSe/emit`: `xNome` + CNPJ/CPF) e a
+  **chave de 50 posições** do atributo `Id="NFS…"` da `infNFSe`.
+  - A chave **tem letras**: a nota real termina em `…70000IXON8`. Estrutura: município (7) ·
+    ambiente gerador (1) · tipo de inscrição (1) · CNPJ/CPF (14, com letras por causa do CNPJ
+    alfanumérico) · número da NFS-e (13) · ano e mês (4) · código e DV (10). É conferida por essa
+    estrutura (`chave_nfse_valida`), não por módulo 11: o DV da NFS-e não é reproduzido sem a regra
+    oficial. Se o número da chave não bater com `nNFSe`, a tela avisa.
+  - Fica em `chave_acesso` (decisão da 0077): a busca, a unicidade por empresa e a tela já
+    funcionam; a CHECK aceita 44 dígitos para qualquer tipo e as 50 posições só para `NFSE`. A busca
+    pela chave não diferencia maiúsculas.
 - Seguro: `<!DOCTYPE>` é recusado (sem DTD não há XXE nem "billion laughs"), só as cinco entidades
   do XML e referências numéricas, limite de 10 MB e de profundidade.
 - Falha na leitura ou XML que não é nota vira **aviso** na tela; o operador preenche à mão.
@@ -186,7 +196,8 @@ Antes do passo 3, anexar falha com "O armazenamento de notas recusou o pedido" e
 ## Testes
 
 - `src-tauri/src/commands/notas_fiscais_tests.rs`: parser (NF-e 4.00 anonimizada, layout antigo com
-  `dEmi`, NF-e real de dez/2026 anonimizada (layout da reforma, com assinatura), NFC-e 4.00 fictícia, modelo por `ide/mod` ou pela chave, NFS-e, XML inválido, não-NF-e,
+  `dEmi`, NF-e real de dez/2026 anonimizada (layout da reforma, com assinatura), NFS-e real do
+  Padrão Nacional (Salvador) anonimizada, chave da NFS-e, NFC-e 4.00 fictícia, modelo por `ide/mod` ou pela chave, NFS-e, XML inválido, não-NF-e,
   chave com DV errado, XXE/DOCTYPE, tamanho), permissões por perfil-modelo e por comando
   (`exigir_gerencia`), validação (tipo × modelo da chave), mescla do XML, armazenamento em memória e
   "falha do provedor não grava linha" (anexar e acrescentar arquivo). Com
