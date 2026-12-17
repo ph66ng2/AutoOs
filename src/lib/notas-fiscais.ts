@@ -2,7 +2,7 @@
  * Regras puras das notas fiscais na tela: chave de acesso, arquivos aceitos e o que o XML
  * preenche no formulário. O backend repete as mesmas validações (`commands/notas_fiscais.rs`).
  */
-import type { DadosXmlNota, SensitivePermission, TipoDocumentoNota } from "@/types";
+import type { CampoDoXmlNota, DadosXmlNota, SensitivePermission, TipoDocumentoNota } from "@/types";
 import { SENSITIVE_PERMISSIONS } from "@/types";
 
 /** Mesmo limite do bucket `notas-fiscais` (migration 0076). */
@@ -10,6 +10,7 @@ export const MAX_BYTES_NOTA = 10 * 1024 * 1024;
 
 export const TIPOS_DOCUMENTO: { valor: TipoDocumentoNota; rotulo: string }[] = [
   { valor: "NFE", rotulo: "NF-e" },
+  { valor: "NFCE", rotulo: "NFC-e" },
   { valor: "NFSE", rotulo: "NFS-e" },
   { valor: "OUTRO", rotulo: "Outro" },
 ];
@@ -23,7 +24,7 @@ export function podeVerNotas(temPermissao: (p: SensitivePermission) => boolean):
   return temPermissao(SENSITIVE_PERMISSIONS.VIEW_EXPENSES);
 }
 
-/** Quem anexa e apaga: Consultar despesas e Ações financeiras (Financeiro e Administrador). */
+/** Quem anexa, edita, troca arquivo e apaga: Consultar despesas e Ações financeiras (Financeiro e Administrador). */
 export function podeGerenciarNotas(temPermissao: (p: SensitivePermission) => boolean): boolean {
   return podeVerNotas(temPermissao) && temPermissao(SENSITIVE_PERMISSIONS.FINANCIAL_ACTIONS);
 }
@@ -42,6 +43,37 @@ export function chaveAcessoValida(valor: string): boolean {
   const resto = soma % 11;
   const dv = resto < 2 ? 0 : 11 - resto;
   return dv === Number(valor[43]);
+}
+
+/** Modelo na chave (posições 21–22): "55" NF-e, "65" NFC-e. */
+export function modeloDaChave(chave: string): string | null {
+  return /^\d{44}$/.test(chave) ? chave.slice(20, 22) : null;
+}
+
+/** Mesma regra do backend: NF-e com chave de NFC-e (ou o contrário) é engano de tipo. */
+export function conflitoTipoChave(tipo: TipoDocumentoNota, chave: string): string | null {
+  const modelo = modeloDaChave(chave);
+  if (tipo === "NFE" && modelo === "65") return "A chave é de uma NFC-e (modelo 65): troque o tipo para NFC-e.";
+  if (tipo === "NFCE" && modelo === "55") return "A chave é de uma NF-e (modelo 55): troque o tipo para NF-e.";
+  return null;
+}
+
+const ROTULOS_CAMPO: Record<string, string> = {
+  tipo_documento: "tipo",
+  numero: "número",
+  serie: "série",
+  chave_acesso: "chave de acesso",
+  valor_total: "valor total",
+  data_emissao: "emissão",
+  emitente_nome: "emitente",
+  emitente_documento: "CNPJ ou CPF do emitente",
+};
+
+/** ["numero", "valor_total"] → "número e valor total". */
+export function listarCampos(campos: readonly (CampoDoXmlNota | string)[]): string {
+  const nomes = campos.map((campo) => ROTULOS_CAMPO[campo] ?? campo);
+  if (nomes.length <= 1) return nomes.join("");
+  return `${nomes.slice(0, -1).join(", ")} e ${nomes[nomes.length - 1]}`;
 }
 
 /** "3524 1111 2223 …" para leitura; o valor guardado é só dígitos. */

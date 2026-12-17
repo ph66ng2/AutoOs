@@ -40,8 +40,8 @@ export default function NotasFiscais() {
   const { hasPermission, ensureSensitiveAccess } = useSensitiveAccess();
   const podeGerenciar = podeGerenciarNotas(hasPermission);
 
-  const { notas, total, loading, error, destaques, anexar, excluir, recarregar } = useNotasFiscais({ busca, de, ate, pagina });
-  const { acoes, dialogos } = useAcoesNotaFiscal({ podeGerenciar, excluir });
+  const { notas, total, loading, error, destaques, anexar, editar, acrescentarArquivo, excluir, recarregar } = useNotasFiscais({ busca, de, ate, pagina });
+  const { acoes, dialogos } = useAcoesNotaFiscal({ podeGerenciar, excluir, editar, acrescentarArquivo });
   const tabelaRef = useRef<HTMLTableSectionElement>(null);
   useDeslizeDaLista(tabelaRef, destaques);
 

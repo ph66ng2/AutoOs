@@ -18,12 +18,13 @@ import {
   arquivoEmBase64,
   camposDoXml,
   juntarArquivos,
+  listarCampos,
   soDigitos,
   tamanhoLegivel,
   tipoDoArquivo,
   TIPOS_DOCUMENTO,
 } from "@/lib/notas-fiscais";
-import type { NovaNotaFiscalInput } from "@/types";
+import type { EdicaoNotaFiscalInput, NotaFiscal, NovaNotaFiscalInput } from "@/types";
 
 const VAZIO: NotaFiscalFormData = {
   tipo_documento: "NFE",
@@ -43,15 +44,35 @@ type LeituraXml =
   | { estado: "lido"; avisos: string[] }
   | { estado: "falhou"; motivo: string };
 
+type Resposta = { sucesso: true } | { sucesso: false; erro: string };
+
 interface AnexarNotaDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Aba da OS: a nota já vem vinculada a esta OS (e o backend usa o cliente dela). */
   os?: { id: number; resumo: string };
-  onAnexar: (input: NovaNotaFiscalInput) => Promise<{ sucesso: true } | { sucesso: false; erro: string }>;
+  onAnexar?: (input: NovaNotaFiscalInput) => Promise<Resposta>;
+  /** Com `nota`, o diálogo edita os dados dela (sem arquivos; eles mudam por "Acrescentar/Trocar"). */
+  nota?: NotaFiscal | null;
+  onEditar?: (input: EdicaoNotaFiscalInput) => Promise<Resposta>;
 }
 
-export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNotaDialogProps) {
+function valoresDaNota(nota: NotaFiscal): NotaFiscalFormData {
+  return {
+    tipo_documento: nota.tipo_documento,
+    numero: nota.numero ?? "",
+    serie: nota.serie ?? "",
+    chave_acesso: nota.chave_acesso ?? "",
+    valor_total: nota.valor_total ?? undefined,
+    data_emissao: nota.data_emissao ?? "",
+    emitente_nome: nota.emitente_nome ?? "",
+    emitente_documento: nota.emitente_documento ?? "",
+    observacao: nota.observacao ?? "",
+  };
+}
+
+export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEditar }: AnexarNotaDialogProps) {
+  const editando = Boolean(nota);
   const [arquivos, setArquivos] = useState<File[]>([]);
   const [recusados, setRecusados] = useState<string[]>([]);
   const [arrastando, setArrastando] = useState(false);
@@ -70,15 +91,17 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
 
   useEffect(() => {
     if (!open) return;
-    reset(VAZIO);
+    reset(nota ? valoresDaNota(nota) : VAZIO);
     setArquivos([]);
     setRecusados([]);
     setLeitura({ estado: "nenhum" });
-    setOsNumero("");
-    setCliente(null);
+    setOsNumero(nota?.equipamento_id ? String(nota.equipamento_id) : "");
+    setCliente(nota?.cliente_id ? { id: nota.cliente_id, nome: nota.cliente_nome ?? `Cliente #${nota.cliente_id}` } : null);
     setErro(null);
     xmlLido.current = null;
     camposXmlAplicados.current = {};
+    // A nota aberta é lida só ao abrir: recarga ao vivo não apaga o que está sendo digitado.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, reset]);
 
   async function lerXml(arquivo: File) {
@@ -138,47 +161,66 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
   }
 
   async function salvar(dados: NotaFiscalFormData) {
-    if (arquivos.length === 0) {
+    if (!editando && arquivos.length === 0) {
       setErro("Anexe o PDF ou o XML da nota.");
       return;
     }
-    const numeroOs = os ? os.id : osNumero.trim() ? Number(soDigitos(osNumero)) : null;
+    const numeroOs = os && !editando ? os.id : osNumero.trim() ? Number(soDigitos(osNumero)) : null;
+    const campos = {
+      equipamento_id: numeroOs || null,
+      cliente_id: cliente?.id ?? null,
+      tipo_documento: dados.tipo_documento,
+      numero: dados.numero.trim(),
+      serie: dados.serie?.trim() || null,
+      chave_acesso: dados.chave_acesso ? soDigitos(dados.chave_acesso) : null,
+      valor_total: dados.valor_total ?? null,
+      data_emissao: dados.data_emissao || null,
+      emitente_nome: dados.emitente_nome?.trim() || null,
+      emitente_documento: dados.emitente_documento ? soDigitos(dados.emitente_documento) : null,
+      observacao: dados.observacao?.trim() || null,
+    };
     setSalvando(true);
     setErro(null);
     try {
-      const resultado = await onAnexar({
-        equipamento_id: numeroOs || null,
-        cliente_id: cliente?.id ?? null,
-        tipo_documento: dados.tipo_documento,
-        numero: dados.numero.trim(),
-        serie: dados.serie?.trim() || null,
-        chave_acesso: dados.chave_acesso ? soDigitos(dados.chave_acesso) : null,
-        valor_total: dados.valor_total ?? null,
-        data_emissao: dados.data_emissao || null,
-        emitente_nome: dados.emitente_nome?.trim() || null,
-        emitente_documento: dados.emitente_documento ? soDigitos(dados.emitente_documento) : null,
-        observacao: dados.observacao?.trim() || null,
-        arquivos: await Promise.all(
-          arquivos.map(async (arquivo) => ({ nome: arquivo.name, conteudo_base64: await arquivoEmBase64(arquivo) })),
-        ),
-      });
+      let resultado: Resposta;
+      if (nota && onEditar) {
+        resultado = await onEditar({ ...campos, id: nota.id, versao: nota.atualizado_em });
+      } else if (onAnexar) {
+        resultado = await onAnexar({
+          ...campos,
+          arquivos: await Promise.all(
+            arquivos.map(async (arquivo) => ({ nome: arquivo.name, conteudo_base64: await arquivoEmBase64(arquivo) })),
+          ),
+        });
+      } else return;
       if (resultado.sucesso) onOpenChange(false);
       else setErro(resultado.erro);
     } catch (err) {
-      setErro(err instanceof Error ? err.message : "Não foi possível anexar a nota.");
+      setErro(err instanceof Error ? err.message : editando ? "Não foi possível salvar a nota." : "Não foi possível anexar a nota.");
     } finally {
       setSalvando(false);
     }
   }
 
+  const veioDoXml = nota?.arquivos.some((arquivo) => arquivo.tipo === "XML") ? (nota.campos_do_xml ?? []) : [];
+
   return (
     <Dialog open={open} onOpenChange={(aberto) => !salvando && onOpenChange(aberto)}>
       <DialogContent tamanho="g" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>Anexar nota fiscal</DialogTitle>
+          <DialogTitle>{editando ? "Editar nota fiscal" : "Anexar nota fiscal"}</DialogTitle>
         </DialogHeader>
         <form onSubmit={handleSubmit(salvar)} className="flex min-h-0 flex-1 flex-col" noValidate>
           <DialogBody className="space-y-grupo">
+            {editando && veioDoXml.length > 0 && (
+              <p className="flex items-start gap-2 text-sm text-muted-foreground">
+                <Info className="mt-1 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Vieram do XML: {listarCampos(veioDoXml)}. Se você trocar o XML, só esses mudam; o que você editar aqui fica.
+                </span>
+              </p>
+            )}
+            {!editando && (
             <div
               onDragOver={(evento) => { evento.preventDefault(); setArrastando(true); }}
               onDragLeave={() => setArrastando(false)}
@@ -230,6 +272,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
                 <p key={motivo} role="alert" className="mt-2 text-sm text-status-bad">{motivo}</p>
               ))}
             </div>
+            )}
 
             {leitura.estado !== "nenhum" && (
               <p role="status" className="flex items-start gap-2 text-sm text-muted-foreground">
@@ -323,7 +366,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
               </div>
             </div>
 
-            {os ? (
+            {os && !editando ? (
               <p className="text-sm text-muted-foreground">Vinculada a <span className="font-semibold text-foreground">{os.resumo}</span> e ao cliente dela.</p>
             ) : (
               <div className="grid gap-4 sm:grid-cols-[160px_minmax(0,1fr)]">
@@ -346,8 +389,8 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar }: AnexarNot
           <DialogFooter>
             <Button type="button" variant="outline" disabled={salvando} onClick={() => onOpenChange(false)}>Cancelar</Button>
             <Button type="submit" disabled={salvando || leitura.estado === "lendo"} className="relative min-w-[140px]">
-              <span className={cn(salvando && "invisible")}>Anexar nota</span>
-              {salvando && <Loader2 className="absolute h-4 w-4 animate-spin" aria-label="Anexando" />}
+              <span className={cn(salvando && "invisible")}>{editando ? "Salvar" : "Anexar nota"}</span>
+              {salvando && <Loader2 className="absolute h-4 w-4 animate-spin" aria-label={editando ? "Salvando" : "Anexando"} />}
             </Button>
           </DialogFooter>
         </form>

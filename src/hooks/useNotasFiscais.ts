@@ -3,7 +3,7 @@ import { argSegundoPlano } from "@/lib/ao-vivo";
 import { useAtualizacaoAoVivo, useDestaquesAoVivo } from "@/hooks/useAtualizacaoAoVivo";
 import { db } from "@/lib/db";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
-import type { Cliente, NotaFiscal, NovaNotaFiscalInput } from "@/types";
+import type { ArquivoDaNotaInput, Cliente, EdicaoNotaFiscalInput, NotaFiscal, NovaNotaFiscalInput, ResultadoArquivoNota } from "@/types";
 
 export interface UseNotasFiscaisParams {
   busca?: string;
@@ -158,6 +158,26 @@ export function useNotasFiscais(params: UseNotasFiscaisParams = {}) {
     }
   };
 
+  const editar = async (input: EdicaoNotaFiscalInput): Promise<Resultado> => {
+    try {
+      await db.editarNotaFiscal(input);
+      await carregar();
+      return { sucesso: true, valor: undefined };
+    } catch (err) {
+      return { sucesso: false, erro: mensagem(err, "Não foi possível salvar a nota.") };
+    }
+  };
+
+  const acrescentarArquivo = async (input: ArquivoDaNotaInput): Promise<Resultado<ResultadoArquivoNota>> => {
+    try {
+      const valor = await db.acrescentarArquivoNotaFiscal(input);
+      await carregar();
+      return { sucesso: true, valor };
+    } catch (err) {
+      return { sucesso: false, erro: mensagem(err, "Não foi possível enviar o arquivo.") };
+    }
+  };
+
   const excluir = async (id: number): Promise<Resultado> => {
     try {
       await db.excluirNotaFiscal(id);
@@ -168,7 +188,7 @@ export function useNotasFiscais(params: UseNotasFiscaisParams = {}) {
     }
   };
 
-  return { notas, total, loading, error, destaques, anexar, excluir, recarregar: carregar };
+  return { notas, total, loading, error, destaques, anexar, editar, acrescentarArquivo, excluir, recarregar: carregar };
 }
 
 /** Leitura do XML para conferência antes de salvar (falha vira aviso na tela). */

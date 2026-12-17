@@ -76,3 +76,26 @@ describe("notas fiscais: regras da tela", () => {
     expect(podeGerenciarNotas(perfil("VIEW_EXPENSES"))).toBe(false);
   });
 });
+
+describe("NFC-e e campos do XML (0077)", () => {
+  it("tipo e modelo da chave precisam combinar, como no backend", async () => {
+    const { conflitoTipoChave, modeloDaChave, rotuloTipoDocumento } = await import("./notas-fiscais");
+    const nfce = "29241211222333000181650020000043211876543217";
+    const nfe = "35241111222333000181550010000123451123456784";
+    expect(modeloDaChave(nfce)).toBe("65");
+    expect(modeloDaChave(nfe)).toBe("55");
+    expect(modeloDaChave("123")).toBeNull();
+    expect(conflitoTipoChave("NFE", nfce)).toMatch(/NFC-e/);
+    expect(conflitoTipoChave("NFCE", nfe)).toMatch(/NF-e/);
+    expect(conflitoTipoChave("NFCE", nfce)).toBeNull();
+    expect(conflitoTipoChave("OUTRO", nfce)).toBeNull();
+    expect(rotuloTipoDocumento("NFCE")).toBe("NFC-e");
+  });
+
+  it("lista os campos em português", async () => {
+    const { listarCampos } = await import("./notas-fiscais");
+    expect(listarCampos(["numero"])).toBe("número");
+    expect(listarCampos(["numero", "chave_acesso", "valor_total"])).toBe("número, chave de acesso e valor total");
+    expect(listarCampos([])).toBe("");
+  });
+});

@@ -1,6 +1,8 @@
 //! Leitura do XML de uma nota fiscal para pré-preencher o cadastro.
 //!
-//! - NF-e (layout 4.00 e anteriores): `nfeProc/NFe/infNFe` ou `NFe/infNFe`.
+//! - NF-e (modelo 55) e NFC-e (modelo 65), layout 4.00 e anteriores: `nfeProc/NFe/infNFe` ou
+//!   `NFe/infNFe`. Os dois modelos têm o mesmo leiaute; o tipo sai de `ide/mod` (ou, sem ele,
+//!   das posições 21–22 da chave de acesso).
 //! - NFS-e do Padrão Nacional (melhor esforço): `NFSe/infNFSe` com a DPS dentro.
 //!
 //! Seguro por construção: o leitor não resolve entidades externas e qualquer `<!DOCTYPE>` é
@@ -21,7 +23,7 @@ const PROFUNDIDADE_MAXIMA: usize = 64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DadosXmlNota {
-    /// "NFE" ou "NFSE".
+    /// "NFE", "NFCE" ou "NFSE".
     pub tipo_documento: String,
     pub numero: Option<String>,
     pub serie: Option<String>,
@@ -209,7 +211,20 @@ pub fn ler_xml_nota(bytes: &[u8]) -> Result<DadosXmlNota, String> {
     } else if coleta.raiz_nfse {
         Ok(montar_nfse(&coleta))
     } else {
-        Err("O XML não é de uma NF-e nem de uma NFS-e reconhecida.".into())
+        Err("O XML não é de uma NF-e, NFC-e nem de uma NFS-e reconhecida.".into())
+    }
+}
+
+/// Modelo do documento na chave de acesso (posições 21–22): "55" NF-e, "65" NFC-e.
+pub fn modelo_da_chave(chave: &str) -> Option<&str> {
+    (chave.len() == 44).then(|| &chave[20..22])
+}
+
+fn tipo_do_modelo(modelo: &str) -> Option<&'static str> {
+    match modelo {
+        "55" => Some("NFE"),
+        "65" => Some("NFCE"),
+        _ => None,
     }
 }
 
@@ -254,6 +269,24 @@ fn montar_nfe(coleta: &Coleta) -> DadosXmlNota {
         dados
             .avisos
             .push("A chave de acesso do XML é inválida (dígito verificador não confere).".into());
+    }
+
+    let modelo_ide = coleta.primeiro(&["/infNFe/ide/mod"]).map(str::trim);
+    let modelo_chave = dados.chave_acesso.as_deref().and_then(modelo_da_chave);
+    if let (Some(ide), Some(chave)) = (modelo_ide, modelo_chave) {
+        if ide != chave {
+            dados.avisos.push(format!(
+                "O modelo do XML ({ide}) não confere com o da chave de acesso ({chave}). Confira o tipo."
+            ));
+        }
+    }
+    if let Some(modelo) = modelo_ide.or(modelo_chave) {
+        match tipo_do_modelo(modelo) {
+            Some(tipo) => dados.tipo_documento = tipo.into(),
+            None => dados
+                .avisos
+                .push(format!("Modelo {modelo} não reconhecido; o tipo ficou como NF-e.")),
+        }
     }
     dados
 }

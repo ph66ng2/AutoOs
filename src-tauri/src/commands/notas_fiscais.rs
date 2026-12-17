@@ -8,6 +8,10 @@
 //!
 //! Empresa sempre pela sessão; arquivos só no armazenamento (`notas_fiscais_storage`), nunca
 //! no banco. Se o armazenamento falhar, nada é gravado no banco.
+//!
+//! Depois de salva (0077), a nota pode ser editada e receber o arquivo que falta (ou trocar o
+//! PDF/XML) sem ser apagada. `campos_do_xml` diz quais campos vieram do XML atual: ao trocar ou
+//! acrescentar o XML, só esses e os vazios recebem o valor novo; os digitados à mão ficam.
 
 use base64::Engine;
 use chrono::NaiveDate;
@@ -25,11 +29,13 @@ use super::notas_fiscais_storage::{
     armazenamento_do_ambiente, caminho_novo, caminho_valido, hash_hex, pasta_nova,
     ArmazenamentoNotas, MIME_PDF, MIME_XML,
 };
-use super::notas_fiscais_xml::{chave_acesso_valida, ler_xml_nota, DadosXmlNota, MAX_BYTES_ARQUIVO};
+use super::notas_fiscais_xml::{
+    chave_acesso_valida, ler_xml_nota, modelo_da_chave, DadosXmlNota, MAX_BYTES_ARQUIVO,
+};
 
 pub const POR_PAGINA: i64 = 10;
 const MSG_SEM_PERMISSAO: &str =
-    "Só os perfis com Consultar despesas e Ações financeiras (Financeiro e Administrador) anexam ou apagam notas fiscais.";
+    "Só os perfis com Consultar despesas e Ações financeiras (Financeiro e Administrador) anexam, editam ou apagam notas fiscais.";
 
 // ─── Permissões ─────────────────────────────────────────────────────────────
 
@@ -41,7 +47,7 @@ pub fn pode_gerenciar_notas(perfil: &SecurityProfileSummary) -> bool {
     pode_ver_notas(perfil) && profile_has_permission(perfil, PERMISSION_FINANCIAL_ACTIONS)
 }
 
-/// Anexar e apagar. `require_permission` confere sessão e audita a recusa de FINANCIAL_ACTIONS;
+/// Anexar, editar, acrescentar arquivo e apagar. `require_permission` confere sessão e audita a recusa de FINANCIAL_ACTIONS;
 /// a recusa por falta de VIEW_EXPENSES (ex.: Técnico) é auditada aqui.
 async fn exigir_gerencia() -> Result<SecurityProfileSummary, String> {
     let perfil = require_permission(PERMISSION_FINANCIAL_ACTIONS)?;
@@ -87,6 +93,8 @@ pub struct NotaFiscalRow {
     pub criado_por_nome: Option<String>,
     pub criado_em: Option<String>,
     pub atualizado_em: Option<String>,
+    /// Campos cujo valor veio do XML atual (os outros foram digitados ou editados à mão).
+    pub campos_do_xml: Vec<String>,
     pub arquivos: Json<Vec<ArquivoNota>>,
 }
 
@@ -132,6 +140,63 @@ pub struct NovaNotaFiscalInput {
     pub arquivos: Vec<ArquivoNotaInput>,
 }
 
+/// Edição dos dados de uma nota já salva. `versao` é o `atualizado_em` que a tela mostrou: se a
+/// nota mudou em outro computador depois disso, a edição é recusada em vez de sobrescrever.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct EdicaoNotaFiscalInput {
+    pub id: i32,
+    pub versao: Option<String>,
+    pub equipamento_id: Option<i32>,
+    pub cliente_id: Option<i32>,
+    pub tipo_documento: Option<String>,
+    pub numero: Option<String>,
+    pub serie: Option<String>,
+    pub chave_acesso: Option<String>,
+    pub valor_total: Option<f64>,
+    pub data_emissao: Option<String>,
+    pub emitente_nome: Option<String>,
+    pub emitente_documento: Option<String>,
+    pub observacao: Option<String>,
+}
+
+impl EdicaoNotaFiscalInput {
+    fn como_nova(&self) -> NovaNotaFiscalInput {
+        NovaNotaFiscalInput {
+            equipamento_id: self.equipamento_id,
+            cliente_id: self.cliente_id,
+            tipo_documento: self.tipo_documento.clone(),
+            numero: self.numero.clone(),
+            serie: self.serie.clone(),
+            chave_acesso: self.chave_acesso.clone(),
+            valor_total: self.valor_total,
+            data_emissao: self.data_emissao.clone(),
+            emitente_nome: self.emitente_nome.clone(),
+            emitente_documento: self.emitente_documento.clone(),
+            observacao: self.observacao.clone(),
+            arquivos: Vec::new(),
+        }
+    }
+}
+
+/// Acrescentar o arquivo que falta a uma nota (PDF ou XML) ou, com `substituir`, trocar o que ela
+/// já tem do mesmo tipo.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct ArquivoDaNotaInput {
+    pub nota_id: i32,
+    pub arquivo: ArquivoNotaInput,
+    pub substituir: bool,
+}
+
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct ResultadoArquivoNota {
+    /// Campos da nota que o XML novo atualizou.
+    pub campos_atualizados: Vec<String>,
+    /// Avisos para a tela (XML não lido, campo editado à mão mantido etc.).
+    pub avisos: Vec<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ConteudoArquivoNota {
     pub nome: String,
@@ -162,6 +227,8 @@ pub struct NotaValidada {
     pub emitente_nome: Option<String>,
     pub emitente_documento: Option<String>,
     pub observacao: Option<String>,
+    /// Campos iguais aos do XML anexado junto (vazio sem XML).
+    pub campos_do_xml: Vec<String>,
 }
 
 fn opcional(valor: Option<String>) -> Option<String> {
@@ -258,7 +325,7 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
     let tipo_documento = opcional(entrada.tipo_documento.clone())
         .map(|t| t.to_ascii_uppercase())
         .unwrap_or_else(|| "OUTRO".into());
-    if !matches!(tipo_documento.as_str(), "NFE" | "NFSE" | "OUTRO") {
+    if !matches!(tipo_documento.as_str(), "NFE" | "NFCE" | "NFSE" | "OUTRO") {
         return Err("Tipo de documento inválido.".into());
     }
     let numero = opcional(entrada.numero.clone()).ok_or("Informe o número da nota.")?;
@@ -276,6 +343,15 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
                 "Chave de acesso inválida: são 44 dígitos e o dígito verificador não confere."
                     .into(),
             );
+        }
+        match (tipo_documento.as_str(), modelo_da_chave(chave)) {
+            ("NFE", Some("65")) => {
+                return Err("A chave de acesso é de uma NFC-e (modelo 65): troque o tipo para NFC-e.".into())
+            }
+            ("NFCE", Some("55")) => {
+                return Err("A chave de acesso é de uma NF-e (modelo 55): troque o tipo para NF-e.".into())
+            }
+            _ => {}
         }
     }
     let valor_total = match entrada.valor_total {
@@ -317,7 +393,168 @@ pub fn validar_nota(entrada: &NovaNotaFiscalInput) -> Result<NotaValidada, Strin
         emitente_nome,
         emitente_documento: emitente_documento.filter(|d| !d.is_empty()),
         observacao,
+        campos_do_xml: Vec::new(),
     })
+}
+
+// ─── Campos que o XML preenche (puro) ───────────────────────────────────────
+
+/// Campos que o XML preenche, na ordem da tela. O tipo não entra: ele sempre segue o XML
+/// reconhecido (o XML diz o que a nota é).
+pub const CAMPOS_DO_XML: [&str; 7] = [
+    "numero",
+    "serie",
+    "chave_acesso",
+    "valor_total",
+    "data_emissao",
+    "emitente_nome",
+    "emitente_documento",
+];
+
+fn rotulo_do_campo(campo: &str) -> &'static str {
+    match campo {
+        "numero" => "Número",
+        "serie" => "Série",
+        "chave_acesso" => "Chave de acesso",
+        "valor_total" => "Valor total",
+        "data_emissao" => "Emissão",
+        "emitente_nome" => "Emitente",
+        "emitente_documento" => "CNPJ ou CPF do emitente",
+        "tipo_documento" => "Tipo",
+        "equipamento_id" => "OS",
+        "cliente_id" => "Cliente",
+        "observacao" => "Observação",
+        _ => "Campo",
+    }
+}
+
+/// Os campos de uma nota que o XML também traz, como texto normalizado (valor "467.40").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CamposNota {
+    pub tipo_documento: String,
+    pub numero: Option<String>,
+    pub serie: Option<String>,
+    pub chave_acesso: Option<String>,
+    pub valor_total: Option<String>,
+    pub data_emissao: Option<String>,
+    pub emitente_nome: Option<String>,
+    pub emitente_documento: Option<String>,
+}
+
+impl CamposNota {
+    pub fn valor(&self, campo: &str) -> Option<&str> {
+        match campo {
+            "numero" => self.numero.as_deref(),
+            "serie" => self.serie.as_deref(),
+            "chave_acesso" => self.chave_acesso.as_deref(),
+            "valor_total" => self.valor_total.as_deref(),
+            "data_emissao" => self.data_emissao.as_deref(),
+            "emitente_nome" => self.emitente_nome.as_deref(),
+            "emitente_documento" => self.emitente_documento.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn definir(&mut self, campo: &str, valor: Option<String>) {
+        match campo {
+            "numero" => self.numero = valor,
+            "serie" => self.serie = valor,
+            "chave_acesso" => self.chave_acesso = valor,
+            "valor_total" => self.valor_total = valor,
+            "data_emissao" => self.data_emissao = valor,
+            "emitente_nome" => self.emitente_nome = valor,
+            "emitente_documento" => self.emitente_documento = valor,
+            _ => {}
+        }
+    }
+
+    pub fn do_xml(dados: &DadosXmlNota) -> Self {
+        Self {
+            tipo_documento: dados.tipo_documento.clone(),
+            numero: dados.numero.clone(),
+            serie: dados.serie.clone(),
+            chave_acesso: dados.chave_acesso.clone(),
+            valor_total: dados.valor_total.clone(),
+            data_emissao: dados.data_emissao.clone(),
+            emitente_nome: dados.emitente_nome.clone(),
+            emitente_documento: dados.emitente_documento.clone(),
+        }
+    }
+
+    pub fn da_nota(nota: &NotaValidada) -> Self {
+        Self {
+            tipo_documento: nota.tipo_documento.clone(),
+            numero: Some(nota.numero.clone()),
+            serie: nota.serie.clone(),
+            chave_acesso: nota.chave_acesso.clone(),
+            valor_total: nota.valor_total.map(|v| format!("{v:.2}")),
+            data_emissao: nota.data_emissao.clone(),
+            emitente_nome: nota.emitente_nome.clone(),
+            emitente_documento: nota.emitente_documento.clone(),
+        }
+    }
+}
+
+/// Campos salvos com o mesmo valor do XML anexado junto: esses "vieram do XML". O que o
+/// operador mudou antes de salvar conta como digitado à mão.
+pub fn campos_iguais_ao_xml(nota: &CamposNota, xml: &CamposNota) -> Vec<String> {
+    CAMPOS_DO_XML
+        .iter()
+        .filter(|campo| xml.valor(campo).is_some() && nota.valor(campo) == xml.valor(campo))
+        .map(|campo| campo.to_string())
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MesclaXml {
+    pub campos: CamposNota,
+    pub campos_do_xml: Vec<String>,
+    pub atualizados: Vec<String>,
+    pub avisos: Vec<String>,
+}
+
+/// XML novo (acrescentado ou trocado) sobre a nota salva:
+/// - campo que veio do XML anterior, ou vazio → recebe o valor do XML novo;
+/// - campo digitado ou editado à mão → fica, com aviso se o XML novo diz outra coisa;
+/// - campo que o XML novo não traz → fica como está (e deixa de contar como "do XML").
+///
+/// O tipo sempre segue o XML novo.
+pub fn mesclar_xml(atual: &CamposNota, do_xml_atual: &[String], xml: &CamposNota) -> MesclaXml {
+    let mut campos = atual.clone();
+    let mut campos_do_xml = Vec::new();
+    let mut atualizados = Vec::new();
+    let mut avisos = Vec::new();
+    if campos.tipo_documento != xml.tipo_documento {
+        campos.tipo_documento = xml.tipo_documento.clone();
+        atualizados.push("tipo_documento".to_string());
+    }
+    for campo in CAMPOS_DO_XML {
+        let Some(novo) = xml.valor(campo) else {
+            continue;
+        };
+        let salvo = atual.valor(campo);
+        let veio_do_xml = do_xml_atual.iter().any(|c| c == campo);
+        if veio_do_xml || salvo.is_none() || salvo == Some(novo) {
+            if salvo != Some(novo) {
+                atualizados.push(campo.to_string());
+            }
+            campos.definir(campo, Some(novo.to_string()));
+            campos_do_xml.push(campo.to_string());
+        } else {
+            avisos.push(format!(
+                "{}: mantido o valor digitado à mão ({}); o XML traz {}.",
+                rotulo_do_campo(campo),
+                salvo.unwrap_or_default(),
+                novo
+            ));
+        }
+    }
+    MesclaXml {
+        campos,
+        campos_do_xml,
+        atualizados,
+        avisos,
+    }
 }
 
 // ─── Núcleo (genérico no provedor, para os testes) ──────────────────────────
@@ -335,6 +572,7 @@ const SELECT_NOTAS: &str = "
            n.emitente_nome, n.emitente_documento, n.observacao, n.criado_por_nome,
            to_char(n.criado_em AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS criado_em,
            to_char(n.atualizado_em AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS atualizado_em,
+           n.campos_do_xml,
            COALESCE((
                SELECT json_agg(json_build_object('id', a.id, 'tipo', a.tipo,
                           'nome_original', a.nome_original, 'tamanho_bytes', a.tamanho_bytes)
@@ -418,6 +656,16 @@ pub async fn resolver_vinculos(
     empresa_id: i32,
     nota: &mut NotaValidada,
 ) -> Result<(), String> {
+    resolver_vinculos_exceto(pool, empresa_id, nota, None).await
+}
+
+/// Igual a `resolver_vinculos`, sem acusar a própria nota (`ignorar`) como chave repetida.
+pub async fn resolver_vinculos_exceto(
+    pool: &PgPool,
+    empresa_id: i32,
+    nota: &mut NotaValidada,
+    ignorar: Option<i32>,
+) -> Result<(), String> {
     if let Some(equipamento_id) = nota.equipamento_id {
         let cliente_da_os: Option<Option<i32>> = sqlx::query_scalar(
             "SELECT e.cliente_id FROM equipamentos e
@@ -450,10 +698,12 @@ pub async fn resolver_vinculos(
     }
     if let Some(chave) = &nota.chave_acesso {
         let ja: Option<String> = sqlx::query_scalar(
-            "SELECT numero FROM notas_fiscais WHERE empresa_id = $1 AND chave_acesso = $2",
+            "SELECT numero FROM notas_fiscais
+             WHERE empresa_id = $1 AND chave_acesso = $2 AND ($3::int IS NULL OR id <> $3)",
         )
         .bind(empresa_id)
         .bind(chave)
+        .bind(ignorar)
         .fetch_optional(pool)
         .await
         .map_err(|e| format!("Não foi possível conferir a chave de acesso: {e}"))?;
@@ -523,9 +773,9 @@ pub async fn anexar_com<A: ArmazenamentoNotas>(
             "INSERT INTO notas_fiscais (empresa_id, pasta, equipamento_id, cliente_id,
                  tipo_documento, numero, serie, chave_acesso, valor_total, data_emissao,
                  emitente_nome, emitente_documento, observacao, criado_por_profile_id,
-                 criado_por_nome)
+                 criado_por_nome, campos_do_xml)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric(14,2), $10::date, $11, $12,
-                 $13, $14, $15)
+                 $13, $14, $15, $16)
              RETURNING id",
         )
         .bind(empresa_id)
@@ -543,6 +793,7 @@ pub async fn anexar_com<A: ArmazenamentoNotas>(
         .bind(&nota.observacao)
         .bind(autor.map(|p| p.id))
         .bind(autor.map(|p| p.nome.clone()))
+        .bind(&nota.campos_do_xml)
         .fetch_one(&mut *tx)
         .await?;
         for (arquivo, caminho, sha, tamanho) in &enviados {
@@ -663,6 +914,340 @@ pub async fn ler_arquivo_com<A: ArmazenamentoNotas>(
     Ok((nome, mime, bytes))
 }
 
+// ─── Editar e acrescentar arquivo ───────────────────────────────────────────
+
+#[derive(FromRow)]
+struct NotaSalva {
+    tipo_documento: String,
+    numero: Option<String>,
+    serie: Option<String>,
+    chave_acesso: Option<String>,
+    valor_total: Option<String>,
+    data_emissao: Option<String>,
+    emitente_nome: Option<String>,
+    emitente_documento: Option<String>,
+    equipamento_id: Option<i32>,
+    cliente_id: Option<i32>,
+    observacao: Option<String>,
+    campos_do_xml: Vec<String>,
+    versao: String,
+}
+
+impl NotaSalva {
+    fn campos(&self) -> CamposNota {
+        CamposNota {
+            tipo_documento: self.tipo_documento.clone(),
+            numero: self.numero.clone(),
+            serie: self.serie.clone(),
+            chave_acesso: self.chave_acesso.clone(),
+            valor_total: self.valor_total.clone(),
+            data_emissao: self.data_emissao.clone(),
+            emitente_nome: self.emitente_nome.clone(),
+            emitente_documento: self.emitente_documento.clone(),
+        }
+    }
+}
+
+async fn nota_para_alterar(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: i32,
+    nota_id: i32,
+) -> Result<Option<NotaSalva>, sqlx::Error> {
+    // `versao` usa o mesmo formato de `atualizado_em` da lista (SELECT_NOTAS).
+    sqlx::query_as(
+        "SELECT tipo_documento, numero, serie, chave_acesso, valor_total::text AS valor_total,
+                to_char(data_emissao, 'YYYY-MM-DD') AS data_emissao, emitente_nome,
+                emitente_documento, equipamento_id, cliente_id, observacao, campos_do_xml,
+                to_char(atualizado_em AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS versao
+         FROM notas_fiscais WHERE id = $1 AND empresa_id = $2
+         FOR UPDATE",
+    )
+    .bind(nota_id)
+    .bind(empresa_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+async fn gravar_campos(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    empresa_id: i32,
+    nota_id: i32,
+    campos: &CamposNota,
+    campos_do_xml: &[String],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE notas_fiscais SET tipo_documento = $3, numero = $4, serie = $5,
+             chave_acesso = $6, valor_total = $7::numeric(14,2), data_emissao = $8::date,
+             emitente_nome = $9, emitente_documento = $10, campos_do_xml = $11,
+             atualizado_em = now()
+         WHERE id = $1 AND empresa_id = $2",
+    )
+    .bind(nota_id)
+    .bind(empresa_id)
+    .bind(&campos.tipo_documento)
+    .bind(&campos.numero)
+    .bind(&campos.serie)
+    .bind(&campos.chave_acesso)
+    .bind(&campos.valor_total)
+    .bind(&campos.data_emissao)
+    .bind(&campos.emitente_nome)
+    .bind(&campos.emitente_documento)
+    .bind(campos_do_xml)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
+
+const MSG_NOTA_SUMIU: &str = "Nota fiscal não encontrada (talvez tenha sido apagada).";
+const MSG_NOTA_MUDOU: &str =
+    "Esta nota foi alterada em outro computador. Feche, confira os dados novos e edite de novo.";
+
+#[derive(Debug, PartialEq)]
+pub struct EdicaoFeita {
+    pub numero: String,
+    /// Nomes dos campos que mudaram (vazio: nada mudou e nada foi gravado).
+    pub alterados: Vec<String>,
+}
+
+/// Grava a edição. Campo mudado deixa de contar como "do XML" e passa a valer como digitado à
+/// mão. `versao` diferente da salva (outro computador editou antes) recusa sem gravar.
+pub async fn editar_com(
+    pool: &PgPool,
+    empresa_id: i32,
+    nota_id: i32,
+    nota: &NotaValidada,
+    versao: Option<&str>,
+) -> Result<EdicaoFeita, String> {
+    let falha = |e: sqlx::Error| erro_ao_gravar(e);
+    let mut tx = pool.begin().await.map_err(falha)?;
+    let salva = nota_para_alterar(&mut tx, empresa_id, nota_id)
+        .await
+        .map_err(falha)?
+        .ok_or(MSG_NOTA_SUMIU)?;
+    if versao.is_some_and(|v| v != salva.versao) {
+        return Err(MSG_NOTA_MUDOU.into());
+    }
+    let antes = salva.campos();
+    let depois = CamposNota::da_nota(nota);
+    let mut alterados: Vec<String> = Vec::new();
+    if antes.tipo_documento != depois.tipo_documento {
+        alterados.push("tipo_documento".into());
+    }
+    for campo in CAMPOS_DO_XML {
+        if antes.valor(campo) != depois.valor(campo) {
+            alterados.push(campo.into());
+        }
+    }
+    if salva.equipamento_id != nota.equipamento_id {
+        alterados.push("equipamento_id".into());
+    }
+    if salva.cliente_id != nota.cliente_id {
+        alterados.push("cliente_id".into());
+    }
+    if salva.observacao != nota.observacao {
+        alterados.push("observacao".into());
+    }
+    if alterados.is_empty() {
+        return Ok(EdicaoFeita {
+            numero: nota.numero.clone(),
+            alterados,
+        });
+    }
+    let campos_do_xml: Vec<String> = salva
+        .campos_do_xml
+        .into_iter()
+        .filter(|c| !alterados.contains(c))
+        .collect();
+    gravar_campos(&mut tx, empresa_id, nota_id, &depois, &campos_do_xml)
+        .await
+        .map_err(falha)?;
+    sqlx::query(
+        "UPDATE notas_fiscais SET equipamento_id = $3, cliente_id = $4, observacao = $5
+         WHERE id = $1 AND empresa_id = $2",
+    )
+    .bind(nota_id)
+    .bind(empresa_id)
+    .bind(nota.equipamento_id)
+    .bind(nota.cliente_id)
+    .bind(&nota.observacao)
+    .execute(&mut *tx)
+    .await
+    .map_err(falha)?;
+    tx.commit().await.map_err(falha)?;
+    Ok(EdicaoFeita {
+        numero: nota.numero.clone(),
+        alterados,
+    })
+}
+
+/// A nota que vai receber o arquivo: pasta no armazenamento e se já tem um arquivo do tipo.
+#[derive(Debug, Clone)]
+pub struct AlvoArquivo {
+    pub nota_id: i32,
+    pub pasta: String,
+    pub ja_tem: bool,
+}
+
+pub async fn alvo_do_arquivo(
+    pool: &PgPool,
+    empresa_id: i32,
+    nota_id: i32,
+    tipo: &str,
+) -> Result<AlvoArquivo, String> {
+    let linha: Option<(String, bool)> = sqlx::query_as(
+        "SELECT n.pasta, EXISTS (
+                SELECT 1 FROM notas_fiscais_arquivos a
+                WHERE a.nota_fiscal_id = n.id AND a.empresa_id = n.empresa_id AND a.tipo = $3)
+         FROM notas_fiscais n WHERE n.id = $1 AND n.empresa_id = $2",
+    )
+    .bind(nota_id)
+    .bind(empresa_id)
+    .bind(tipo)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("Não foi possível conferir a nota: {e}"))?;
+    let (pasta, ja_tem) = linha.ok_or(MSG_NOTA_SUMIU)?;
+    Ok(AlvoArquivo {
+        nota_id,
+        pasta,
+        ja_tem,
+    })
+}
+
+fn erro_ao_gravar_arquivo(erro: sqlx::Error, tipo: &str) -> String {
+    let texto = erro.to_string();
+    if texto.contains("uq_notas_fiscais_arquivos_tipo") {
+        format!("A nota já tem {tipo} (outro computador acabou de anexar). Nada foi salvo.")
+    } else if texto.contains("ux_notas_fiscais_chave") {
+        "Outra nota desta empresa já tem a chave de acesso deste XML. Nada foi salvo.".into()
+    } else {
+        format!("Não foi possível salvar o arquivo: {texto} Nada foi salvo.")
+    }
+}
+
+/// Acrescenta o arquivo que falta ou, com `substituir`, troca o do mesmo tipo, sem apagar a nota.
+///
+/// Ordem igual à do anexo: o arquivo novo sobe primeiro; numa transação o anexo antigo sai do
+/// banco, o novo entra e, se for XML lido, os campos são mesclados (`mesclar_xml`). Falha no
+/// envio ou no banco: o que subiu é apagado e nada muda. O arquivo antigo só sai do
+/// armazenamento depois do commit; se essa limpeza falhar, vai para o log.
+pub async fn acrescentar_arquivo_com<A: ArmazenamentoNotas>(
+    armazenamento: &A,
+    pool: &PgPool,
+    empresa_id: i32,
+    alvo: &AlvoArquivo,
+    arquivo: ArquivoValidado,
+    substituir: bool,
+    xml: Option<&CamposNota>,
+) -> Result<ResultadoArquivoNota, String> {
+    let tipo = arquivo.tipo;
+    if alvo.ja_tem && !substituir {
+        return Err(format!("A nota já tem {tipo}. Use \"Trocar {tipo}\" para substituí-lo."));
+    }
+    let caminho = caminho_novo(empresa_id, &alvo.pasta, arquivo.mime);
+    if !caminho_valido(&caminho, empresa_id) {
+        return Err("Pasta da nota inválida no armazenamento.".into());
+    }
+    let sha = hash_hex(&arquivo.bytes);
+    let tamanho = i32::try_from(arquivo.bytes.len()).unwrap_or(i32::MAX);
+    if let Err(erro) = armazenamento
+        .gravar(&caminho, arquivo.mime, arquivo.bytes.clone())
+        .await
+    {
+        warn!(empresa_id, "NOTA_FISCAL_STORAGE_GRAVACAO_FALHOU: {erro}");
+        return Err(format!(
+            "Não foi possível guardar {}: {erro} Nada foi salvo.",
+            arquivo.nome_original
+        ));
+    }
+
+    let resultado: Result<(Option<String>, ResultadoArquivoNota), String> = async {
+        let falha = |e: sqlx::Error| erro_ao_gravar_arquivo(e, tipo);
+        let mut tx = pool.begin().await.map_err(falha)?;
+        let salva = nota_para_alterar(&mut tx, empresa_id, alvo.nota_id)
+            .await
+            .map_err(falha)?
+            .ok_or(MSG_NOTA_SUMIU)?;
+        let antigo: Option<String> = if substituir {
+            sqlx::query_scalar(
+                "DELETE FROM notas_fiscais_arquivos
+                 WHERE nota_fiscal_id = $1 AND empresa_id = $2 AND tipo = $3
+                 RETURNING storage_path",
+            )
+            .bind(alvo.nota_id)
+            .bind(empresa_id)
+            .bind(tipo)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(falha)?
+        } else {
+            None
+        };
+        sqlx::query(
+            "INSERT INTO notas_fiscais_arquivos (empresa_id, nota_fiscal_id, tipo,
+                 storage_path, nome_original, mime_type, tamanho_bytes, sha256)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(empresa_id)
+        .bind(alvo.nota_id)
+        .bind(tipo)
+        .bind(&caminho)
+        .bind(&arquivo.nome_original)
+        .bind(arquivo.mime)
+        .bind(tamanho)
+        .bind(&sha)
+        .execute(&mut *tx)
+        .await
+        .map_err(falha)?;
+        let mut saida = ResultadoArquivoNota::default();
+        match xml {
+            Some(xml) => {
+                let mescla = mesclar_xml(&salva.campos(), &salva.campos_do_xml, xml);
+                gravar_campos(&mut tx, empresa_id, alvo.nota_id, &mescla.campos, &mescla.campos_do_xml)
+                    .await
+                    .map_err(falha)?;
+                saida.campos_atualizados = mescla.atualizados;
+                saida.avisos = mescla.avisos;
+            }
+            None => {
+                // Sem XML lido os campos não mudam; o toque em atualizado_em avisa as outras telas.
+                sqlx::query(
+                    "UPDATE notas_fiscais SET atualizado_em = now() WHERE id = $1 AND empresa_id = $2",
+                )
+                .bind(alvo.nota_id)
+                .bind(empresa_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(falha)?;
+            }
+        }
+        tx.commit().await.map_err(falha)?;
+        Ok((antigo, saida))
+    }
+    .await;
+
+    match resultado {
+        Ok((antigo, saida)) => {
+            if let Some(antigo) = antigo.filter(|c| caminho_valido(c, empresa_id)) {
+                desfazer_envio(armazenamento, std::slice::from_ref(&antigo)).await;
+            }
+            Ok(saida)
+        }
+        Err(erro) => {
+            warn!(empresa_id, nota_id = alvo.nota_id, "NOTA_FISCAL_BANCO_FALHOU: {erro}");
+            desfazer_envio(armazenamento, std::slice::from_ref(&caminho)).await;
+            Err(erro)
+        }
+    }
+}
+
+/// Lê o XML fora da thread do runtime. `Err` vira aviso na tela.
+async fn ler_xml_em_segundo_plano(bytes: Vec<u8>) -> Result<DadosXmlNota, String> {
+    tokio::task::spawn_blocking(move || ler_xml_nota(&bytes))
+        .await
+        .map_err(|_| "Não foi possível ler o XML.".to_string())?
+}
+
 // ─── Comandos ───────────────────────────────────────────────────────────────
 
 async fn pool() -> Result<PgPool, String> {
@@ -688,9 +1273,7 @@ pub async fn ler_xml_nota_fiscal(conteudo_base64: String) -> Result<DadosXmlNota
         nome: "nota.xml".into(),
         conteudo_base64,
     })?;
-    tokio::task::spawn_blocking(move || ler_xml_nota(&arquivo.bytes))
-        .await
-        .map_err(|_| "Não foi possível ler o XML.".to_string())?
+    ler_xml_em_segundo_plano(arquivo.bytes).await
 }
 
 #[tauri::command]
@@ -701,6 +1284,12 @@ pub async fn anexar_nota_fiscal(input: NovaNotaFiscalInput) -> Result<i32, Strin
     let mut nota = validar_nota(&input)?;
     let arquivos = validar_arquivos(&input.arquivos)?;
     resolver_vinculos(&pool, empresa_id, &mut nota).await?;
+    if let Some(xml) = arquivos.iter().find(|a| a.tipo == "XML") {
+        if let Ok(dados) = ler_xml_em_segundo_plano(xml.bytes.clone()).await {
+            nota.campos_do_xml =
+                campos_iguais_ao_xml(&CamposNota::da_nota(&nota), &CamposNota::do_xml(&dados));
+        }
+    }
     let armazenamento = armazenamento_do_ambiente(pool.clone(), empresa_id)?;
     let tipos = arquivos.iter().map(|a| a.tipo).collect::<Vec<_>>().join("+");
     let id = anexar_com(&armazenamento, &pool, empresa_id, Some(&perfil), &nota, arquivos).await?;
@@ -718,6 +1307,95 @@ pub async fn anexar_nota_fiscal(input: NovaNotaFiscalInput) -> Result<i32, Strin
     )
     .await;
     Ok(id)
+}
+
+#[tauri::command]
+pub async fn editar_nota_fiscal(input: EdicaoNotaFiscalInput) -> Result<(), String> {
+    let perfil = exigir_gerencia().await?;
+    let pool = pool().await?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    let mut nota = validar_nota(&input.como_nova())?;
+    resolver_vinculos_exceto(&pool, empresa_id, &mut nota, Some(input.id)).await?;
+    let feita = editar_com(&pool, empresa_id, input.id, &nota, input.versao.as_deref()).await?;
+    if feita.alterados.is_empty() {
+        return Ok(());
+    }
+    info!(nota_id = input.id, empresa_id, "NOTA_FISCAL_EDITADA");
+    record_security_event(
+        "NOTA_FISCAL_EDITADA",
+        Some(&perfil),
+        format!(
+            "nota_id={}; numero={}; campos={}",
+            input.id,
+            feita.numero,
+            feita.alterados.join(",")
+        ),
+        true,
+    )
+    .await;
+    Ok(())
+}
+
+/// Acrescenta o PDF ou o XML que falta (ou troca o existente com `substituir`). XML novo é lido
+/// e mesclado nos campos (`mesclar_xml`); se não for reconhecido, o arquivo entra e os campos
+/// ficam como estão, com aviso.
+#[tauri::command]
+pub async fn acrescentar_arquivo_nota_fiscal(
+    input: ArquivoDaNotaInput,
+) -> Result<ResultadoArquivoNota, String> {
+    let perfil = exigir_gerencia().await?;
+    let pool = pool().await?;
+    let empresa_id = require_active_session_company_id(&pool).await?;
+    let arquivo = validar_arquivo(&input.arquivo)?;
+    let alvo = alvo_do_arquivo(&pool, empresa_id, input.nota_id, arquivo.tipo).await?;
+    let mut avisos = Vec::new();
+    let xml = if arquivo.tipo == "XML" {
+        match ler_xml_em_segundo_plano(arquivo.bytes.clone()).await {
+            Ok(dados) => {
+                avisos.extend(dados.avisos.iter().cloned());
+                Some(CamposNota::do_xml(&dados))
+            }
+            Err(motivo) => {
+                avisos.push(format!("{motivo} Os dados da nota não mudaram."));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let armazenamento = armazenamento_do_ambiente(pool.clone(), empresa_id)?;
+    let tipo = arquivo.tipo;
+    let trocou = alvo.ja_tem && input.substituir;
+    let mut resultado = acrescentar_arquivo_com(
+        &armazenamento,
+        &pool,
+        empresa_id,
+        &alvo,
+        arquivo,
+        input.substituir,
+        xml.as_ref(),
+    )
+    .await?;
+    avisos.append(&mut resultado.avisos);
+    resultado.avisos = avisos;
+    let evento = if trocou {
+        "NOTA_FISCAL_ARQUIVO_TROCADO"
+    } else {
+        "NOTA_FISCAL_ARQUIVO_ACRESCENTADO"
+    };
+    info!(nota_id = input.nota_id, empresa_id, "{evento}");
+    record_security_event(
+        evento,
+        Some(&perfil),
+        format!(
+            "nota_id={}; arquivo={tipo}; campos={}",
+            input.nota_id,
+            resultado.campos_atualizados.join(",")
+        ),
+        true,
+    )
+    .await;
+    Ok(resultado)
 }
 
 #[tauri::command]

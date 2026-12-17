@@ -19,7 +19,7 @@
  */
 
 import { z } from "zod";
-import { chaveAcessoValida } from "@/lib/notas-fiscais";
+import { chaveAcessoValida, conflitoTipoChave } from "@/lib/notas-fiscais";
 
 // ─── Validação CPF ──────────────────────────────────────
 /**
@@ -395,7 +395,7 @@ export type MovimentacaoFormData = z.infer<typeof movimentacaoSchema>;
  * (`validar_nota` em commands/notas_fiscais.rs): só o número é obrigatório.
  */
 export const notaFiscalSchema = z.object({
-  tipo_documento: z.enum(["NFE", "NFSE", "OUTRO"]),
+  tipo_documento: z.enum(["NFE", "NFCE", "NFSE", "OUTRO"]),
   numero: z.string().trim().min(1, "Informe o número da nota.").max(20, "Até 20 caracteres."),
   serie: z.string().trim().max(5, "Até 5 caracteres.").optional().or(z.literal("")),
   chave_acesso: z
@@ -418,6 +418,9 @@ export const notaFiscalSchema = z.object({
       return digitos.length === 0 || digitos.length === 11 || digitos.length === 14;
     }, "CNPJ ou CPF inválido."),
   observacao: z.string().trim().max(500, "Até 500 caracteres.").optional().or(z.literal("")),
+}).superRefine((dados, ctx) => {
+  const conflito = conflitoTipoChave(dados.tipo_documento, (dados.chave_acesso ?? "").replace(/\D/g, ""));
+  if (conflito) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["chave_acesso"], message: conflito });
 });
 
 export type NotaFiscalFormData = z.infer<typeof notaFiscalSchema>;
