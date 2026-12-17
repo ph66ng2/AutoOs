@@ -31,6 +31,11 @@ import type { MovimentoBancadaData } from "@/lib/inicio";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
+  ConteudoArquivoNota,
+  DadosXmlNota,
+  FiltroNotasFiscais,
+  NovaNotaFiscalInput,
+  PaginaNotasFiscais,
   MesFinancasLido,
   CargaFinancas,
   DatabaseInitError,
@@ -923,6 +928,38 @@ export const db = {
   /** Finanças do ano e do anterior, mês a mês (faturado de OS e consumíveis entregues, total variável), numa só leitura → Rust: resumo_financas_ano */
   async resumoFinancasAno(ano: number, segundoPlano = false): Promise<MesFinancasLido[]> {
     return invoke<MesFinancasLido[]>("resumo_financas_ano", { ano, ...seSegundoPlano(segundoPlano) });
+  },
+
+  // ─── Notas fiscais ─────────────────────────────────────
+
+  /** Uma página de notas da empresa (10 por página) → Rust: listar_notas_fiscais (VIEW_EXPENSES) */
+  async listarNotasFiscais(filtro: FiltroNotasFiscais, segundoPlano = false): Promise<PaginaNotasFiscais> {
+    return invoke<PaginaNotasFiscais>("listar_notas_fiscais", { filtro, ...seSegundoPlano(segundoPlano) });
+  },
+
+  /** Lê o XML para conferir antes de salvar. Falha = aviso; o cadastro segue à mão. */
+  async lerXmlNotaFiscal(conteudoBase64: string): Promise<DadosXmlNota> {
+    return invoke<DadosXmlNota>("ler_xml_nota_fiscal", { conteudoBase64 });
+  },
+
+  /** Envia os arquivos ao armazenamento e grava a nota → Rust: anexar_nota_fiscal. Retorna o id. */
+  async anexarNotaFiscal(input: NovaNotaFiscalInput): Promise<number> {
+    return invoke<number>("anexar_nota_fiscal", { input });
+  },
+
+  /** Apaga a nota e os arquivos (auditado) → Rust: excluir_nota_fiscal */
+  async excluirNotaFiscal(id: number): Promise<void> {
+    return invoke<void>("excluir_nota_fiscal", { id });
+  },
+
+  /** Conteúdo do arquivo para a prévia (PDF) → Rust: abrir_arquivo_nota_fiscal */
+  async abrirArquivoNotaFiscal(arquivoId: number): Promise<ConteudoArquivoNota> {
+    return invoke<ConteudoArquivoNota>("abrir_arquivo_nota_fiscal", { arquivoId });
+  },
+
+  /** Salva em Documentos/AutoOS/NotasFiscais e mostra a pasta → Rust: baixar_arquivo_nota_fiscal */
+  async baixarArquivoNotaFiscal(arquivoId: number): Promise<string> {
+    return invoke<string>("baixar_arquivo_nota_fiscal", { arquivoId });
   },
 
   /** Consulta a versão do schema e as migrações conhecidas/aplicadas → Rust: obter_status_schema_banco */

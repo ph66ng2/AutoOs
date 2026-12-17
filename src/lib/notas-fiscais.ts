@@ -1,0 +1,139 @@
+/**
+ * Regras puras das notas fiscais na tela: chave de acesso, arquivos aceitos e o que o XML
+ * preenche no formulário. O backend repete as mesmas validações (`commands/notas_fiscais.rs`).
+ */
+import type { DadosXmlNota, SensitivePermission, TipoDocumentoNota } from "@/types";
+import { SENSITIVE_PERMISSIONS } from "@/types";
+
+/** Mesmo limite do bucket `notas-fiscais` (migration 0076). */
+export const MAX_BYTES_NOTA = 10 * 1024 * 1024;
+
+export const TIPOS_DOCUMENTO: { valor: TipoDocumentoNota; rotulo: string }[] = [
+  { valor: "NFE", rotulo: "NF-e" },
+  { valor: "NFSE", rotulo: "NFS-e" },
+  { valor: "OUTRO", rotulo: "Outro" },
+];
+
+export function rotuloTipoDocumento(tipo: TipoDocumentoNota): string {
+  return TIPOS_DOCUMENTO.find((t) => t.valor === tipo)?.rotulo ?? "Outro";
+}
+
+/** Quem vê notas: a regra de quem vê faturamento no app (Finanças). */
+export function podeVerNotas(temPermissao: (p: SensitivePermission) => boolean): boolean {
+  return temPermissao(SENSITIVE_PERMISSIONS.VIEW_EXPENSES);
+}
+
+/** Quem anexa e apaga: Consultar despesas e Ações financeiras (Financeiro e Administrador). */
+export function podeGerenciarNotas(temPermissao: (p: SensitivePermission) => boolean): boolean {
+  return podeVerNotas(temPermissao) && temPermissao(SENSITIVE_PERMISSIONS.FINANCIAL_ACTIONS);
+}
+
+export function soDigitos(valor: string): string {
+  return valor.replace(/\D/g, "");
+}
+
+/** 44 dígitos e dígito verificador módulo 11 (pesos 2 a 9 da direita para a esquerda). */
+export function chaveAcessoValida(valor: string): boolean {
+  if (!/^\d{44}$/.test(valor)) return false;
+  let soma = 0;
+  for (let i = 0; i < 43; i += 1) {
+    soma += Number(valor[42 - i]) * (2 + (i % 8));
+  }
+  const resto = soma % 11;
+  const dv = resto < 2 ? 0 : 11 - resto;
+  return dv === Number(valor[43]);
+}
+
+/** "3524 1111 2223 …" para leitura; o valor guardado é só dígitos. */
+export function formatarChave(chave: string): string {
+  return soDigitos(chave).replace(/(\d{4})(?=\d)/g, "$1 ");
+}
+
+export type TipoArquivoNota = "PDF" | "XML";
+
+export function tipoDoArquivo(nome: string): TipoArquivoNota | null {
+  const extensao = nome.split(".").pop()?.toLowerCase();
+  if (extensao === "pdf") return "PDF";
+  if (extensao === "xml") return "XML";
+  return null;
+}
+
+/** Junta arquivos novos aos já escolhidos: no máximo um PDF e um XML (o novo substitui). */
+export function juntarArquivos(atuais: File[], novos: File[]): { arquivos: File[]; recusados: string[] } {
+  const porTipo = new Map<TipoArquivoNota, File>();
+  for (const arquivo of atuais) {
+    const tipo = tipoDoArquivo(arquivo.name);
+    if (tipo) porTipo.set(tipo, arquivo);
+  }
+  const recusados: string[] = [];
+  for (const arquivo of novos) {
+    const tipo = tipoDoArquivo(arquivo.name);
+    if (!tipo) {
+      recusados.push(`${arquivo.name}: envie um PDF ou um XML.`);
+    } else if (arquivo.size === 0) {
+      recusados.push(`${arquivo.name}: arquivo vazio.`);
+    } else if (arquivo.size > MAX_BYTES_NOTA) {
+      recusados.push(`${arquivo.name}: arquivo maior que 10 MB.`);
+    } else {
+      porTipo.set(tipo, arquivo);
+    }
+  }
+  const arquivos = (["PDF", "XML"] as const).flatMap((tipo) => (porTipo.has(tipo) ? [porTipo.get(tipo)!] : []));
+  return { arquivos, recusados };
+}
+
+/** Conteúdo do arquivo em base64 (sem o prefixo data:), para o comando Rust. */
+export async function arquivoEmBase64(arquivo: Blob): Promise<string> {
+  const bytes = new Uint8Array(await arquivo.arrayBuffer());
+  let binario = "";
+  const bloco = 0x8000;
+  for (let i = 0; i < bytes.length; i += bloco) {
+    binario += String.fromCharCode(...bytes.subarray(i, i + bloco));
+  }
+  return btoa(binario);
+}
+
+export function bytesDeBase64(base64: string): Uint8Array {
+  const binario = atob(base64);
+  const bytes = new Uint8Array(binario.length);
+  for (let i = 0; i < binario.length; i += 1) bytes[i] = binario.charCodeAt(i);
+  return bytes;
+}
+
+export function tamanhoLegivel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
+}
+
+export interface CamposNotaDoXml {
+  tipo_documento: TipoDocumentoNota;
+  numero?: string;
+  serie?: string;
+  chave_acesso?: string;
+  valor_total?: number;
+  data_emissao?: string;
+  emitente_nome?: string;
+  emitente_documento?: string;
+}
+
+/** Campos lidos do XML → valores do formulário (só os que vieram). */
+export function camposDoXml(dados: DadosXmlNota): CamposNotaDoXml {
+  const campos: CamposNotaDoXml = { tipo_documento: dados.tipo_documento };
+  if (dados.numero) campos.numero = dados.numero;
+  if (dados.serie) campos.serie = dados.serie;
+  if (dados.chave_acesso) campos.chave_acesso = dados.chave_acesso;
+  if (dados.valor_total != null && Number.isFinite(Number(dados.valor_total))) {
+    campos.valor_total = Number(dados.valor_total);
+  }
+  if (dados.data_emissao) campos.data_emissao = dados.data_emissao;
+  if (dados.emitente_nome) campos.emitente_nome = dados.emitente_nome;
+  if (dados.emitente_documento) campos.emitente_documento = dados.emitente_documento;
+  return campos;
+}
+
+/** Nome sugerido no "Baixar": mantém o nome original. */
+export function rotuloNota(nota: { tipo_documento: TipoDocumentoNota; numero: string | null; serie: string | null }): string {
+  const numero = nota.numero ? `${nota.numero}${nota.serie ? `-${nota.serie}` : ""}` : "sem número";
+  return `${rotuloTipoDocumento(nota.tipo_documento)} ${numero}`;
+}

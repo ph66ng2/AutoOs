@@ -1,0 +1,78 @@
+import { describe, expect, it } from "vitest";
+import {
+  camposDoXml,
+  chaveAcessoValida,
+  formatarChave,
+  juntarArquivos,
+  MAX_BYTES_NOTA,
+  podeGerenciarNotas,
+  podeVerNotas,
+  tipoDoArquivo,
+} from "@/lib/notas-fiscais";
+import { notaFiscalSchema } from "@/lib/validations";
+import type { SensitivePermission } from "@/types";
+
+// Mesma chave da fixture Rust (src-tauri/tests/fixtures/notas_fiscais/nfe_400_proc.xml).
+const CHAVE = "35241111222333000181550010000123451123456784";
+
+function arquivo(nome: string, tamanho = 10): File {
+  return new File([new Uint8Array(tamanho)], nome);
+}
+
+const perfil = (...permissoes: SensitivePermission[]) => (p: SensitivePermission) => permissoes.includes(p);
+
+describe("notas fiscais: regras da tela", () => {
+  it("chave de acesso: 44 dígitos e DV módulo 11, igual ao backend", () => {
+    expect(chaveAcessoValida(CHAVE)).toBe(true);
+    expect(chaveAcessoValida(`${CHAVE.slice(0, 43)}5`)).toBe(false);
+    expect(chaveAcessoValida(CHAVE.slice(0, 43))).toBe(false);
+    expect(chaveAcessoValida("29090511222333000181550010000004561000001235")).toBe(true);
+    expect(formatarChave(CHAVE)).toBe("3524 1111 2223 3300 0181 5500 1000 0123 4511 2345 6784");
+  });
+
+  it("aceita só PDF e XML, um de cada; o novo substitui o do mesmo tipo", () => {
+    expect(tipoDoArquivo("NF.PDF")).toBe("PDF");
+    expect(tipoDoArquivo("nf.xml")).toBe("XML");
+    expect(tipoDoArquivo("foto.jpg")).toBeNull();
+    const pdf = arquivo("a.pdf");
+    const outroPdf = arquivo("b.pdf");
+    const xml = arquivo("a.xml");
+    const { arquivos, recusados } = juntarArquivos([pdf], [xml, outroPdf, arquivo("c.jpg"), arquivo("vazio.xml", 0), arquivo("g.pdf", MAX_BYTES_NOTA + 1)]);
+    expect(arquivos).toEqual([outroPdf, xml]);
+    expect(recusados).toHaveLength(3);
+  });
+
+  it("XML lido vira campos do formulário (valor sem float no caminho do backend)", () => {
+    expect(camposDoXml({
+      tipo_documento: "NFE", numero: "12345", serie: "1", chave_acesso: CHAVE, valor_total: "467.40",
+      data_emissao: "2024-11-18", emitente_nome: "Fornecedor", emitente_documento: "11222333000181", avisos: [],
+    })).toEqual({
+      tipo_documento: "NFE", numero: "12345", serie: "1", chave_acesso: CHAVE, valor_total: 467.4,
+      data_emissao: "2024-11-18", emitente_nome: "Fornecedor", emitente_documento: "11222333000181",
+    });
+    expect(camposDoXml({
+      tipo_documento: "NFSE", numero: null, serie: null, chave_acesso: null, valor_total: null,
+      data_emissao: null, emitente_nome: null, emitente_documento: null, avisos: [],
+    })).toEqual({ tipo_documento: "NFSE" });
+  });
+
+  it("schema exige número e confere chave e documento", () => {
+    const base = { tipo_documento: "NFE" as const, numero: "1" };
+    expect(notaFiscalSchema.safeParse(base).success).toBe(true);
+    expect(notaFiscalSchema.safeParse({ ...base, numero: " " }).success).toBe(false);
+    expect(notaFiscalSchema.safeParse({ ...base, chave_acesso: CHAVE }).success).toBe(true);
+    expect(notaFiscalSchema.safeParse({ ...base, chave_acesso: `${CHAVE.slice(0, 43)}0` }).success).toBe(false);
+    expect(notaFiscalSchema.safeParse({ ...base, emitente_documento: "11.222.333/0001-81" }).success).toBe(true);
+    expect(notaFiscalSchema.safeParse({ ...base, emitente_documento: "123" }).success).toBe(false);
+  });
+
+  it("quem vê: Consultar despesas; quem anexa/apaga: também Ações financeiras", () => {
+    const financeiro = perfil("FINANCIAL_ACTIONS", "VIEW_EXPENSES", "PREPARE_QUOTES");
+    const tecnico = perfil("STOCK_CONTROL", "PREPARE_QUOTES", "FINANCIAL_ACTIONS");
+    const recepcao = perfil("MANAGE_STATUS_LINKS");
+    expect([podeVerNotas(financeiro), podeGerenciarNotas(financeiro)]).toEqual([true, true]);
+    expect([podeVerNotas(tecnico), podeGerenciarNotas(tecnico)]).toEqual([false, false]);
+    expect([podeVerNotas(recepcao), podeGerenciarNotas(recepcao)]).toEqual([false, false]);
+    expect(podeGerenciarNotas(perfil("VIEW_EXPENSES"))).toBe(false);
+  });
+});

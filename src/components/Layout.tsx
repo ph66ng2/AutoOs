@@ -29,7 +29,7 @@ import {
   Store,
   Download,
 } from "lucide-react";
-import { InicioIcon, EquipamentosIcon, ClientesIcon, VendasIcon, InsumosIcon, ServicosIcon, FinancasIcon, EquipeIcon, SuporteIcon } from "@/components/icones-autoos";
+import { InicioIcon, EquipamentosIcon, ClientesIcon, VendasIcon, InsumosIcon, ServicosIcon, FinancasIcon, NotasFiscaisIcon, EquipeIcon, SuporteIcon } from "@/components/icones-autoos";
 import { pedirModoAoNavegar, setAppMode, type AppMode } from "@/lib/app-mode";
 import { useLarguraMinima } from "@/hooks/useLarguraMinima";
 import { useEmpresaAtiva } from "@/hooks/useEmpresaAtiva";
@@ -94,6 +94,7 @@ const navGroups: { titulo?: string; itens: NavItem[] }[] = [
     titulo: "Gestão",
     itens: [
       { label: "Finanças", path: "/gastos", icon: FinancasIcon, permission: SENSITIVE_PERMISSIONS.VIEW_EXPENSES },
+      { label: "Notas fiscais", path: "/notas-fiscais", icon: NotasFiscaisIcon, permission: SENSITIVE_PERMISSIONS.VIEW_EXPENSES },
       { label: "Equipe e acessos", path: "/equipe", icon: EquipeIcon },
       { label: "Suporte", path: "/suporte", icon: SuporteIcon },
     ],

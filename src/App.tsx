@@ -74,6 +74,7 @@ const VendaDetalhe = lazyComPrecarga(() => import("@/pages/vendas/VendaDetalhe")
 const VendaFormulario = lazyComPrecarga(() => import("@/pages/vendas/VendaFormulario"));
 const Servicos = lazyComPrecarga(() => import("@/pages/Servicos"));
 const Gastos = lazyComPrecarga(() => import("@/pages/Gastos"));
+const NotasFiscais = lazyComPrecarga(() => import("@/pages/NotasFiscais"));
 const Configuracoes = lazyComPrecarga(() => import("@/pages/Configuracoes"));
 const Perfil = lazyComPrecarga(() => import("@/pages/Perfil"));
 const Equipe = lazyComPrecarga(() => import("@/pages/Equipe"));
@@ -90,6 +91,7 @@ registrarPrecargas({
   "/insumos": Insumos,
   "/servicos": Servicos,
   "/gastos": Gastos,
+  "/notas-fiscais": NotasFiscais,
   "/equipe": Equipe,
   "/suporte": Suporte,
   "/configuracoes": Configuracoes,
@@ -213,6 +215,18 @@ const RotasDoApp = memo(function RotasDoApp({ onChangeMode }: { onChangeMode: (m
               permission={SENSITIVE_PERMISSIONS.VIEW_EXPENSES}
             >
               <Gastos />
+            </SensitiveRoute>
+          }
+        />
+        <Route
+          path="/notas-fiscais"
+          element={
+            <SensitiveRoute
+              title="Notas fiscais protegidas"
+              description="Desbloqueie o acesso sensível para ver as notas fiscais da empresa."
+              permission={SENSITIVE_PERMISSIONS.VIEW_EXPENSES}
+            >
+              <NotasFiscais />
             </SensitiveRoute>
           }
         />

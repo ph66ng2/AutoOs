@@ -137,6 +137,7 @@ import { ehErroPrazoVencido, formatarDataIso } from "@/lib/orcamento-prazo";
 import { CommunicationEmailDialog } from "@/components/equipamentos/CommunicationEmailDialog";
 import { PhotoUploadDialog } from "@/components/equipamentos/PhotoUploadDialog";
 import { DocumentosEquipamento } from "@/components/equipamentos/DocumentosEquipamento";
+import { NotasFiscaisDaOs } from "@/components/notas-fiscais/NotasFiscaisDaOs";
 import { PdfPreviewDialog } from "@/components/equipamentos/PdfPreviewDialog";
 import { publicarPdfOficial } from "@/lib/portal-documentos";
 import { AjusteOrcamentoServicos } from "@/components/equipamentos/AjusteOrcamentoServicos";
@@ -4376,6 +4377,8 @@ export default function Equipamentos() {
                       ["fotos", `Fotos · ${imagensDetalhes.length}`],
                       ["historico", "Histórico"],
                       ["comunicacoes", "Comunicação"],
+                      // Quem vê faturamento (Finanças) vê as notas fiscais da OS.
+                      ...(hasPermission(SENSITIVE_PERMISSIONS.VIEW_EXPENSES) ? [["notas", "Notas fiscais"]] : []),
                     ].map(([valor, rotulo]) => (
                       <TabsTrigger
                         key={valor}
@@ -4471,6 +4474,15 @@ export default function Equipamentos() {
                       />
                     )}
                   </TabsContent>
+
+                  {hasPermission(SENSITIVE_PERMISSIONS.VIEW_EXPENSES) && (
+                    <TabsContent value="notas" className="mt-0 p-borda">
+                      <NotasFiscaisDaOs
+                        equipamentoId={selecionado.id!}
+                        resumo={`OS #${selecionado.id} ${[selecionado.marca, selecionado.modelo].filter(Boolean).join(" ")}`.trim()}
+                      />
+                    </TabsContent>
+                  )}
                 </Tabs>
               </Card>
 

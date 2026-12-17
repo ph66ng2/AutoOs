@@ -79,7 +79,7 @@ export const PERMISSION_TOUR: Record<SensitivePermission, TourStep> = {
   VIEW_EXPENSES: {
     id: "gastos",
     title: "Finanças",
-    body: "Consulte os gastos fixos e variáveis da empresa e o resumo de cada mês.",
+    body: "Consulte os gastos fixos e variáveis da empresa, o resumo de cada mês e as notas fiscais (em Notas fiscais e na aba da OS).",
     target: "nav-/gastos",
   },
   STOCK_CONTROL: {
