@@ -29,10 +29,33 @@ CREATE TABLE IF NOT EXISTS autoos_privado.tiquetes_fotos_storage (
     expira_em TIMESTAMPTZ NOT NULL,
     usado_em TIMESTAMPTZ,
     CONSTRAINT ck_tiquetes_fotos_hash CHECK (tiquete_hash ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT fk_tiquetes_fotos_equipamento_empresa
+        FOREIGN KEY (equipamento_id, empresa_id)
+        REFERENCES public.equipamentos (id, empresa_id) ON DELETE CASCADE,
     CONSTRAINT ck_tiquetes_fotos_operacao CHECK (operacao IN ('GRAVAR', 'LER', 'APAGAR')),
     CONSTRAINT ck_tiquetes_fotos_caminhos
         CHECK (cardinality(caminhos) BETWEEN 1 AND 60)
 );
+
+-- Reaplicação em bancos de teste que já tenham rodado uma versão anterior desta migration:
+-- descarta apenas tíquetes órfãos antes de adicionar a FK composta.
+DELETE FROM autoos_privado.tiquetes_fotos_storage t
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.equipamentos e
+    WHERE e.id = t.equipamento_id AND e.empresa_id = t.empresa_id
+);
+DO $$ BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'autoos_privado.tiquetes_fotos_storage'::regclass
+          AND conname = 'fk_tiquetes_fotos_equipamento_empresa'
+    ) THEN
+        ALTER TABLE autoos_privado.tiquetes_fotos_storage
+            ADD CONSTRAINT fk_tiquetes_fotos_equipamento_empresa
+            FOREIGN KEY (equipamento_id, empresa_id)
+            REFERENCES public.equipamentos (id, empresa_id) ON DELETE CASCADE;
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_tiquetes_fotos_expira
     ON autoos_privado.tiquetes_fotos_storage (expira_em);

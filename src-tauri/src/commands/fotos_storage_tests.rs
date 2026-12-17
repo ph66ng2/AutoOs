@@ -92,6 +92,42 @@ fn caminhos_ficam_na_pasta_da_empresa_e_do_equipamento() {
 }
 
 #[test]
+fn url_publica_legada_so_normaliza_projeto_e_pasta_da_foto() {
+    let url = "https://abc.supabase.co/storage/v1/object/public/equipamento-imagens/7/42/foto.jpg";
+    assert_eq!(
+        caminho_de_url_publica(url, "https://abc.supabase.co", 7, 42).as_deref(),
+        Some("equipamento-imagens/7/42/foto.jpg")
+    );
+    assert!(caminho_de_url_publica(url, "https://outro.supabase.co", 7, 42).is_none());
+    assert!(caminho_de_url_publica(url, "https://abc.supabase.co", 8, 42).is_none());
+    assert!(caminho_de_url_publica(
+        "https://abc.supabase.co/storage/v1/object/public/equipamento-imagens/7/43/foto.jpg",
+        "https://abc.supabase.co",
+        7,
+        42
+    )
+    .is_none());
+}
+
+#[test]
+fn fixtures_jpeg_usados_pelo_qa_sao_data_uris_validas_e_distintas() {
+    let fixtures = [
+        "data:image/jpeg;base64,/9j/2Q==",
+        "data:image/jpeg;base64,/9j/3Q==",
+        "data:image/jpeg;base64,/9j/4Q==",
+        "data:image/jpeg;base64,/9j/5Q==",
+    ];
+    let decodificados: Vec<_> = fixtures
+        .iter()
+        .map(|uri| decodificar_data_uri(uri).unwrap().1)
+        .collect();
+    assert!(decodificados
+        .iter()
+        .all(|bytes| bytes.starts_with(&[0xff, 0xd8, 0xff])));
+    assert!(decodificados.windows(2).all(|par| par[0] != par[1]));
+}
+
+#[test]
 fn projeto_supabase_vem_do_usuario_supavisor() {
     assert_eq!(
         crate::db::url_projeto_supabase_da_conexao(
@@ -332,6 +368,66 @@ async fn banco_de_teste() -> Option<(PgPool, i32, i32)> {
     .await
     .unwrap();
     Some((pool, empresa_id, equipamento_id))
+}
+
+#[tokio::test]
+async fn tiquete_foto_vincula_empresa_e_equipamento_e_cascateia() {
+    let Some((pool, empresa_id, equipamento_id)) = banco_de_teste().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO autoos_privado.tiquetes_fotos_storage
+         (tiquete_hash, empresa_id, equipamento_id, operacao, caminhos, expira_em)
+         VALUES ($1, $2, $3, 'LER', ARRAY['equipamento-imagens/' || $2::text || '/' || $3::text || '/a.jpg'], now() + interval '5 minutes')"
+    )
+    .bind(hash_hex(uuid::Uuid::new_v4().as_bytes()))
+    .bind(empresa_id)
+    .bind(equipamento_id)
+    .execute(&pool).await.unwrap();
+
+    let outra_empresa: i32 = sqlx::query_scalar(
+        "INSERT INTO empresas (nome, email, status) VALUES ('Fotos empresa cruzada', $1, 'ativo') RETURNING id"
+    )
+    .bind(format!("fotos-cruzada-{}@teste.invalid", uuid::Uuid::new_v4().simple()))
+    .fetch_one(&pool).await.unwrap();
+    let empresa_errada = sqlx::query(
+        "INSERT INTO autoos_privado.tiquetes_fotos_storage
+         (tiquete_hash, empresa_id, equipamento_id, operacao, caminhos, expira_em)
+         VALUES ($1, $2, $3, 'LER', ARRAY['x'], now() + interval '5 minutes')",
+    )
+    .bind(hash_hex(uuid::Uuid::new_v4().as_bytes()))
+    .bind(outra_empresa)
+    .bind(equipamento_id)
+    .execute(&pool)
+    .await;
+    assert!(
+        empresa_errada.is_err(),
+        "FK deve rejeitar empresa que não corresponde ao equipamento"
+    );
+
+    sqlx::query("DELETE FROM equipamentos WHERE id = $1")
+        .bind(equipamento_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let restantes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM autoos_privado.tiquetes_fotos_storage WHERE equipamento_id = $1",
+    )
+    .bind(equipamento_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(restantes, 0);
+    sqlx::query("DELETE FROM empresas WHERE id = $1")
+        .bind(outra_empresa)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM empresas WHERE id = $1")
+        .bind(empresa_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 async fn limpar(pool: &PgPool, empresa_id: i32, equipamento_id: i32) {

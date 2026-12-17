@@ -133,6 +133,25 @@ pub fn caminho_valido(caminho: &str, empresa_id: i32, equipamento_id: i32) -> bo
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Converte somente URLs públicas do mesmo projeto e da pasta exata desta foto.
+/// URLs antigas de outro projeto permanecem intactas para não alterar seu fallback.
+fn caminho_de_url_publica(
+    valor: &str,
+    base_projeto: &str,
+    empresa_id: i32,
+    equipamento_id: i32,
+) -> Option<String> {
+    let url = reqwest::Url::parse(valor).ok()?;
+    let base = reqwest::Url::parse(base_projeto).ok()?;
+    if url.origin() != base.origin() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let caminho = url.path().strip_prefix("/storage/v1/object/public/")?;
+    let caminho = caminho.strip_prefix("equipamento-imagens/")?;
+    let normalizado = format!("{PREFIXO_BUCKET}{caminho}");
+    caminho_valido(&normalizado, empresa_id, equipamento_id).then_some(normalizado)
+}
+
 // ─── Cache em memória (caminho → data URI) ─────────────────────────────────
 // O conteúdo de um caminho nunca muda, então reabrir a OS não baixa de novo.
 
@@ -511,6 +530,28 @@ pub async fn preencher_exibicao_com(
     empresa_id: i32,
     imagens: &mut [EquipamentoImagemRow],
 ) {
+    let ambiente;
+    let cliente = match cliente {
+        Some(cliente) => Some(cliente),
+        None => {
+            ambiente = ClienteFotos::do_ambiente();
+            ambiente.as_ref()
+        }
+    };
+    if let Some(cliente) = cliente {
+        for imagem in imagens.iter_mut() {
+            if !eh_caminho_storage(&imagem.storage_path) {
+                if let Some(caminho) = caminho_de_url_publica(
+                    &imagem.storage_path,
+                    &cliente.base,
+                    empresa_id,
+                    imagem.equipamento_id,
+                ) {
+                    imagem.storage_path = caminho;
+                }
+            }
+        }
+    }
     let mut faltando: HashMap<i32, HashSet<String>> = HashMap::new();
     for imagem in imagens.iter_mut() {
         if !eh_caminho_storage(&imagem.storage_path) {
@@ -528,19 +569,9 @@ pub async fn preencher_exibicao_com(
     if faltando.is_empty() {
         return;
     }
-    let ambiente;
-    let cliente = match cliente {
-        Some(cliente) => cliente,
-        None => match ClienteFotos::do_ambiente() {
-            Some(encontrado) => {
-                ambiente = encontrado;
-                &ambiente
-            }
-            None => {
-                warn!("FOTO_STORAGE_SEM_PROJETO: fotos do Storage sem exibição");
-                return;
-            }
-        },
+    let Some(cliente) = cliente else {
+        warn!("FOTO_STORAGE_SEM_PROJETO: fotos do Storage sem exibição");
+        return;
     };
     let baixadas = baixar_para_exibicao(cliente, pool, empresa_id, faltando).await;
     for imagem in imagens.iter_mut() {
