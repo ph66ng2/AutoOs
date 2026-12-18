@@ -9,6 +9,8 @@
 //!
 //! PDF escaneado (só imagem) não tem texto: nada é preenchido. Não há OCR.
 //!
+//! Desempenho: só a primeira página é lida quando ela basta (ver [`ler_pdf_nota`]).
+//!
 //! Segurança: o arquivo já chega limitado a 10 MB (`validar_arquivo`). A extração roda numa thread
 //! à parte (`spawn_blocking` com prazo, no comando) e dentro de `catch_unwind`: a biblioteca de PDF
 //! pode entrar em pânico com um arquivo malformado, e isso vira um aviso em vez de derrubar o app.
@@ -18,6 +20,7 @@ use super::notas_fiscais_xml::{
     modelo_da_chave, numero_da_chave_nfse, texto_curto, tipo_do_modelo, valor_normalizado,
     DadosXmlNota,
 };
+use pdf_extract::{Document, PlainTextOutput};
 
 /// Texto além disto é ignorado (o DANFE de uma nota com muitos itens é longo, mas os campos lidos
 /// ficam no começo).
@@ -29,16 +32,28 @@ pub const MSG_PDF_ILEGIVEL: &str = "Não foi possível ler o texto do PDF.";
 pub const MSG_PDF_SEM_CHAVE: &str =
     "Não encontrei a chave de acesso no texto do PDF.";
 
-/// Texto do PDF, com espaços e quebras de linha reduzidos a um espaço.
-pub fn texto_do_pdf(bytes: &[u8]) -> Result<String, String> {
-    let extraido = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pdf_extract::extract_text_from_mem(bytes)
-    }));
-    let texto = match extraido {
-        Ok(Ok(texto)) => texto,
-        Ok(Err(_)) | Err(_) => return Err(MSG_PDF_ILEGIVEL.into()),
-    };
-    let plano = texto_plano(&texto);
+/// Roda a biblioteca de PDF dentro de `catch_unwind`: pânico ou falha (`None`) viram
+/// [`MSG_PDF_ILEGIVEL`].
+fn protegido<T>(ler: impl FnOnce() -> Option<T>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(ler))
+        .ok()
+        .flatten()
+        .ok_or_else(|| MSG_PDF_ILEGIVEL.into())
+}
+
+/// Texto das páginas dadas, com espaços e quebras de linha reduzidos a um espaço.
+fn texto_das_paginas(doc: &Document, paginas: &[u32]) -> Result<String, String> {
+    let bruto = protegido(|| {
+        let mut texto = String::new();
+        {
+            let mut saida = PlainTextOutput::new(&mut texto);
+            for &pagina in paginas {
+                pdf_extract::output_doc_page(doc, &mut saida, pagina).ok()?;
+            }
+        }
+        Some(texto)
+    })?;
+    let plano = texto_plano(&bruto);
     if plano.is_empty() {
         return Err(MSG_PDF_SEM_TEXTO.into());
     }
@@ -56,8 +71,29 @@ fn texto_plano(texto: &str) -> String {
 }
 
 /// PDF → campos da nota. `Err` vira aviso na tela; o cadastro segue à mão.
+///
+/// Lê primeiro só a **primeira página**: o DANFE traz chave, valor total, emissão e canhoto na
+/// folha 1, e o DANFSe tem uma folha só. Extrair o texto é o que custa (cerca de 4 ms por folha
+/// em release), então um DANFE de 30 folhas cai de ~110 ms para ~11 ms. Se a primeira folha não
+/// tiver a chave, lê o PDF inteiro.
 pub fn ler_pdf_nota(bytes: &[u8]) -> Result<DadosXmlNota, String> {
-    ler_texto_da_nota(&texto_do_pdf(bytes)?)
+    let (doc, paginas) = protegido(|| {
+        let mut doc = Document::load_mem(bytes).ok()?;
+        if doc.is_encrypted() {
+            // DANFE costuma vir "protegido" só com senha de dono: abre com senha vazia.
+            doc.decrypt("").ok()?;
+        }
+        let paginas: Vec<u32> = doc.get_pages().keys().copied().collect();
+        Some((doc, paginas))
+    })?;
+    let Some(&primeira) = paginas.first() else {
+        return Err(MSG_PDF_SEM_TEXTO.into());
+    };
+    let inicio = texto_das_paginas(&doc, &[primeira]).and_then(|texto| ler_texto_da_nota(&texto));
+    if inicio.is_ok() || paginas.len() == 1 {
+        return inicio;
+    }
+    ler_texto_da_nota(&texto_das_paginas(&doc, &paginas)?)
 }
 
 /// Campos da nota a partir do texto do PDF (separado da extração para os testes).

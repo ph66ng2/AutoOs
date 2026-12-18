@@ -84,6 +84,49 @@ fn pdf_sem_texto() -> Vec<u8> {
     pagina(&mut doc, pages_id, resources_id, conteudo)
 }
 
+/// PDF fictício com uma página por texto (Helvetica, WinAnsi).
+fn pdf_com_paginas(textos: &[&str]) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
+    });
+    let resources_id = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id } });
+    let mut kids: Vec<Object> = Vec::new();
+    for texto in textos {
+        let mut operacoes = vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 8.into()]),
+            Operation::new("TL", vec![10.into()]),
+            Operation::new("Td", vec![20.into(), 820.into()]),
+        ];
+        for linha in texto.lines() {
+            let bytes: Vec<u8> =
+                linha.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect();
+            operacoes.push(Operation::new("Tj", vec![Object::String(bytes, lopdf::StringFormat::Literal)]));
+            operacoes.push(Operation::new("T*", vec![]));
+        }
+        operacoes.push(Operation::new("ET", vec![]));
+        let conteudo = Content { operations: operacoes };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, conteudo.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => content_id,
+            "Resources" => resources_id, "MediaBox" => vec![0.into(), 0.into(), 595.into(), 1500.into()],
+        });
+        kids.push(page_id.into());
+    }
+    let total = kids.len() as i64;
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => total }),
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    let mut saida = Vec::new();
+    doc.save_to(&mut saida).unwrap();
+    saida
+}
+
 // ─── Texto (DANFE e DANFSe reais anonimizados) ──────────────────────────────
 
 #[test]
@@ -215,6 +258,29 @@ fn pdf_malformado_ou_cortado_vira_aviso_sem_derrubar_o_app() {
             "caso {i}: {erro}"
         );
     }
+}
+
+#[test]
+fn pdf_de_varias_folhas_le_so_a_primeira_quando_ela_basta() {
+    // Se lesse tudo, a chave da NFS-e da folha 2 ganharia (ela é procurada primeiro).
+    let pdf = pdf_com_paginas(&[DANFE_TEXTO, DANFSE_TEXTO]);
+    let dados = ler_pdf_nota(&pdf).unwrap();
+    assert_eq!(dados.chave_acesso.as_deref(), Some(CHAVE_NFE));
+    assert_eq!(dados, ler_texto_da_nota(DANFE_TEXTO).unwrap());
+}
+
+#[test]
+fn chave_fora_da_primeira_folha_ainda_e_achada() {
+    let pdf = pdf_com_paginas(&["FOLHA DE ROSTO SEM CHAVE", DANFE_TEXTO]);
+    let dados = ler_pdf_nota(&pdf).unwrap();
+    assert_eq!(dados.chave_acesso.as_deref(), Some(CHAVE_NFE));
+    assert_eq!(dados.numero.as_deref(), Some("266"));
+}
+
+#[test]
+fn primeira_folha_escaneada_e_o_resto_com_texto_ainda_e_lido() {
+    let pdf = pdf_com_paginas(&["", DANFE_TEXTO]);
+    assert_eq!(ler_pdf_nota(&pdf).unwrap().chave_acesso.as_deref(), Some(CHAVE_NFE));
 }
 
 #[test]
