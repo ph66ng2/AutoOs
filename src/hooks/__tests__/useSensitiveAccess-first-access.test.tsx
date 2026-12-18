@@ -60,6 +60,15 @@ describe("primeiro acesso a partir da janela de perfis", () => {
     await waitFor(() => expect(document.activeElement?.id).toBe("primeiro-acesso-codigo"));
   });
 
+  it("aquece a conexão do login ao abrir a janela, no máximo uma vez a cada 15 s", async () => {
+    renderWith(statusWith(admin));
+    const campo = await screen.findByLabelText("PIN do perfil");
+    await waitFor(() => expect(mockInvoke.mock.calls.filter(([c]) => c === "aquecer_conexao_login")).toHaveLength(1));
+    fireEvent.change(campo, { target: { value: "4" } });
+    fireEvent.change(campo, { target: { value: "47" } });
+    expect(mockInvoke.mock.calls.filter(([c]) => c === "aquecer_conexao_login")).toHaveLength(1);
+  });
+
   it("Esqueci meu PIN leva o foco para o campo do código", async () => {
     renderWith(statusWith(admin));
     press(await screen.findByRole("button", { name: "Esqueci meu PIN: tenho um código do administrador" }));
@@ -73,7 +82,7 @@ describe("primeiro acesso a partir da janela de perfis", () => {
     renderWith({ ...statusWith(admin, recepcao), pin_no_banco: true });
     press(await screen.findByRole("button", { name: /Recepção/ }));
     expect(screen.getByText(/O PIN que você criar vai valer em todos os computadores/, { selector: "p" })).toBeInTheDocument();
-    press(button("Ativar neste computador"));
+    press(button("Criar PIN com código"));
 
     expect(await screen.findByText(/Ele vai valer em todos os computadores/)).toBeInTheDocument();
     await waitFor(() => expect(document.activeElement?.id).toBe("primeiro-acesso-codigo"));
