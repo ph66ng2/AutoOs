@@ -1416,6 +1416,9 @@ export const dbAcesso = {
 
   prepararDesbloqueio: () => acessoSemRepeticao<PreparoDesbloqueio>("preparar_desbloqueio"),
 
+  /** Deixa as conexões do login prontas enquanto a pessoa digita o PIN. Sem dados; falha é silenciosa. */
+  aquecerConexao: () => tauriInvoke<boolean>("aquecer_conexao_login").catch(() => false),
+
   configurarPin: (pin: string, pinAtual?: string) =>
     acessoSemRepeticao<SensitiveAccessStatus>("configure_sensitive_pin", { pin, currentPin: pinAtual ?? null }),
 

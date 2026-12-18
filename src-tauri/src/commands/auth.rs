@@ -1941,6 +1941,14 @@ pub struct PreparoDesbloqueio {
     pub pin_no_banco: bool,
 }
 
+/// Chamado pela tela de PIN ao abrir e ao começar a digitar: o ping ou a reconexão das conexões
+/// do login acontece enquanto a pessoa digita, não depois do "Entrar". Não lê dados nem renova a sessão.
+#[tauri::command]
+#[instrument(skip_all)]
+pub async fn aquecer_conexao_login() -> bool {
+    db::aquecer_conexoes_do_login().await
+}
+
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn preparar_desbloqueio() -> Result<PreparoDesbloqueio, String> {

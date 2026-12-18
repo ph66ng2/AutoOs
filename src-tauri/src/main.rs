@@ -111,6 +111,7 @@ fn main() {
             // Auth sensível
             commands::auth::get_sensitive_access_status,
             commands::auth::preparar_desbloqueio,
+            commands::auth::aquecer_conexao_login,
             commands::auth::configure_sensitive_pin,
             commands::auth::unlock_sensitive_access,
             commands::auth::unlock_session_without_pin,
