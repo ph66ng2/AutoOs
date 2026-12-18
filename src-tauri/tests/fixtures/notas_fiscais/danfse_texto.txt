@@ -1,0 +1,134 @@
+
+
+DATA CIENTIFICAÇÃO: IDENTIFICAÇÃO E ASSINATURA N° NFS-e / CHAVE NFS-e
+49 / 292740822112223330001810000000000049261270000IXON8
+
+DANFSe v2.0
+Documento Auxiliar da NFS-e
+ Município: Salvador - BA
+Ambiente Gerador: 2
+Tipo de Ambiente: 1
+
+CHAVE DE ACESSO DA NFS-e
+292740822112223330001810000000000049261270000IXON8
+ A autenticidade desta NFS-e pode ser verificada
+pela leitura deste código QR ou pela consulta da
+chave de acesso no portal nacional da NFS-e
+
+NÚMERO DA NFS-e
+49 COMPETÊNCIA DA NFS-e
+16/12/2026 DATA E HORA DA EMISSÃO DA NFS-e
+16/12/2026 15:23:10
+
+NÚMERO DA DPS
+49 SÉRIE DA DPS
+70000 DATA E HORA DA EMISSÃO DA DPS
+16/12/2026 15:23:09
+
+EMITENTE DA NFS-e
+Prestador SITUAÇÃO DA NFS-e
+NFS-e Gerada FINALIDADE
+NFS-e regular
+
+PRESTADOR / FORNECEDOR CNPJ / CPF / NIF
+11.222.333/0001-81 Indicador Municipal (Inscrição)
+- Telefone
+(71) 3000-0000
+
+Nome / Nome Empresarial
+PRESTADOR EXEMPLO DE ASSISTENCIA TECNICA EM
+PERIFERICOS LTDA
+ Município / Sigla UF
+Salvador / BA Código IBGE / CEP
+2927408 / 40.000-000
+
+Endereço
+RUA EXEMPLO, 100, CENTRO E-mail
+CONTATO@EXEMPLO.INVALID
+
+Simples Nacional na Data de Competência
+Optante - Microempresa ou Empresa de ... Regime de Apuração Tributária pelo SN
+Regime de apuração dos tributos federais e municipal pelo Simples Nacional
+
+TOMADOR / ADQUIRENTE CNPJ / CPF / NIF
+99.888.777/0001-72 Indicador Municipal (Inscrição)
+- Telefone
+-
+
+Nome / Nome Empresarial
+DESTINATARIO EXEMPLO S A Município / Sigla UF
+Salvador / BA Código IBGE / CEP
+2927408 / 40.000-001
+
+Endereço
+AV EXEMPLO, 200, CENTRO E-mail
+-
+
+O DESTINATÁRIO É O PRÓPRIO TOMADOR/ADQUIRENTE DA OPERAÇÃO
+INTERMEDIÁRIO DA OPERAÇÃO NÃO IDENTIFICADO NA NFS-e
+SERVIÇO PRESTADO Código de Tributação Nacional/Municipal
+14.02.01 / 001 Código da NBS
+- Local da Prestação / Sigla UF / País
+Salvador / BA / -
+
+Assistência técnica
+
+Descrição do Serviço
+Configuração via suporte remoto impressora Zebra ZT231
+
+TRIBUTAÇÃO MUNICIPAL (ISSQN) Tipo de Tributação do ISSQN
+Operação Tributável Município / Sigla UF / País de Incidência do ISSQN
+Salvador / BA / -
+
+BC ISSQN
+- Alíquota Aplicada
+- Retenção do ISSQN
+Não Retido ISSQN Apurado
+-
+
+TRIBUTAÇÃO FEDERAL (EXCETO CBS) IRRF
+- Contribuição Previdenciária - Retida
+- Contribuições Sociais - Retidas
+-
+
+PIS - Débito Apuração Própria
+- COFINS - Débito Apuração Própria
+- Descrição Contrib. Sociais - Retidas
+-
+
+TRIBUTAÇÃO IBS / CBS CST / cClassTrib
+- / - Indicador de Operação / Código IBGE Incidência / Município Incidência / Sigla UF
+- / - / - / -
+
+Exclusões e Reduções da Base de Cálculo
+R$ 0,00 Base de Cálculo Após Exclusões e Reduções
+- Red. Alíquota IBS / Red. Alíquota CBS
+- / - / - Alíquota - IBS UF / IBS Mun
+- / -
+
+Alíq. Efetiva Municipal - IBS
+- Valor Apurado Municipal - IBS
+- Alíq. Efetiva Estadual - IBS
+- Valor Apurado Estadual - IBS
+-
+
+Valor Total Apurado - IBS
+- Alíquota - CBS
+- Alíquota Efetiva - CBS
+- Valor Total Apurado - CBS
+-
+
+VALOR TOTAL DA NFS-e VALOR DA OPERAÇÃO / SERVIÇO
+R$ 120,00 Desconto Incondicionado
+- Desconto Condicionado
+-
+
+Total das Retenções (ISSQN / Federais)
+- VALOR LÍQUIDO DA NFS-e
+R$ 120,00 Total do IBS/CBS
+R$ 0,00 VALOR LÍQUIDO DA NFS-e + IBS/CBS
+R$ 0,00
+
+INFORMAÇÕES COMPLEMENTARES
+
+Totais Aproximados dos Tributos cfe. Lei nº 12.741/2012: Alíquota no Simples Nacional: 10,28 %

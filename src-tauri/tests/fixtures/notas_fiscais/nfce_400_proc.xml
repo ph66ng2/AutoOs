@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NFC-e (modelo 65) layout 4.00, dados fictícios: emitente, CNPJ e chave de teste (DV válido). Sem consumidor identificado. -->
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe xmlns="http://www.portalfiscal.inf.br/nfe">
+    <infNFe Id="NFe29241211222333000181650020000043211876543217" versao="4.00">
+      <ide>
+        <cUF>29</cUF>
+        <cNF>87654321</cNF>
+        <natOp>VENDA AO CONSUMIDOR</natOp>
+        <mod>65</mod>
+        <serie>2</serie>
+        <nNF>4321</nNF>
+        <dhEmi>2024-12-05T09:12:44-03:00</dhEmi>
+        <tpNF>1</tpNF>
+        <idDest>1</idDest>
+        <cMunFG>2927408</cMunFG>
+        <tpImp>4</tpImp>
+        <tpEmis>1</tpEmis>
+        <cDV>7</cDV>
+        <tpAmb>1</tpAmb>
+        <finNFe>1</finNFe>
+        <indFinal>1</indFinal>
+        <indPres>1</indPres>
+        <procEmi>0</procEmi>
+        <verProc>PDV 1.0</verProc>
+      </ide>
+      <emit>
+        <CNPJ>11222333000181</CNPJ>
+        <xNome>MERCADO EXEMPLO DE SUPRIMENTOS LTDA</xNome>
+        <xFant>MERCADO EXEMPLO</xFant>
+        <enderEmit>
+          <xLgr>RUA FICTICIA</xLgr>
+          <nro>100</nro>
+          <xBairro>CENTRO</xBairro>
+          <cMun>2927408</cMun>
+          <xMun>SALVADOR</xMun>
+          <UF>BA</UF>
+          <CEP>40000000</CEP>
+        </enderEmit>
+        <IE>123456789</IE>
+        <CRT>1</CRT>
+      </emit>
+      <det nItem="1">
+        <prod>
+          <cProd>001</cProd>
+          <cEAN>SEM GTIN</cEAN>
+          <xProd>RIBBON CERA 110X74</xProd>
+          <NCM>96121019</NCM>
+          <CFOP>5102</CFOP>
+          <uCom>UN</uCom>
+          <qCom>3.0000</qCom>
+          <vUnCom>29.9000000000</vUnCom>
+          <vProd>89.70</vProd>
+          <cEANTrib>SEM GTIN</cEANTrib>
+          <uTrib>UN</uTrib>
+          <qTrib>3.0000</qTrib>
+          <vUnTrib>29.9000000000</vUnTrib>
+          <indTot>1</indTot>
+        </prod>
+      </det>
+      <total>
+        <ICMSTot>
+          <vBC>0.00</vBC>
+          <vICMS>0.00</vICMS>
+          <vProd>89.70</vProd>
+          <vDesc>0.00</vDesc>
+          <vNF>89.70</vNF>
+        </ICMSTot>
+      </total>
+      <transp>
+        <modFrete>9</modFrete>
+      </transp>
+      <pag>
+        <detPag>
+          <tPag>17</tPag>
+          <vPag>89.70</vPag>
+        </detPag>
+      </pag>
+    </infNFe>
+    <infNFeSupl>
+      <qrCode><![CDATA[https://nfe.sefaz.ba.gov.br/servicos/nfce/qrcode.aspx?p=29241211222333000181650020000043211876543217|2|1|1|ABCDEF]]></qrCode>
+      <urlChave>http://www.sefaz.ba.gov.br/nfce/consulta</urlChave>
+    </infNFeSupl>
+  </NFe>
+  <protNFe versao="4.00">
+    <infProt>
+      <tpAmb>1</tpAmb>
+      <chNFe>29241211222333000181650020000043211876543217</chNFe>
+      <dhRecbto>2024-12-05T09:12:46-03:00</dhRecbto>
+      <cStat>100</cStat>
+      <xMotivo>Autorizado o uso da NF-e</xMotivo>
+    </infProt>
+  </protNFe>
+</nfeProc>

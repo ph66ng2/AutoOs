@@ -76,3 +76,78 @@ describe("notas fiscais: regras da tela", () => {
     expect(podeGerenciarNotas(perfil("VIEW_EXPENSES"))).toBe(false);
   });
 });
+
+describe("NFC-e e campos do XML (0077)", () => {
+  it("tipo e modelo da chave precisam combinar, como no backend", async () => {
+    const { conflitoTipoChave, modeloDaChave, rotuloTipoDocumento } = await import("./notas-fiscais");
+    const nfce = "29241211222333000181650020000043211876543217";
+    const nfe = "35241111222333000181550010000123451123456784";
+    expect(modeloDaChave(nfce)).toBe("65");
+    expect(modeloDaChave(nfe)).toBe("55");
+    expect(modeloDaChave("123")).toBeNull();
+    expect(conflitoTipoChave("NFE", nfce)).toMatch(/NFC-e/);
+    expect(conflitoTipoChave("NFCE", nfe)).toMatch(/NF-e/);
+    expect(conflitoTipoChave("NFCE", nfce)).toBeNull();
+    expect(conflitoTipoChave("OUTRO", nfce)).toBeNull();
+    expect(rotuloTipoDocumento("NFCE")).toBe("NFC-e");
+  });
+
+  it("lista os campos em português", async () => {
+    const { listarCampos } = await import("./notas-fiscais");
+    expect(listarCampos(["numero"])).toBe("número");
+    expect(listarCampos(["numero", "chave_acesso", "valor_total"])).toBe("número, chave de acesso e valor total");
+    expect(listarCampos([])).toBe("");
+  });
+});
+
+describe("chave da NFS-e do Padrão Nacional", () => {
+  it("50 posições com letras; NF-e continua com 44 dígitos e DV", async () => {
+    const { chaveNfseValida, erroDaChave, formatarChave, normalizarChave } = await import("./notas-fiscais");
+    const nfse = "292740822112223330001810000000000049261270000IXON8";
+    expect(chaveNfseValida(nfse)).toBe(true);
+    expect(chaveNfseValida(nfse.slice(0, 49))).toBe(false);
+    expect(chaveNfseValida(nfse.toLowerCase())).toBe(false);
+    expect(normalizarChave("NFSE", " 2927-4082 ixon8 ")).toBe("29274082IXON8");
+    expect(normalizarChave("NFE", "3524 1111 ab")).toBe("35241111AB");
+    expect(erroDaChave("NFSE", nfse.toLowerCase())).toBeNull();
+    expect(erroDaChave("NFSE", nfse.slice(0, 30))).toMatch(/50 posições/);
+    expect(erroDaChave("NFE", nfse)).toMatch(/44 posições/);
+    expect(erroDaChave("NFE", "")).toBeNull();
+    expect(formatarChave(nfse)).toBe("2927 4082 2112 2233 3000 1810 0000 0000 0049 2612 7000 0IXO N8");
+  });
+});
+
+describe("CNPJ alfanumérico (IN RFB 2.229/2024)", () => {
+  // Exemplo oficial da Receita; a chave é a NF-e da fixture com esse CNPJ (mesma do teste Rust).
+  const CNPJ = "12ABC34501DE35";
+  const CHAVE_ALFA = "29261212ABC34501DE35550010000002661233634671";
+
+  it("CNPJ com letras confere pelos DVs (ASCII − 48); o numérico e o CPF continuam valendo", async () => {
+    const { cnpjValido, cpfValido, documentoValido, formatarDocumentoNota } = await import("./notas-fiscais");
+    expect(cnpjValido(CNPJ)).toBe(true);
+    expect(cnpjValido("11222333000181")).toBe(true);
+    expect(cpfValido("12345678909")).toBe(true);
+    for (const errado of ["12ABC34501DE36", "12ABC34501DE3A", "12abc34501de35", "AAAAAAAAAAAAAA", "11111111111", "123"]) {
+      expect(documentoValido(errado)).toBe(false);
+    }
+    expect(formatarDocumentoNota(CNPJ)).toBe("12.ABC.345/01DE-35");
+    expect(formatarDocumentoNota("12345678909")).toBe("123.456.789-09");
+  });
+
+  it("chave de NF-e aceita letras só no CNPJ do emitente", async () => {
+    const { erroDaChave, modeloDaChave } = await import("./notas-fiscais");
+    expect(chaveAcessoValida(CHAVE_ALFA)).toBe(true);
+    expect(chaveAcessoValida(`${CHAVE_ALFA.slice(0, 43)}0`)).toBe(false);
+    const letraNoNumero = `${CHAVE_ALFA.slice(0, 34)}A${CHAVE_ALFA.slice(35, 43)}`;
+    expect([..."0123456789"].some((dv) => chaveAcessoValida(letraNoNumero + dv))).toBe(false);
+    expect(erroDaChave("NFE", CHAVE_ALFA.toLowerCase())).toBeNull();
+    expect(modeloDaChave(CHAVE_ALFA)).toBe("55");
+  });
+
+  it("schema aceita o CNPJ com letras digitado com máscara e minúsculas; DV errado é recusado", () => {
+    const base = { tipo_documento: "NFE" as const, numero: "1" };
+    expect(notaFiscalSchema.safeParse({ ...base, emitente_documento: "12.abc.345/01de-35" }).success).toBe(true);
+    expect(notaFiscalSchema.safeParse({ ...base, emitente_documento: "12.ABC.345/01DE-36" }).success).toBe(false);
+    expect(notaFiscalSchema.safeParse({ ...base, emitente_documento: "11.222.333/0001-82" }).success).toBe(false);
+  });
+});

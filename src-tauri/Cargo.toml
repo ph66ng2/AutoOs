@@ -134,8 +134,16 @@ chacha20poly1305 = "0.10"
 zeroize = "1"
 # Leitura do XML da nota fiscal (commands/notas_fiscais_xml.rs); já vinha no Cargo.lock por dependência.
 quick-xml = "0.38"
+# Texto do PDF da nota (DANFE/DANFSe) para preencher o formulário sem XML; MIT.
+pdf-extract = "0.9"
 
 # Leitura do cofre em uma passagem só no Linux (commands/cofre_passagem.rs). Mesma versão e
 # mesmas features que o keyring 2.3.3 usa, para ser o mesmo crate e as mesmas entradas.
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "=3.1.0", features = ["rt-async-io-crypto-rust"] }
+
+[dev-dependencies]
+# Relógio pausado nos testes de prazo das consultas (`db.rs`), sem esperar de verdade.
+tokio = { version = "1", features = ["full", "test-util"] }
+# Gera PDFs fictícios nos testes do leitor de PDF das notas (já vem com o pdf-extract).
+lopdf = "0.36"

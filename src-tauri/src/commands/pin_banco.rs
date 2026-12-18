@@ -71,7 +71,12 @@ pub(crate) enum Migracao {
 
 /// Lê a flag. Sem a coluna (banco ainda sem a 0073) vale "desligada", como antes da migration.
 pub(crate) async fn ligado(pool: &PgPool) -> Result<bool, String> {
-    match sqlx::query_scalar::<_, bool>(LER_FLAG_SQL).fetch_one(pool).await {
+    // Leitura do login e do status: prazo curto e uma nova tentativa numa conexão testada.
+    let lida = crate::db::leitura_resiliente(pool, "flag", |conexao| {
+        Box::pin(sqlx::query_scalar::<_, bool>(LER_FLAG_SQL).fetch_one(&mut **conexao))
+    })
+    .await;
+    match lida {
         Ok(valor) => Ok(valor),
         Err(sqlx::Error::Database(erro)) if erro.code().as_deref() == Some("42703") => Ok(false),
         Err(erro) => Err(super::operator_errors::mapear_erro_sql(erro)),
