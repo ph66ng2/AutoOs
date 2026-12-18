@@ -142,6 +142,31 @@ Function não mudou: ela já grava em caminho novo, sem upsert.
 Ao apagar, a nota sai do banco primeiro e os arquivos depois. Se a limpeza do bucket falhar, o
 arquivo sem dono fica só no bucket privado e vai para o log (`NOTA_FISCAL_STORAGE_LIMPEZA_FALHOU`).
 
+## PDF (preencher sem XML)
+
+`commands/notas_fiscais_pdf.rs` (biblioteca `pdf-extract`, MIT; comando `ler_pdf_nota_fiscal`,
+mesma permissão de anexar). Ao anexar **só o PDF**, o formulário vem preenchido; com o XML junto,
+o PDF nem é lido (o XML manda). Tirando o XML, o PDF que ficou preenche. Os campos que vieram do PDF
+contam como digitados (`campos_do_xml` vazio): acrescentando o XML depois, o que ele trouxer igual
+passa a contar como do XML, e o que for diferente fica com aviso, como qualquer campo digitado.
+
+- **Da chave de acesso (certo, tem DV):** tipo, número, série, chave e CNPJ/CPF do emitente. No
+  DANFE a chave vem em 11 grupos de 4 (com letras se o CNPJ for alfanumérico); no DANFSe, as 50
+  posições inteiras.
+- **Do texto, pelos rótulos do leiaute oficial (conferir):** valor (`VALOR TOTAL DA NOTA`; no
+  DANFSe, `VALOR DA OPERAÇÃO / SERVIÇO`; no cupom NFC-e, `Valor a Pagar`), emissão (`DATA DE
+  EMISSÃO`; no DANFSe, `DATA E HORA DA EMISSÃO DA NFS-e`) e emitente (canhoto `RECEBEMOS DE … OS
+  PRODUTOS`; no DANFSe, o primeiro `Nome / Nome Empresarial`, que é o do prestador). O que não for
+  achado vira aviso ("Não encontrei no PDF: …"). O cupom NFC-e não tem canhoto: o emitente fica
+  para a pessoa.
+- Conferido com o DANFE e o DANFSe reais das notas 266 e 49 (dez/2026): todos os campos iguais aos
+  do XML. O cupom NFC-e foi testado só com texto montado (não havia PDF real).
+- **PDF escaneado** (só imagem) não tem texto: nada é preenchido e a tela avisa. Não há OCR.
+- **Seguro:** o PDF já chega limitado a 10 MB; a extração roda fora da thread do app, com prazo de
+  15 s, e dentro de `catch_unwind` (a biblioteca pode entrar em pânico com PDF malformado: vira
+  aviso, não derruba o app). Nada do PDF é gravado além do próprio arquivo no Storage.
+- "Acrescentar PDF" numa nota já salva não mexe nos dados dela (os campos já foram conferidos).
+
 ## XML
 
 `commands/notas_fiscais_xml.rs` (quick-xml, já presente no `Cargo.lock`):
@@ -225,6 +250,13 @@ Antes do passo 3, anexar falha com "O armazenamento de notas recusou o pedido" e
 - `src/lib/notas-fiscais.test.ts` e `src/pages/NotasFiscais.test.tsx`: regras da tela, lista,
   anexar com XML, aviso de XML não reconhecido, falha do armazenamento, apagar com PIN e
   confirmação, aba da OS.
+- `src-tauri/src/commands/notas_fiscais_pdf_tests.rs`: DANFE e DANFSe reais anonimizados (texto em
+  `tests/fixtures/notas_fiscais/danfe_nfe_texto.txt` e `danfse_texto.txt`) dão o mesmo que o XML da
+  mesma nota; PDF gerado no teste lido de ponta a ponta; cupom NFC-e; CNPJ alfanumérico na chave;
+  sem chave, rótulo faltando, PDF escaneado, malformado ou cortado (sem pânico); permissão.
+- `src/pages/NotasFiscaisPdf.test.tsx`: anexar só com PDF preenche e envia; com XML junto só o XML
+  é lido; XML depois do PDF substitui o que veio do PDF menos o editado; tirar o XML volta ao PDF;
+  PDF escaneado e avisos.
 - `src/pages/NotasFiscaisEdicao.test.tsx`: NFC-e na lista, acrescentar XML com PIN e avisos, trocar
   XML, arquivo de outro tipo recusado, falha do armazenamento, PIN negado, editar (pré-preenchido,
   campos do XML, versão enviada), conflito com outro computador, tipo × chave, CNPJ alfanumérico

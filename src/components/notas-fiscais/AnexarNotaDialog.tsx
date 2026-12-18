@@ -11,7 +11,7 @@ import { ValorDecimalInput } from "@/components/ui/valor-decimal-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ClienteDaNota, type ClienteEscolhido } from "@/components/notas-fiscais/ClienteDaNota";
-import { useLeituraXmlNota } from "@/hooks/useNotasFiscais";
+import { useLeituraPdfNota, useLeituraXmlNota } from "@/hooks/useNotasFiscais";
 import { cn } from "@/lib/utils";
 import { notaFiscalSchema, type NotaFiscalFormData } from "@/lib/validations";
 import {
@@ -40,11 +40,14 @@ const VAZIO: NotaFiscalFormData = {
   observacao: "",
 };
 
-type LeituraXml =
+/** De onde vieram os campos preenchidos: o XML manda; o PDF só entra quando não há XML. */
+type OrigemLeitura = "XML" | "PDF";
+
+type LeituraArquivo =
   | { estado: "nenhum" }
-  | { estado: "lendo" }
-  | { estado: "lido"; avisos: string[] }
-  | { estado: "falhou"; motivo: string };
+  | { estado: "lendo"; origem: OrigemLeitura }
+  | { estado: "lido"; origem: OrigemLeitura; avisos: string[] }
+  | { estado: "falhou"; origem: OrigemLeitura; motivo: string };
 
 type Resposta = { sucesso: true } | { sucesso: false; erro: string };
 
@@ -78,15 +81,17 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
   const [arquivos, setArquivos] = useState<File[]>([]);
   const [recusados, setRecusados] = useState<string[]>([]);
   const [arrastando, setArrastando] = useState(false);
-  const [leitura, setLeitura] = useState<LeituraXml>({ estado: "nenhum" });
+  const [leitura, setLeitura] = useState<LeituraArquivo>({ estado: "nenhum" });
   const [osNumero, setOsNumero] = useState("");
   const [cliente, setCliente] = useState<ClienteEscolhido | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const seletorRef = useRef<HTMLInputElement>(null);
-  const xmlLido = useRef<File | null>(null);
-  const camposXmlAplicados = useRef<Partial<Record<keyof NotaFiscalFormData, unknown>>>({});
+  // Arquivo (XML ou, sem XML, PDF) cujos campos estão aplicados no formulário.
+  const arquivoLido = useRef<File | null>(null);
+  const camposAplicados = useRef<Partial<Record<keyof NotaFiscalFormData, unknown>>>({});
   const lerXmlNota = useLeituraXmlNota();
+  const lerPdfNota = useLeituraPdfNota();
 
   const form = useForm<NotaFiscalFormData>({ resolver: zodResolver(notaFiscalSchema), defaultValues: VAZIO });
   const { register, control, handleSubmit, formState: { errors }, reset, setValue } = form;
@@ -100,37 +105,55 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
     setOsNumero(nota?.equipamento_id ? String(nota.equipamento_id) : "");
     setCliente(nota?.cliente_id ? { id: nota.cliente_id, nome: nota.cliente_nome ?? `Cliente #${nota.cliente_id}` } : null);
     setErro(null);
-    xmlLido.current = null;
-    camposXmlAplicados.current = {};
+    arquivoLido.current = null;
+    camposAplicados.current = {};
     // A nota aberta é lida só ao abrir: recarga ao vivo não apaga o que está sendo digitado.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, reset]);
 
-  async function lerXml(arquivo: File) {
-    // Só limpamos valores ainda iguais aos aplicados pelo XML anterior; edições manuais ficam.
+  /** Limpa os campos ainda iguais aos aplicados pela leitura anterior; devolve os editados à mão. */
+  function desfazerLeitura(): Set<keyof NotaFiscalFormData> {
     const editadosManualmente = new Set<keyof NotaFiscalFormData>();
-    for (const [campo, valorXml] of Object.entries(camposXmlAplicados.current) as [keyof NotaFiscalFormData, unknown][]) {
-      if (Object.is(form.getValues(campo), valorXml)) {
+    for (const [campo, valorLido] of Object.entries(camposAplicados.current) as [keyof NotaFiscalFormData, unknown][]) {
+      if (Object.is(form.getValues(campo), valorLido)) {
         setValue(campo, VAZIO[campo] as never, { shouldValidate: true, shouldDirty: true });
       } else editadosManualmente.add(campo);
     }
-    camposXmlAplicados.current = {};
-    xmlLido.current = arquivo;
-    setLeitura({ estado: "lendo" });
+    camposAplicados.current = {};
+    return editadosManualmente;
+  }
+
+  async function lerArquivo(arquivo: File, origem: OrigemLeitura) {
+    // Edições manuais ficam; o resto do que a leitura anterior preencheu dá lugar à nova.
+    const editadosManualmente = desfazerLeitura();
+    arquivoLido.current = arquivo;
+    setLeitura({ estado: "lendo", origem });
     try {
-      const dados = await lerXmlNota(await arquivoEmBase64(arquivo));
-      if (xmlLido.current !== arquivo) return;
+      const base64 = await arquivoEmBase64(arquivo);
+      const dados = await (origem === "XML" ? lerXmlNota(base64) : lerPdfNota(base64));
+      if (arquivoLido.current !== arquivo) return;
       const campos = camposDoXml(dados);
       for (const [campo, valor] of Object.entries(campos)) {
         const chave = campo as keyof NotaFiscalFormData;
         if (editadosManualmente.has(chave)) continue;
-        camposXmlAplicados.current[chave] = valor;
+        camposAplicados.current[chave] = valor;
         setValue(chave, valor as never, { shouldValidate: true, shouldDirty: true });
       }
-      setLeitura({ estado: "lido", avisos: dados.avisos });
+      setLeitura({ estado: "lido", origem, avisos: dados.avisos });
     } catch (err) {
-      if (xmlLido.current !== arquivo) return;
-      setLeitura({ estado: "falhou", motivo: typeof err === "string" ? err : "Não foi possível ler o XML." });
+      if (arquivoLido.current !== arquivo) return;
+      setLeitura({ estado: "falhou", origem, motivo: typeof err === "string" ? err : `Não foi possível ler o ${origem}.` });
+    }
+  }
+
+  /** O XML manda; sem ele, o PDF preenche o que der. */
+  function lerOQueDer(lista: File[]) {
+    const xml = lista.find((arquivo) => tipoDoArquivo(arquivo.name) === "XML");
+    const pdf = lista.find((arquivo) => tipoDoArquivo(arquivo.name) === "PDF");
+    if (xml) {
+      if (xml !== arquivoLido.current) void lerArquivo(xml, "XML");
+    } else if (pdf) {
+      if (pdf !== arquivoLido.current) void lerArquivo(pdf, "PDF");
     }
   }
 
@@ -138,21 +161,18 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
     const { arquivos: juntos, recusados: fora } = juntarArquivos(arquivos, Array.from(lista));
     setArquivos(juntos);
     setRecusados(fora);
-    const xml = juntos.find((arquivo) => tipoDoArquivo(arquivo.name) === "XML");
-    if (xml && xml !== xmlLido.current) void lerXml(xml);
+    lerOQueDer(juntos);
   }
 
   function remover(arquivo: File) {
-    setArquivos((atuais) => atuais.filter((item) => item !== arquivo));
-    if (arquivo === xmlLido.current) {
-      xmlLido.current = null;
-      for (const [campo, valorXml] of Object.entries(camposXmlAplicados.current) as [keyof NotaFiscalFormData, unknown][]) {
-        if (Object.is(form.getValues(campo), valorXml)) {
-          setValue(campo, VAZIO[campo] as never, { shouldValidate: true, shouldDirty: true });
-        }
-      }
-      camposXmlAplicados.current = {};
+    const restantes = arquivos.filter((item) => item !== arquivo);
+    setArquivos(restantes);
+    if (arquivo === arquivoLido.current) {
+      arquivoLido.current = null;
+      desfazerLeitura();
       setLeitura({ estado: "nenhum" });
+      // Saiu o XML e ficou o PDF: o PDF preenche o que der.
+      lerOQueDer(restantes);
     }
   }
 
@@ -251,7 +271,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
               >
                 <Upload className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
                 <span className="text-sm font-semibold">Arraste o PDF e o XML ou clique para escolher</span>
-                <span className="text-xs text-muted-foreground">Até 10 MB cada</span>
+                <span className="text-xs text-muted-foreground">Até 10 MB cada. O XML preenche os campos; sem XML, o PDF preenche o que der.</span>
               </button>
               {arquivos.length > 0 && (
                 <ul className="mt-3 space-y-2" aria-label="Arquivos escolhidos">
@@ -279,12 +299,14 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
             {leitura.estado !== "nenhum" && (
               <p role="status" className="flex items-start gap-2 text-sm text-muted-foreground">
                 {leitura.estado === "lendo" ? (
-                  <><Loader2 className="mt-1 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Lendo o XML…</>
+                  <><Loader2 className="mt-1 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Lendo o {leitura.origem}…</>
                 ) : leitura.estado === "lido" ? (
                   <>
                     <Info className="mt-1 h-4 w-4 shrink-0 text-status-ok" aria-hidden="true" />
                     <span>
-                      Campos preenchidos pelo XML. Confira antes de salvar.
+                      {leitura.origem === "XML"
+                        ? "Campos preenchidos pelo XML. Confira antes de salvar."
+                        : "Campos preenchidos pelo PDF. Tipo, número, série, chave e CNPJ vêm da chave de acesso; valor, emissão e emitente vêm do texto do PDF. Confira antes de salvar."}
                       {leitura.avisos.map((aviso) => <span key={aviso} className="block text-status-wait">{aviso}</span>)}
                     </span>
                   </>

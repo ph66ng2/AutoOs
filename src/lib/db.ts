@@ -945,6 +945,11 @@ export const db = {
     return invoke<DadosXmlNota>("ler_xml_nota_fiscal", { conteudoBase64 });
   },
 
+  /** Lê o PDF (DANFE/DANFSe) para preencher quando não há XML. Falha = aviso; o cadastro segue à mão. */
+  async lerPdfNotaFiscal(conteudoBase64: string): Promise<DadosXmlNota> {
+    return invoke<DadosXmlNota>("ler_pdf_nota_fiscal", { conteudoBase64 });
+  },
+
   /** Envia os arquivos ao armazenamento e grava a nota → Rust: anexar_nota_fiscal. Retorna o id. */
   async anexarNotaFiscal(input: NovaNotaFiscalInput): Promise<number> {
     return invoke<number>("anexar_nota_fiscal", { input });

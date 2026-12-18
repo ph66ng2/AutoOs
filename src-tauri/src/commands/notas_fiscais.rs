@@ -29,6 +29,7 @@ use super::notas_fiscais_storage::{
     armazenamento_do_ambiente, caminho_novo, caminho_valido, hash_hex, pasta_nova,
     ArmazenamentoNotas, MIME_PDF, MIME_XML,
 };
+use super::notas_fiscais_pdf::{ler_pdf_nota, MSG_PDF_ILEGIVEL};
 use super::notas_fiscais_xml::{
     chave_acesso_valida, chave_nfse_valida, documento_normalizado, documento_valido, ler_xml_nota, modelo_da_chave, DadosXmlNota,
     MAX_BYTES_ARQUIVO,
@@ -1297,6 +1298,20 @@ pub async fn acrescentar_arquivo_com<A: ArmazenamentoNotas>(
     }
 }
 
+/// Prazo para ler o texto do PDF. Passou disso (PDF malformado ou enorme), a tela avisa e o
+/// cadastro segue à mão; a thread termina sozinha depois.
+const PRAZO_LEITURA_PDF: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Lê o PDF fora da thread do runtime, com prazo. `Err` vira aviso na tela.
+async fn ler_pdf_em_segundo_plano(bytes: Vec<u8>) -> Result<DadosXmlNota, String> {
+    let leitura = tokio::task::spawn_blocking(move || ler_pdf_nota(&bytes));
+    match tokio::time::timeout(PRAZO_LEITURA_PDF, leitura).await {
+        Ok(Ok(resultado)) => resultado,
+        Ok(Err(_)) => Err(MSG_PDF_ILEGIVEL.into()),
+        Err(_) => Err("O PDF demorou demais para ser lido.".into()),
+    }
+}
+
 /// Lê o XML fora da thread do runtime. `Err` vira aviso na tela.
 async fn ler_xml_em_segundo_plano(bytes: Vec<u8>) -> Result<DadosXmlNota, String> {
     tokio::task::spawn_blocking(move || ler_xml_nota(&bytes))
@@ -1330,6 +1345,18 @@ pub async fn ler_xml_nota_fiscal(conteudo_base64: String) -> Result<DadosXmlNota
         conteudo_base64,
     })?;
     ler_xml_em_segundo_plano(arquivo.bytes).await
+}
+
+/// Pré-leitura do PDF na tela de anexar, para quando não há XML. O que vem da chave é certo;
+/// valor, emissão e emitente vêm do texto (a tela pede para conferir). `Err` vira aviso.
+#[tauri::command]
+pub async fn ler_pdf_nota_fiscal(conteudo_base64: String) -> Result<DadosXmlNota, String> {
+    exigir_gerencia().await?;
+    let arquivo = validar_arquivo(&ArquivoNotaInput {
+        nome: "nota.pdf".into(),
+        conteudo_base64,
+    })?;
+    ler_pdf_em_segundo_plano(arquivo.bytes).await
 }
 
 #[tauri::command]
