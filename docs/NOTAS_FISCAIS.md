@@ -162,6 +162,10 @@ passa a contar como do XML, e o que for diferente fica com aviso, como qualquer 
 - Conferido com o DANFE e o DANFSe reais das notas 266 e 49 (dez/2026): todos os campos iguais aos
   do XML. O cupom NFC-e foi testado só com texto montado (não havia PDF real).
 - **PDF escaneado** (só imagem) não tem texto: nada é preenchido e a tela avisa. Não há OCR.
+- **Rápido:** lê só a primeira folha quando ela basta (no DANFE, chave, valor, emissão e canhoto
+  ficam na folha 1; o DANFSe tem uma folha só) e lê o PDF inteiro se a chave não estiver nela.
+  Medido em release: DANFE real 4 ms, DANFSe real 6 ms, DANFE de 30 folhas 11 ms (lendo tudo eram
+  114 ms). O custo é a extração do texto (`pdf-extract`), cerca de 4 ms por folha.
 - **Seguro:** o PDF já chega limitado a 10 MB; a extração roda fora da thread do app, com prazo de
   15 s, e dentro de `catch_unwind` (a biblioteca pode entrar em pânico com PDF malformado: vira
   aviso, não derruba o app). Nada do PDF é gravado além do próprio arquivo no Storage.
