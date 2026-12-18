@@ -497,7 +497,9 @@ export function ProfileSessionDialog({
                   </div>
                 )}
 
-                <div className="flex w-full flex-col-reverse items-stretch justify-center gap-2 sm:flex-row">
+                {/* Na coluna estreita (md+, 300 px úteis) o botão fica sozinho na linha: ao lado de "Cancelar",
+                    rótulos como "Criar PIN com código" encostavam na borda do botão. */}
+                <div className="flex w-full flex-col-reverse items-stretch justify-center gap-2 sm:flex-row md:flex-col-reverse">
                   {mode === "startup" ? (
                     <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>Cancelar</Button>
                   ) : !mandatory ? (
@@ -508,7 +510,7 @@ export function ProfileSessionDialog({
                     form={shouldAskForPin ? "profile-session-pin-form" : undefined}
                     onClick={shouldAskForPin ? undefined : handlePrimaryAction}
                     disabled={primaryDisabled}
-                    className="h-12 min-w-[200px] flex-1 text-base"
+                    className="h-12 min-w-[200px] flex-1 text-base md:min-w-0 md:flex-none"
                   >
                     {canStartFirstAccess && <KeyRound className="mr-2 h-4 w-4" />}
                     {busy ? "Validando..." : primaryActionLabel}
