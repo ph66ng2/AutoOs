@@ -122,6 +122,21 @@ describe("anexar só com PDF", () => {
     expect(within(dialogo).getByLabelText("Emitente")).toHaveValue("EMITENTE EXEMPLO TECNOLOGIA LTDA");
   });
 
+  it("tirando o XML, o PDF não passa por cima do que foi corrigido à mão", async () => {
+    mocks.db.lerXmlNotaFiscal.mockResolvedValue({ ...DO_PDF, emitente_nome: "EMITENTE DO XML LTDA" });
+    mocks.db.lerPdfNotaFiscal.mockResolvedValue(DO_PDF);
+    const { dialogo, seletor } = await abrirAnexar();
+    await userEvent.upload(seletor, [pdf(), xml()]);
+    await within(dialogo).findByText(/Campos preenchidos pelo XML/);
+    const numero = within(dialogo).getByLabelText("Número");
+    await userEvent.clear(numero);
+    await userEvent.type(numero, "999");
+    await userEvent.click(within(dialogo).getByRole("button", { name: "Tirar nf.xml" }));
+    expect(await within(dialogo).findByText(/Campos preenchidos pelo PDF/)).toBeInTheDocument();
+    expect(numero).toHaveValue("999");
+    expect(within(dialogo).getByLabelText("Emitente")).toHaveValue("EMITENTE EXEMPLO TECNOLOGIA LTDA");
+  });
+
   it("PDF escaneado só avisa; o operador preenche e salva", async () => {
     mocks.db.lerPdfNotaFiscal.mockRejectedValue("O PDF não tem texto para ler (parece uma imagem escaneada).");
     const { dialogo, seletor } = await abrirAnexar();

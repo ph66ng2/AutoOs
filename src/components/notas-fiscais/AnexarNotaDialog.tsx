@@ -123,9 +123,10 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
     return editadosManualmente;
   }
 
-  async function lerArquivo(arquivo: File, origem: OrigemLeitura) {
+  /** `jaEditados`: campos editados à mão já apurados por quem desfez a leitura anterior (remover). */
+  async function lerArquivo(arquivo: File, origem: OrigemLeitura, jaEditados?: Set<keyof NotaFiscalFormData>) {
     // Edições manuais ficam; o resto do que a leitura anterior preencheu dá lugar à nova.
-    const editadosManualmente = desfazerLeitura();
+    const editadosManualmente = new Set([...(jaEditados ?? []), ...desfazerLeitura()]);
     arquivoLido.current = arquivo;
     setLeitura({ estado: "lendo", origem });
     try {
@@ -147,13 +148,13 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
   }
 
   /** O XML manda; sem ele, o PDF preenche o que der. */
-  function lerOQueDer(lista: File[]) {
+  function lerOQueDer(lista: File[], jaEditados?: Set<keyof NotaFiscalFormData>) {
     const xml = lista.find((arquivo) => tipoDoArquivo(arquivo.name) === "XML");
     const pdf = lista.find((arquivo) => tipoDoArquivo(arquivo.name) === "PDF");
     if (xml) {
-      if (xml !== arquivoLido.current) void lerArquivo(xml, "XML");
+      if (xml !== arquivoLido.current) void lerArquivo(xml, "XML", jaEditados);
     } else if (pdf) {
-      if (pdf !== arquivoLido.current) void lerArquivo(pdf, "PDF");
+      if (pdf !== arquivoLido.current) void lerArquivo(pdf, "PDF", jaEditados);
     }
   }
 
@@ -169,10 +170,10 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
     setArquivos(restantes);
     if (arquivo === arquivoLido.current) {
       arquivoLido.current = null;
-      desfazerLeitura();
+      const editados = desfazerLeitura();
       setLeitura({ estado: "nenhum" });
-      // Saiu o XML e ficou o PDF: o PDF preenche o que der.
-      lerOQueDer(restantes);
+      // Saiu o XML e ficou o PDF: o PDF preenche o que der, sem passar por cima do editado à mão.
+      lerOQueDer(restantes, editados);
     }
   }
 
