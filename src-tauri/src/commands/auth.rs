@@ -1357,15 +1357,16 @@ async fn resumo_e_pin(
 /// sempre foi) ou do banco (flag ligada; nunca há desbloqueio sem banco nem volta ao keyring).
 enum PinDoPerfil {
     Local(Option<StoredSensitivePin>),
-    /// Com PIN no banco ou com PIN local ainda pendente de migração.
-    Banco(bool),
+    /// Com PIN no banco ou com PIN local ainda pendente de migração. `estado` é o que o banco
+    /// disse agora, reaproveitado na conferência do PIN.
+    Banco { configurado: bool, estado: pin_banco::StatusPinBanco },
 }
 
 impl PinDoPerfil {
     fn configurado(&self) -> bool {
         match self {
             PinDoPerfil::Local(stored) => stored.is_some(),
-            PinDoPerfil::Banco(configurado) => *configurado,
+            PinDoPerfil::Banco { configurado, .. } => *configurado,
         }
     }
 }
@@ -1375,18 +1376,28 @@ async fn resumo_e_pin_do_perfil(
     pool: &PgPool,
     record: SecurityProfileRecord,
 ) -> Result<(SecurityProfileSummary, PinDoPerfil), String> {
-    if pin_banco::ligado(pool).await? {
+    let ligado = pin_banco::ligado(pool).await?;
+    resumo_e_pin_com_flag(pool, record, ligado).await
+}
+
+/// Como `resumo_e_pin_do_perfil`, com a flag já lida pelo chamador.
+async fn resumo_e_pin_com_flag(
+    pool: &PgPool,
+    record: SecurityProfileRecord,
+    ligado: bool,
+) -> Result<(SecurityProfileSummary, PinDoPerfil), String> {
+    if ligado {
         let estado = pin_banco::status(pool, record.id, record.empresa_id).await?;
         let configurado = estado.tem_pin || pin_local_pendente(&record).await?;
         let summary = profile_summary(record, configurado)?;
-        return Ok((summary, PinDoPerfil::Banco(configurado)));
+        return Ok((summary, PinDoPerfil::Banco { configurado, estado }));
     }
     let (summary, stored) = resumo_e_pin(record).await?;
     Ok((summary, PinDoPerfil::Local(stored)))
 }
 
 /// Perfil sem PIN no banco e sem PIN neste computador (flag ligada): o caminho é o código do administrador.
-const SEM_PIN_NO_BANCO: &str = "Este perfil ainda não tem PIN cadastrado. Peça ao administrador um código de acesso e use \"Ativar neste computador\" para criar o PIN. Ele vai valer em todos os computadores.";
+const SEM_PIN_NO_BANCO: &str = "Este perfil ainda não tem PIN cadastrado. Peça ao administrador um código de acesso e use \"Criar PIN com código\". O PIN vai valer em todos os computadores.";
 
 /// "O primeiro vence": o banco já tem outro PIN para o perfil e o digitado é o antigo deste computador.
 const CONFLITO_PIN_ENTRE_COMPUTADORES: &str = "O seu PIN mudou. Use o PIN cadastrado no outro computador ou peça ao administrador um código de acesso e escolha \"Esqueci meu PIN: tenho um código do administrador\".";
@@ -1524,7 +1535,18 @@ async fn conferir_pin_no_banco(
     record: &SecurityProfileRecord,
     pin: &str,
 ) -> Result<bool, String> {
-    let mut verificacao = pin_banco::verificar(pool, record.id, record.empresa_id, pin).await?;
+    conferir_pin_no_banco_com_estado(pool, record, pin, None).await
+}
+
+/// Como `conferir_pin_no_banco`, com o estado do PIN já lido pelo chamador (uma ida a menos).
+async fn conferir_pin_no_banco_com_estado(
+    pool: &PgPool,
+    record: &SecurityProfileRecord,
+    pin: &str,
+    estado_lido: Option<pin_banco::StatusPinBanco>,
+) -> Result<bool, String> {
+    let mut verificacao =
+        pin_banco::verificar_com_estado(pool, record.id, record.empresa_id, pin, estado_lido).await?;
     if verificacao == pin_banco::Verificacao::SemPin {
         let migracao = migrar_pin_local_para_o_banco(pool, record, pin).await?;
         verificacao = pin_banco::verificar(pool, record.id, record.empresa_id, pin).await?;
@@ -1655,9 +1677,15 @@ async fn count_active_profiles_excluding(profile_id: i32) -> Result<i64, String>
 const STATUS_SNAPSHOT_ATTEMPTS: usize = 3;
 
 async fn status_snapshot() -> Result<SensitiveAccessStatus, String> {
+    status_snapshot_com_flag(None).await
+}
+
+/// Como `status_snapshot`, com a flag `pin_no_banco` que o comando acabou de ler (uma ida a menos
+/// no login). `None` relê a flag.
+async fn status_snapshot_com_flag(pin_no_banco: Option<bool>) -> Result<SensitiveAccessStatus, String> {
     let mut attempt = 1;
     loop {
-        match status_snapshot_attempt(attempt == STATUS_SNAPSHOT_ATTEMPTS).await? {
+        match status_snapshot_attempt(attempt == STATUS_SNAPSHOT_ATTEMPTS, pin_no_banco).await? {
             Some(status) => return Ok(status),
             None => attempt += 1,
         }
@@ -1673,15 +1701,23 @@ fn selection_changed_since(selected_at_start: i32) -> bool {
 
 /// `None` quando outra sessão foi aberta durante a montagem (ex.: ativação com código enquanto a
 /// consulta periódica de 30 s esperava o cofre). Na última tentativa devolve o status sem apagar a sessão.
-async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveAccessStatus>, String> {
+async fn status_snapshot_attempt(
+    last_attempt: bool,
+    pin_no_banco_lido: Option<bool>,
+) -> Result<Option<SensitiveAccessStatus>, String> {
     refresh_inactivity_config_if_needed().await;
     let selected_at_start = SELECTED_PROFILE_ID.load(Ordering::Relaxed);
-    let records = fetch_profile_records().await?;
+    let pool = get_pool().await.map_err(|e| e.to_string())?;
+    // A lista de perfis e a flag não dependem uma da outra: vão ao banco juntas.
+    let (records, pin_no_banco) = tokio::join!(fetch_profile_records(), async {
+        match pin_no_banco_lido {
+            Some(valor) => Ok(valor),
+            None => pin_banco::ligado(&pool).await,
+        }
+    });
+    let (records, pin_no_banco) = (records?, pin_no_banco?);
     let active_profile = selecionar_perfil_ativo(&records, selected_at_start)?.clone();
     let active_id = active_profile.id;
-
-    let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let pin_no_banco = pin_banco::ligado(&pool).await?;
     let (com_pin, keyring_bloqueado) = if pin_no_banco {
         // PIN no banco. O cofre deste computador só é lido (sem alterar) para os perfis sem PIN no
         // banco: quem ainda tem PIN aqui aparece com PIN e migra no primeiro desbloqueio. Cofre
@@ -1732,12 +1768,9 @@ async fn status_snapshot_attempt(last_attempt: bool) -> Result<Option<SensitiveA
         .ok_or_else(|| "Perfil ativo indisponível".to_string())?;
 
     let active_empresa_id = match current_session_profile()? {
-        Some((_, profile)) if profile.id == active_summary.id => {
-            match get_pool().await {
-                Ok(pool) => company_id_for_profile(&pool, &profile).await.ok(),
-                Err(_) => None,
-            }
-        }
+        // `records` só traz perfis ativos de empresas ativas (o mesmo filtro de
+        // `company_id_for_profile`), então a empresa do perfil ativo já é a da sessão.
+        Some((_, profile)) if profile.id == active_summary.id => Some(active_profile.empresa_id),
         _ => None,
     };
 
@@ -1853,10 +1886,11 @@ pub struct PreparoDesbloqueio {
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn preparar_desbloqueio() -> Result<PreparoDesbloqueio, String> {
-    let record = fetch_active_profile_record().await?;
-    let active_id = record.id;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    if pin_banco::ligado(&pool).await? {
+    let (record, ligado) = tokio::join!(fetch_active_profile_record(), pin_banco::ligado(&pool));
+    let record = record?;
+    let active_id = record.id;
+    if ligado? {
         let estado = pin_banco::status(&pool, active_id, record.empresa_id).await?;
         // Sem PIN no banco, o PIN deste computador (se houver) migra no desbloqueio.
         let consulta = if estado.tem_pin { Ok(true) } else { pin_local_pendente(&record).await };
@@ -2026,17 +2060,22 @@ async fn desbloquear_com_pin_no_banco(
     }
     debug!("Acesso sensível desbloqueado para perfil {}", active_profile.nome);
     unlock_session(active_profile.clone())?;
-    record_security_event("UNLOCK_SUCCESS", Some(&active_profile), "Sessão sensível desbloqueada", true).await;
-    status_snapshot().await
+    // A auditoria e o status vão ao banco juntos: o comando ainda espera o INSERT terminar.
+    let (_, status) = tokio::join!(
+        record_security_event("UNLOCK_SUCCESS", Some(&active_profile), "Sessão sensível desbloqueada", true),
+        status_snapshot_com_flag(Some(true)),
+    );
+    status
 }
 
 #[tauri::command]
 #[instrument(skip_all)]
 pub async fn unlock_sensitive_access(pin: String) -> Result<SensitiveAccessStatus, String> {
     validate_pin_format(&pin)?;
-    let active_record = fetch_active_profile_record().await?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    if pin_banco::ligado(&pool).await? {
+    let (active_record, ligado) = tokio::join!(fetch_active_profile_record(), pin_banco::ligado(&pool));
+    let active_record = active_record?;
+    if ligado? {
         return desbloquear_com_pin_no_banco(&pool, active_record, &pin).await;
     }
     let (active_profile, stored) = resumo_e_pin(active_record).await?;
@@ -2060,8 +2099,11 @@ pub async fn unlock_sensitive_access(pin: String) -> Result<SensitiveAccessStatu
     reset_unlock_attempts(active_profile.id);
     debug!("Acesso sensível desbloqueado para perfil {}", active_profile.nome);
     unlock_session(active_profile.clone())?;
-    record_security_event("UNLOCK_SUCCESS", Some(&active_profile), "Sessão sensível desbloqueada", true).await;
-    status_snapshot().await
+    let (_, status) = tokio::join!(
+        record_security_event("UNLOCK_SUCCESS", Some(&active_profile), "Sessão sensível desbloqueada", true),
+        status_snapshot_com_flag(Some(false)),
+    );
+    status
 }
 
 /// Confirma novamente o PIN do perfil que já está autenticado, sem trocar a
@@ -2117,7 +2159,7 @@ pub async fn unlock_session_without_pin() -> Result<SensitiveAccessStatus, Strin
     let active_record = fetch_active_profile_record().await?;
     let pool = get_pool().await.map_err(|e| e.to_string())?;
     let (active_profile, pin_do_perfil) = resumo_e_pin_do_perfil(&pool, active_record).await?;
-    if let PinDoPerfil::Banco(configurado) = pin_do_perfil {
+    if let PinDoPerfil::Banco { configurado, .. } = pin_do_perfil {
         if configurado {
             return Err("Este perfil tem PIN cadastrado. Informe esse PIN para desbloquear.".to_string());
         }
@@ -2154,13 +2196,14 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     // session instead of issuing another profile query before the actual switch.
     let actor = current_session_profile()?.map(|(_, profile)| profile);
     let pool = get_pool().await.map_err(|e| e.to_string())?;
-    let profile = query_profile_by_id(&pool, None, profile_id, false).await?;
-    let (summary, pin_do_perfil) = resumo_e_pin_do_perfil(&pool, profile.clone()).await?;
+    let (profile, ligado) = tokio::join!(query_profile_by_id(&pool, None, profile_id, false), pin_banco::ligado(&pool));
+    let profile = profile?;
+    let (summary, pin_do_perfil) = resumo_e_pin_com_flag(&pool, profile.clone(), ligado?).await?;
     let tem_pin = pin_do_perfil.configurado();
-    let pin_no_banco = matches!(pin_do_perfil, PinDoPerfil::Banco(_));
-    let stored = match pin_do_perfil {
-        PinDoPerfil::Local(stored) => stored,
-        PinDoPerfil::Banco(_) => None,
+    let pin_no_banco = matches!(pin_do_perfil, PinDoPerfil::Banco { .. });
+    let (stored, estado_no_banco) = match pin_do_perfil {
+        PinDoPerfil::Local(stored) => (stored, None),
+        PinDoPerfil::Banco { estado, .. } => (None, Some(estado)),
     };
     let provision_admin_pin = !tem_pin && summary.role == "ADMIN" && !profile.pin_required;
     if !tem_pin && profile.pin_required {
@@ -2180,7 +2223,7 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
         regravar_pin_legado(profile_id, pin.trim(), stored_pin)?;
     } else if pin_no_banco && tem_pin {
         validate_pin_format(&pin)?;
-        if !conferir_pin_no_banco(&pool, &profile, &pin).await? {
+        if !conferir_pin_no_banco_com_estado(&pool, &profile, &pin, estado_no_banco).await? {
             record_security_event("PROFILE_SWITCH_FAILED", actor.as_ref(), "PIN do perfil de destino inválido", false).await;
             return Err("PIN do perfil selecionado inválido".to_string());
         }
@@ -2219,14 +2262,17 @@ pub async fn set_active_security_profile(profile_id: i32, pin: String, confirm_p
     if provision_admin_pin {
         record_security_event("PIN_CONFIGURED_ON_SWITCH", Some(&summary), "PIN inicial do perfil configurado", true).await;
     }
-    record_security_event(
-        "PROFILE_SWITCH",
-        actor.as_ref(),
-        format!("Perfil ativo alterado para {}", summary.nome),
-        true,
-    )
-    .await;
-    status_snapshot().await
+    // A auditoria e o status vão ao banco juntos: o comando ainda espera o INSERT terminar.
+    let (_, status) = tokio::join!(
+        record_security_event(
+            "PROFILE_SWITCH",
+            actor.as_ref(),
+            format!("Perfil ativo alterado para {}", summary.nome),
+            true,
+        ),
+        status_snapshot_com_flag(Some(pin_no_banco)),
+    );
+    status
 }
 
 #[tauri::command]
@@ -4498,7 +4544,7 @@ mod tests {
             assert!(mensagem.contains("administrador"), "toda saída aponta o código do administrador: {mensagem}");
         }
         assert!(CONFLITO_PIN_ENTRE_COMPUTADORES.contains("Esqueci meu PIN: tenho um código do administrador"));
-        assert!(SEM_PIN_NO_BANCO.contains("Ativar neste computador"));
+        assert!(SEM_PIN_NO_BANCO.contains("Criar PIN com código"));
     }
 
     #[tokio::test]
