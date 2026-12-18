@@ -196,6 +196,11 @@ export function useLeituraXmlNota() {
   return useCallback((conteudoBase64: string) => db.lerXmlNotaFiscal(conteudoBase64), []);
 }
 
+/** Leitura do PDF (DANFE/DANFSe) quando a nota não tem XML; falha vira aviso na tela. */
+export function useLeituraPdfNota() {
+  return useCallback((conteudoBase64: string) => db.lerPdfNotaFiscal(conteudoBase64), []);
+}
+
 /** Abrir (prévia do PDF) e baixar (Documentos/AutoOS/NotasFiscais) um arquivo da nota. */
 export function useArquivosNota() {
   const abrir = useCallback((arquivoId: number) => db.abrirArquivoNotaFiscal(arquivoId), []);

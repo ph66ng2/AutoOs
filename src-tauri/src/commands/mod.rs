@@ -22,6 +22,7 @@ pub mod equipamento_imagens;
 pub mod fotos_storage;
 pub mod notas_fiscais;
 pub mod notas_fiscais_storage;
+pub mod notas_fiscais_pdf;
 pub mod notas_fiscais_xml;
 pub mod photo_server;
 pub mod photo_tunnel;

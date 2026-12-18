@@ -171,7 +171,7 @@ pub fn valor_normalizado(valor: &str) -> Option<String> {
 }
 
 /// "2024-05-10T14:30:00-03:00" ou "2024-05-10" → "2024-05-10".
-fn data_normalizada(valor: &str) -> Option<String> {
+pub(crate) fn data_normalizada(valor: &str) -> Option<String> {
     let data = valor.trim().get(..10)?;
     chrono::NaiveDate::parse_from_str(data, "%Y-%m-%d")
         .ok()
@@ -182,7 +182,7 @@ fn so_digitos(valor: &str) -> String {
     valor.chars().filter(char::is_ascii_digit).collect()
 }
 
-fn texto_curto(valor: &str, maximo: usize) -> Option<String> {
+pub(crate) fn texto_curto(valor: &str, maximo: usize) -> Option<String> {
     let limpo = valor.split_whitespace().collect::<Vec<_>>().join(" ");
     (!limpo.is_empty()).then(|| limpo.chars().take(maximo).collect())
 }
@@ -324,7 +324,7 @@ pub fn modelo_da_chave(chave: &str) -> Option<&str> {
     (chave.len() == 44).then(|| &chave[20..22])
 }
 
-fn tipo_do_modelo(modelo: &str) -> Option<&'static str> {
+pub(crate) fn tipo_do_modelo(modelo: &str) -> Option<&'static str> {
     match modelo {
         "55" => Some("NFE"),
         "65" => Some("NFCE"),

@@ -282,6 +282,7 @@ fn main() {
             // Notas fiscais (0076)
             commands::notas_fiscais::listar_notas_fiscais,
             commands::notas_fiscais::ler_xml_nota_fiscal,
+            commands::notas_fiscais::ler_pdf_nota_fiscal,
             commands::notas_fiscais::anexar_nota_fiscal,
             commands::notas_fiscais::editar_nota_fiscal,
             commands::notas_fiscais::acrescentar_arquivo_nota_fiscal,
