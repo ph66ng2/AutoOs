@@ -165,6 +165,22 @@ describe("primeiro acesso", () => {
     expect(screen.queryByLabelText("Nome de exibição")).not.toBeInTheDocument();
   });
 
+  it("com o PIN no banco, perfil sem PIN cria o PIN com código, sem falar em ativar este computador", async () => {
+    const user = userEvent.setup();
+    const onFinish = vi.fn();
+    const outroPc = { ...pending, nome: "Juliana", pin_configured: false, onboarding_pendente: false };
+    service.redeemAccessCode.mockResolvedValue(statusWith({ ...outroPc, pin_configured: true }));
+    render(<PrimeiroAcessoWizard profile={outroPc} needsCode pinNoBanco onStatusChange={vi.fn()} onCancel={vi.fn()} onFinish={onFinish} />);
+
+    expect(screen.getByRole("heading", { name: "Criar o PIN de Juliana" })).toBeInTheDocument();
+    expect(screen.queryByText(/Ativar/)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Código de primeiro acesso"), "K7Q42M");
+    await user.type(screen.getByLabelText("Crie seu PIN"), "2468");
+    await user.type(screen.getByLabelText("Repita o PIN"), "2468");
+    await user.click(screen.getByRole("button", { name: "Criar PIN" }));
+    await waitFor(() => expect(onFinish).toHaveBeenCalledWith("ativado"));
+  });
+
   it("recuperação avisa que o PIN antigo só deixa de valer neste computador", () => {
     render(<PrimeiroAcessoWizard profile={{ ...pending, pin_configured: true, onboarding_pendente: false }} needsCode recovery onStatusChange={vi.fn()} onCancel={vi.fn()} onFinish={vi.fn()} />);
     expect(screen.getByText(/deixa de valer neste computador; nos outros, ele continua valendo/)).toBeInTheDocument();

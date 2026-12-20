@@ -43,7 +43,7 @@ Com a flag ligada, toda conferência de PIN (desbloqueio, troca de perfil, confi
 1. **Perfil com PIN no banco:** confere só no servidor (`autoos_pin_verificar`). O keyring não decide nada.
 2. **Perfil sem PIN no banco, com PIN neste computador:** o PIN digitado é conferido contra o keyring (contador em memória, como antes, porque ainda não há linha no banco). Se confere, o PHC vai ao banco por `autoos_pin_migrar_hash` (origem `MIGRADO`, contador zerado, auditoria `PIN_DB_MIGRADO` gravada pela RPC) e o servidor confirma o PIN antes de abrir a sessão. A pessoa entra normalmente. Hash SHA-256 legado ou Argon2 fora dos custos aceitos: o app gera um Argon2id novo do PIN conferido, regrava no keyring (como `upgrade_pin_hash_if_legacy`; falha ao regravar não impede a migração) e envia esse.
 3. **O primeiro vence:** se outro computador migrou antes (a RPC responde `EXISTENTE`), o PIN é conferido no servidor. Se o servidor recusa e o PIN digitado é o deste computador, a mensagem é de conflito (abaixo) e a tentativa conta no bloqueio. Nunca se desbloqueia pelo keyring com a flag ligada.
-4. **Sem PIN no banco nem neste computador:** o caminho é o código do administrador ("Ativar neste computador"). O PIN criado com o código (`autoos_pin_redefinir_com_codigo`) vale em todos os computadores.
+4. **Sem PIN no banco nem neste computador:** o caminho é o código do administrador ("Criar PIN com código" na tela de perfis). O PIN criado com o código (`autoos_pin_redefinir_com_codigo`) vale em todos os computadores.
 
 O keyring fica **intacto**: as leituras desta fase não apagam nada (nem o PIN órfão de um ID reaproveitado, que só é ignorado). Ver "Limpeza (PR 3)". Status, tela de entrar (`preparar_desbloqueio`) e lista da Equipe mostram com PIN quem tem PIN no banco **ou** ainda só neste computador; o cofre só é lido para os perfis sem PIN no banco. Cofre travado não impede quem já tem PIN no banco; o aviso do cofre aparece para quem ainda depende do PIN local e oferece acesso pelo código do administrador.
 
@@ -54,7 +54,7 @@ O keyring fica **intacto**: as leituras desta fase não apagam nada (nem o PIN �
 | Flag desligada | Exatamente como antes (keyring, contador em memória). |
 | Primeiro uso com o PIN deste computador | Nada novo: entra normalmente. |
 | PIN deste computador diferente do que já está no banco | "O seu PIN mudou. Use o PIN cadastrado no outro computador ou peça ao administrador um código de acesso e escolha “Esqueci meu PIN: tenho um código do administrador”." (auditoria `PIN_DB_CONFLITO_LOCAL`) |
-| Sem PIN em lugar nenhum | "Este perfil ainda não tem PIN cadastrado. Peça ao administrador um código de acesso e use "Ativar neste computador" para criar o PIN. Ele vai valer em todos os computadores." |
+| Sem PIN em lugar nenhum | "Este perfil ainda não tem PIN cadastrado. Peça ao administrador um código de acesso e use "Criar PIN com código". O PIN vai valer em todos os computadores." |
 | Cofre travado com o PIN ainda só neste computador | "Não foi possível consultar o PIN guardado neste computador. Desbloqueie o cofre de senhas do sistema e tente de novo, ou peça ao administrador um código de acesso." |
 | Bloqueio | "Muitas tentativas inválidas. Tente novamente em N minuto(s), às HH:MM." (horário do computador da pessoa) |
 | Sem banco | "Sem conexão com o banco, não foi possível conferir o PIN. Verifique a conexão e tente de novo." |

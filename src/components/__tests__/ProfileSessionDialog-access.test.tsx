@@ -131,6 +131,16 @@ describe("primeiro acesso neste computador", () => {
     expect(onFirstAccess).toHaveBeenCalledWith(6, false, undefined);
   });
 
+  it("com o PIN no banco não há 'Ativar neste computador': o cartão mostra o papel e o botão cria o PIN com código", () => {
+    const onFirstAccess = vi.fn();
+    const other = { ...admin, id: 6, nome: "Juliana", role: "ATENDENTE", pin_required: true, pin_configured: false, is_default: false, onboarding_pendente: false };
+    render(<ProfileSessionDialog {...defaults} pinNoBanco profiles={[other]} selectedProfileId="6" selectedProfile={other} onFirstAccess={onFirstAccess} />);
+    expect(screen.queryByText("Ativar neste computador", { exact: false })).not.toBeInTheDocument();
+    expect(screen.getByText("PIN não cadastrado")).toBeInTheDocument();
+    screen.getByRole("button", { name: "Criar PIN com código" }).click();
+    expect(onFirstAccess).toHaveBeenCalledWith(6, false, undefined);
+  });
+
   it("nomes longos podem quebrar dentro do cartão e mantêm o nome completo no title", () => {
     const longo = { ...admin, id: 7, nome: "Maria Aparecida de Souza Albuquerque Filho", role: "ATENDENTE", is_default: false, pin_configured: true };
     render(<ProfileSessionDialog {...defaults} profiles={[longo]} selectedProfileId="7" selectedProfile={longo} />);

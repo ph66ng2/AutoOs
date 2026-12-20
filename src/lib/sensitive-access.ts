@@ -23,6 +23,11 @@ export const SensitiveAccessService = {
     return dbAcesso.prepararDesbloqueio();
   },
 
+  /** Ping ou reconexão do banco antes do "Entrar" (nunca lança). */
+  async aquecerConexao(): Promise<boolean> {
+    return dbAcesso.aquecerConexao();
+  },
+
   async configurePin(pin: string, currentPin?: string): Promise<SensitiveAccessStatus> {
     return dbAcesso.configurarPin(pin, currentPin);
   },

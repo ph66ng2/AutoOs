@@ -147,6 +147,8 @@ const SensitiveAccessContext = createContext<SensitiveAccessContextValue | null>
 const PIN_ACCEPTED_MS = 800;
 /** Nova tentativa do status logo depois de uma falha de conexão, em vez de esperar 30-60 s. */
 const RECONEXAO_RAPIDA_MS = 3_000;
+/** Conexão usada há menos de 30 s não leva ping: aquecer de novo antes disso não ganha nada. */
+const INTERVALO_AQUECIMENTO_MS = 15_000;
 const KEYRING_BLOCKED_MESSAGE = "O cofre de senhas do sistema está bloqueado ou indisponível. Desbloqueie-o e tente de novo.";
 
 export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
@@ -222,6 +224,20 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     dialogOpenRef.current = dialogOpen;
   }, [dialogOpen]);
+
+  // Aquece as conexões do login ao abrir a tela de PIN e ao começar a digitar: o ping (conexão
+  // parada há mais de 30 s) ou a reconexão (PC suspenso, Wi-Fi trocado) acontece enquanto a pessoa
+  // digita, e não depois do "Entrar". No máximo uma vez a cada 15 s.
+  const ultimoAquecimentoRef = useRef(0);
+  const aquecerConexao = useCallback(() => {
+    const agora = Date.now();
+    if (agora - ultimoAquecimentoRef.current < INTERVALO_AQUECIMENTO_MS) return;
+    ultimoAquecimentoRef.current = agora;
+    void SensitiveAccessService.aquecerConexao();
+  }, []);
+  useEffect(() => {
+    if (dialogOpen) aquecerConexao();
+  }, [dialogOpen, aquecerConexao]);
 
   useEffect(() => {
     if (status?.unlocked) {
@@ -834,7 +850,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
           setConfirmPin("");
           setError(null);
         }}
-        onPinChange={(value) => { setPin(value); setError(null); }}
+        onPinChange={(value) => { setPin(value); setError(null); if (value) aquecerConexao(); }}
         onConfirmPinChange={(value) => { setConfirmPin(value); setError(null); }}
         onSubmit={() => void submitSensitiveAccess()}
         onForgotPassword={() => setRecoveryOpen(true)}

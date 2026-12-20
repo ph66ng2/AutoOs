@@ -151,6 +151,19 @@ pub async fn get_pool() -> Result<PgPool, String> {
     })
 }
 
+/// Deixa prontas as conexões do login enquanto a pessoa digita o PIN. Pegar a conexão do pool já
+/// faz o ping da que está ociosa há mais de `DATABASE_IDLE_PING_AFTER` (e reabre a que morreu).
+/// São duas, segurando as duas ao mesmo tempo para serem conexões diferentes: é quantas o login
+/// usa em paralelo (perfil e flag, perfis e flag no status). Não lê dado nenhum, não
+/// toca na sessão e não abre o cofre. `false` sem banco ou se alguma não veio dentro do prazo do pool.
+pub async fn aquecer_conexoes_do_login() -> bool {
+    let Ok(pool) = get_pool().await else {
+        return false;
+    };
+    let (primeira, segunda) = tokio::join!(pool.acquire(), pool.acquire());
+    primeira.is_ok() && segunda.is_ok()
+}
+
 pub fn is_database_initialized() -> bool {
     POOL.lock().map(|g| g.is_some()).unwrap_or(false)
 }
