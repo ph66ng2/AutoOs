@@ -2054,7 +2054,10 @@ BEGIN
             WHERE ev.wamid = v_wamid AND ev.origem = 'EQUIPE_APP'
               AND (ev.sessao_id = v_a.sessao_id
                    OR ev.sessao_id IN (SELECT s.id FROM public.portaria_sessoes s
-                                       WHERE s.empresa_id = v_a.empresa_id AND s.telefone_chave = v_chave))
+                                       WHERE s.empresa_id = v_a.empresa_id AND s.telefone_chave = v_chave)
+                   -- Eco que chegou sem nenhuma sessão aberta (a do envio já encerrada, a substituta ainda
+                   -- não criada): fica com sessao_id NULL e é identificado pela empresa e pela conversa.
+                   OR (ev.sessao_id IS NULL AND ev.empresa_id = v_a.empresa_id AND ev.telefone_chave = v_chave))
             RETURNING ev.sessao_id
         )
         SELECT COALESCE(array_agg(DISTINCT r.sessao_id) FILTER (WHERE r.sessao_id <> v_a.sessao_id), '{}')

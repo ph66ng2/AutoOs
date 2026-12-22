@@ -1238,7 +1238,10 @@ async fn cenario_rodada_final(ctx: &Ctx) -> Result<()> {
     sqlx::query("UPDATE portaria_sessoes SET ultimo_humano_em = now() + interval '1 second' WHERE id = $1").bind(primeira).execute(pool).await?;
     let rows: Vec<i64> = sqlx::query_scalar("SELECT sessao_id FROM portaria_reservar_acoes(1)").fetch_all(pool).await?;
     ensure!(rows == vec![segunda], "o limite 1 deve alcançar a próxima elegível: {rows:?}");
-    ensure!(ctx.acoes(primeira).await?.iter().all(|(_, e)| e == "CANCELADA"), "primeira cancelada: {:?}", ctx.acoes(primeira).await?);
+    // O lembrete agendado segue PENDENTE (enviar_apos no futuro, fora da rodada); só a saudação vencida é cancelada.
+    let da_primeira = ctx.acoes(primeira).await?;
+    ensure!(da_primeira.iter().any(|(t, e)| t == "SAUDACAO_FLOW" && e == "CANCELADA"), "primeira cancelada: {da_primeira:?}");
+    ensure!(!da_primeira.iter().any(|(_, e)| e == "ENVIANDO"), "primeira sem envio: {da_primeira:?}");
     ctx.encerrar(primeira).await?;
     ctx.encerrar(segunda).await?;
 
@@ -1300,6 +1303,27 @@ async fn cenario_rodada_final(ctx: &Ctx) -> Result<()> {
     eco_bot_provisorio(ctx, de, &w_humano).await?;
     ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w_bot)).await? == "CONCLUIDA", "conclusão 2");
     ensure!(ctx.estado(nova).await? == "EM_ATENDIMENTO_HUMANO", "eco humano real mantém a substituta humana");
+    ctx.encerrar(nova).await?;
+
+    // (g) Eco do bot que chega sem nenhuma sessão aberta (sessao_id NULL) é reclassificado na conclusão;
+    // a mensagem seguinte do cliente abre sessão normal, sem silêncio humano.
+    let de = "5571999990406";
+    let (_, antiga, _) = ctx.msg(NUMERO_A, de).await?;
+    let antiga = antiga.context("sessão antiga 3")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == antiga).context("saudação 3")?;
+    ctx.encerrar(antiga).await?;
+    let w = ctx.wamid("sem_sessao");
+    let r: String = sqlx::query_scalar("SELECT resultado FROM portaria_registrar_eco($1, $2, $3, NULL, 'text', NULL)")
+        .bind(NUMERO_A).bind(&w).bind(de).fetch_one(pool).await?;
+    ensure!(r == "REGISTRADO", "eco sem sessão: {r}");
+    let sessao_do_eco: Option<i64> = sqlx::query_scalar("SELECT sessao_id FROM portaria_eventos WHERE wamid = $1").bind(&w).fetch_one(pool).await?;
+    ensure!(sessao_do_eco.is_none(), "eco sem sessão: {sessao_do_eco:?}");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "conclusão 3");
+    let origem: String = sqlx::query_scalar("SELECT origem FROM portaria_eventos WHERE wamid = $1").bind(&w).fetch_one(pool).await?;
+    ensure!(origem == "BOT", "eco sem sessão reclassificado: {origem}");
+    let (_, nova, _) = ctx.msg(NUMERO_A, de).await?;
+    let nova = nova.context("substituta 3")?;
+    ensure!(ctx.estado(nova).await? != "EM_ATENDIMENTO_HUMANO", "sessão nova sem silêncio: {}", ctx.estado(nova).await?);
     ctx.encerrar(nova).await?;
     Ok(())
 }
