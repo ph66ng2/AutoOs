@@ -341,6 +341,14 @@ describe("whatsapp-webhook: Portaria Digital", () => {
     expect(calls.some((c) => c.name.startsWith("whatsapp_webhook_"))).toBe(false);
   });
 
+  it("notificação type system não vira entrada do cliente", async () => {
+    const { response } = await post(envelopePortaria("messages", {
+      messages: [{ id: "wamid.SYS1", from: CLIENTE, timestamp: "1767000000", type: "system", system: { body: "mudou de número" } }],
+    }));
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([]);
+  });
+
   it("consulta o número uma vez por pedido (cache) e o BMIBOT segue intacto em outro número", async () => {
     await post({
       object: "whatsapp_business_account",

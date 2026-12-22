@@ -303,6 +303,7 @@ async fn main() -> Result<()> {
         cenario_interativas_user_id(&ctx).await.context("Flow/botão por wa_user_id")?;
         cenario_eco_duas_acoes(&ctx).await.context("ecos de duas ações")?;
         cenario_eco_duas_acoes_buffer_e_reabertura(&ctx).await.context("buffer e reabertura com duas ações")?;
+        cenario_rodada_final(&ctx).await.context("rodada final (locks, substituta, cota, payload)")?;
         cenario_fks_escopo_empresa(&ctx).await.context("FKs de escopo")?;
         cenario_retencao(&ctx).await.context("retenção")?;
         cenario_permissoes(&ctx).await.context("RLS/REVOKE")?;
@@ -1194,6 +1195,112 @@ async fn cenario_eco_duas_acoes_buffer_e_reabertura(ctx: &Ctx) -> Result<()> {
     ensure!(buffer_da_sessao(ctx, sessao).await? == 0, "buffer reprocessado");
     ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "entrada reprocessada: {}", ctx.estado(sessao).await?);
     ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_rodada_final(ctx: &Ctx) -> Result<()> {
+    let pool = &ctx.pool;
+    ctx.configurar(ctx.empresa_a, true, false, 0).await?;
+
+    // (a) Abertura de hoje: só antes da primeira faixa de um dia útil sem feriado.
+    let horario = serde_json::json!({"seg_sex": [["08:00", "12:00"], ["13:00", "17:00"]]});
+    let casos = [
+        (bahia(2026, 12, 9, 7, 30), Some("08:00")),
+        (bahia(2026, 12, 9, 8, 0), None),
+        (bahia(2026, 12, 9, 12, 30), None),
+        (bahia(2026, 12, 9, 20, 0), None),
+        (bahia(2026, 12, 12, 7, 0), None),
+        (bahia(2026, 12, 4, 7, 0), None),
+    ];
+    for (momento, esperado) in casos {
+        let r: Option<String> = sqlx::query_scalar("SELECT portaria_abertura_hoje($1, ARRAY['2026-12-04']::date[], 'America/Bahia', $2)")
+            .bind(&horario).bind(momento).fetch_one(pool).await?;
+        ensure!(r.as_deref() == esperado, "{momento}: abertura {r:?}, esperado {esperado:?}");
+    }
+
+    // (b) Payload da confirmação traz whatsapp_contato; o das ações traz empresa_nome e abertura_hoje.
+    let de = "5571999990400";
+    let (sessao, saudacao, confirmacao) = duas_acoes_enviando(ctx, de).await?;
+    let tem_chave: bool = sqlx::query_scalar("SELECT portaria_payload_confirmacao($1) ? 'whatsapp_contato'").bind(sessao).fetch_one(pool).await?;
+    ensure!(tem_chave, "payload de confirmação sem whatsapp_contato");
+    for r in [&saudacao, &confirmacao] {
+        ensure!(r.payload.get("empresa_nome").and_then(|v| v.as_str()) == Some("Empresa portaria a"), "empresa_nome: {}", r.payload);
+        ensure!(r.payload.get("abertura_hoje").is_some(), "abertura_hoje ausente: {}", r.payload);
+    }
+    ctx.encerrar(sessao).await?;
+
+    // (c) Cota do lote: ação cancelada não consome o limite; a próxima elegível é reservada.
+    ctx.reservar().await?;
+    let (_, primeira, _) = ctx.msg(NUMERO_A, "5571999990401").await?;
+    let primeira = primeira.context("sessão cancelada")?;
+    let (_, segunda, _) = ctx.msg(NUMERO_A, "5571999990402").await?;
+    let segunda = segunda.context("sessão elegível")?;
+    sqlx::query("UPDATE portaria_sessoes SET ultimo_humano_em = now() + interval '1 second' WHERE id = $1").bind(primeira).execute(pool).await?;
+    let rows: Vec<i64> = sqlx::query_scalar("SELECT sessao_id FROM portaria_reservar_acoes(1)").fetch_all(pool).await?;
+    ensure!(rows == vec![segunda], "o limite 1 deve alcançar a próxima elegível: {rows:?}");
+    ensure!(ctx.acoes(primeira).await?.iter().all(|(_, e)| e == "CANCELADA"), "primeira cancelada: {:?}", ctx.acoes(primeira).await?);
+    ctx.encerrar(primeira).await?;
+    ctx.encerrar(segunda).await?;
+
+    // (d) Limpeza de ENVIANDO vencida respeita a ordem de locks: conversa ocupada fica para depois,
+    // com o buffer intacto; livre, a ação vira INCERTA e o buffer é descartado.
+    let de = "5571999990403";
+    let (sessao, saudacao, confirmacao) = duas_acoes_enviando(ctx, de).await?;
+    let (w1, w2) = (ctx.wamid("limpa_1"), ctx.wamid("limpa_2"));
+    eco_bot_provisorio(ctx, de, &w1).await?;
+    eco_bot_provisorio(ctx, de, &w2).await?;
+    let (res, _, _) = ctx.botao(NUMERO_A, de, "Confirmo").await?;
+    ensure!(res == "HUMANO" && buffer_da_sessao(ctx, sessao).await? == 1, "entrada guardada: {res}");
+    sqlx::query("UPDATE portaria_acoes SET reservada_em = now() - interval '10 minutes' WHERE id = ANY($1)")
+        .bind(vec![saudacao.acao_id, confirmacao.acao_id]).execute(pool).await?;
+    let chave: String = sqlx::query_scalar("SELECT telefone_chave FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(pool).await?;
+    let mut ocupada = pool.begin().await?;
+    sqlx::query("SELECT portaria_travar_conversa($1, $2)").bind(ctx.empresa_a).bind(&chave).execute(&mut *ocupada).await?;
+    let lote = tokio::time::timeout(std::time::Duration::from_secs(10), sqlx::query("SELECT * FROM portaria_reservar_acoes(50)").execute(pool)).await;
+    ocupada.rollback().await?;
+    lote.context("limpeza esperou pelo lock da conversa")??;
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 1, "buffer intocado com a conversa ocupada");
+    ensure!(ctx.acoes(sessao).await?.iter().any(|(_, e)| e == "ENVIANDO"), "ação segue ENVIANDO: {:?}", ctx.acoes(sessao).await?);
+    sqlx::query("SELECT * FROM portaria_reservar_acoes(50)").execute(pool).await?;
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 0, "buffer descartado com a conversa livre");
+    ensure!(!ctx.acoes(sessao).await?.iter().any(|(_, e)| e == "ENVIANDO"), "ENVIANDO vencida virou INCERTA: {:?}", ctx.acoes(sessao).await?);
+    ctx.encerrar(sessao).await?;
+
+    // (e) Eco do envio antigo anexado à sessão substituta: a conclusão reclassifica como BOT e restaura a substituta.
+    let de = "5571999990404";
+    let (_, antiga, _) = ctx.msg(NUMERO_A, de).await?;
+    let antiga = antiga.context("sessão antiga")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == antiga).context("saudação reservada")?;
+    ctx.encerrar(antiga).await?;
+    let (_, nova, _) = ctx.msg(NUMERO_A, de).await?;
+    let nova = nova.context("sessão substituta")?;
+    ensure!(nova != antiga, "sessão substituta distinta");
+    ensure!(!ctx.pendentes(nova).await?.is_empty(), "substituta com ação pendente");
+    let w = ctx.wamid("subst");
+    eco_bot_provisorio(ctx, de, &w).await?;
+    ensure!(ctx.estado(nova).await? == "EM_ATENDIMENTO_HUMANO", "eco antecipado põe a substituta em atendimento humano");
+    ensure!(ctx.pendentes(nova).await?.is_empty(), "eco cancela as ações da substituta");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "conclusão do envio antigo");
+    let origem: String = sqlx::query_scalar("SELECT origem FROM portaria_eventos WHERE wamid = $1").bind(&w).fetch_one(pool).await?;
+    ensure!(origem == "BOT", "evento reclassificado: {origem}");
+    ensure!(ctx.estado(nova).await? != "EM_ATENDIMENTO_HUMANO", "substituta restaurada: {}", ctx.estado(nova).await?);
+    ensure!(!ctx.pendentes(nova).await?.is_empty(), "ações da substituta reabertas: {:?}", ctx.acoes(nova).await?);
+    ctx.encerrar(nova).await?;
+
+    // (f) Eco humano genuíno na substituta (outro wamid) continua prevalecendo.
+    let de = "5571999990405";
+    let (_, antiga, _) = ctx.msg(NUMERO_A, de).await?;
+    let antiga = antiga.context("sessão antiga 2")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == antiga).context("saudação 2")?;
+    ctx.encerrar(antiga).await?;
+    let (_, nova, _) = ctx.msg(NUMERO_A, de).await?;
+    let nova = nova.context("substituta 2")?;
+    let (w_bot, w_humano) = (ctx.wamid("subst_bot"), ctx.wamid("subst_humano"));
+    eco_bot_provisorio(ctx, de, &w_bot).await?;
+    eco_bot_provisorio(ctx, de, &w_humano).await?;
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w_bot)).await? == "CONCLUIDA", "conclusão 2");
+    ensure!(ctx.estado(nova).await? == "EM_ATENDIMENTO_HUMANO", "eco humano real mantém a substituta humana");
+    ctx.encerrar(nova).await?;
     Ok(())
 }
 
