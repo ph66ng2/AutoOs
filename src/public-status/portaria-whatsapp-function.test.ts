@@ -1,0 +1,115 @@
+// @vitest-environment node
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { handlePortariaRequest } from "../../supabase/functions/portaria-whatsapp/index.ts";
+
+const SECRET = "portaria-secret-test-123456789";
+const envData: Record<string, string> = { PORTARIA_CRON_SECRET: SECRET, SUPABASE_SERVICE_ROLE_KEY: "service-role-test", SUPABASE_URL: "https://db.example", WHATSAPP_PORTARIA_ACCESS_TOKEN: "wa-secret-token" };
+let actions: any[];
+let rpcCalls: Array<{ name: string; args: any }>;
+let outbound: any[];
+let reply: (url: string) => Response | Promise<Response>;
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const action = (tipo: string, payload: any = {}) => ({ acao_id: 5, sessao_id: 9, tipo, destino: "5571999990000", phone_number_id: "12345", flow_id: "67890", flow_token: "pt-token-secret", protocolo: "PT-261222-001", payload });
+
+beforeAll(() => vi.stubGlobal("crypto", globalThis.crypto));
+beforeEach(() => {
+  actions = []; rpcCalls = []; outbound = [];
+  Object.assign(envData, { PORTARIA_CRON_SECRET: SECRET, SUPABASE_SERVICE_ROLE_KEY: "service-role-test", WHATSAPP_ACCESS_TOKEN: "", WHATSAPP_PORTARIA_ACCESS_TOKEN: "wa-secret-token" });
+  reply = (url) => url.includes("graph.facebook.com") ? json({ messages: [{ id: "wamid.test" }] }) : json({});
+});
+function fetchMock(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = input instanceof Request ? input.url : input.toString();
+  if (url.includes("/rest/v1/rpc/")) {
+    const name = url.split("/rpc/")[1], args = JSON.parse(String(init?.body ?? "{}")); rpcCalls.push({ name, args });
+    if (name === "portaria_expirar_sessoes") return Promise.resolve(json([{ expiradas: 2, abandonos: 1 }]));
+    if (name === "portaria_limpar_retencao") return Promise.resolve(json([{ sessoes: 1 }]));
+    if (name === "portaria_reservar_acoes") return Promise.resolve(json(actions));
+    if (name === "portaria_cnpj_cache_obter") return Promise.resolve(json([]));
+    return Promise.resolve(json("CONCLUIDA"));
+  }
+  outbound.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null, headers: new Headers(init?.headers) });
+  return Promise.resolve(reply(url));
+}
+async function run(options: { token?: string; fetcher?: typeof fetch; body?: any } = {}) {
+  const headers = new Headers({ "content-type": "application/json" }); if (options.token !== null) headers.set("authorization", `Bearer ${options.token ?? SECRET}`);
+  const req = new Request("https://edge.example/portaria-whatsapp", { method: "POST", headers, body: JSON.stringify(options.body ?? {}) });
+  const response = await handlePortariaRequest(req, (name) => envData[name], options.fetcher ?? (fetchMock as typeof fetch)); return { response, body: await response.json() };
+}
+const concluded = () => rpcCalls.filter((x) => x.name === "portaria_concluir_acao").map((x) => x.args);
+
+describe("portaria-whatsapp", () => {
+  it("rejeita token ausente ou incorreto e informa segredo ausente", async () => {
+    expect((await run({ token: null })).response.status).toBe(401);
+    expect((await run({ token: "x" })).response.status).toBe(401);
+    delete envData.PORTARIA_CRON_SECRET; delete envData.SUPABASE_SERVICE_ROLE_KEY;
+    expect((await run()).response.status).toBe(503);
+  });
+  it("expira no início, limita reserva e só limpa retenção quando solicitado", async () => {
+    await run({ body: { limite: 90 } });
+    expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_reservar_acoes"]);
+    expect(rpcCalls[1].args.p_limite).toBe(50);
+    rpcCalls = []; await run({ body: { limpar_retencao: true, limite: 3 } });
+    expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_limpar_retencao", "portaria_reservar_acoes"]);
+  });
+  it.each(["SAUDACAO_FLOW", "REENVIAR_FLOW"]) ("envia Flow %s", async (tipo) => {
+    actions = [action(tipo)]; await run();
+    expect(outbound[0].body.interactive.action).toMatchObject({ name: "flow", parameters: { flow_id: "67890", flow_token: "pt-token-secret", flow_cta: "Preencher identificação", flow_action: "navigate" } });
+    expect(concluded()[0]).toMatchObject({ p_estado: "ENVIADA", p_wamid: "wamid.test" });
+  });
+  it("envia lembrete com o texto aprovado e sem emojis", async () => {
+    actions = [action("LEMBRETE")]; await run();
+    expect(outbound[0].body.text.body).toContain("Para agilizar o seu atendimento");
+    expect(outbound[0].body.text.body).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+  it.each(["CONFIRMAR_EMPRESA", "REPETIR_CONFIRMACAO"]) ("envia confirmação %s", async (tipo) => {
+    actions = [action(tipo, { razao_social: "BMI Exemplo", cnpj: "12345678000199", situacao: "ATIVA", nome_contato: "Ana", whatsapp_contato: "5571999990000" })]; await run();
+    expect(outbound[0].body.interactive.action.buttons.map((b: any) => b.reply.id)).toEqual(["confirmo", "corrigir"]);
+    expect(outbound[0].body.interactive.body.text).toContain("BMI Exemplo");
+  });
+  it.each(["MENU_ASSUNTO", "REPETIR_MENU"]) ("envia lista %s", async (tipo) => {
+    actions = [action(tipo, { assuntos: [{ id: "assunto:tecnico", titulo: "Suporte técnico", descricao: "Atendimento" }] })]; await run();
+    expect(outbound[0].body.interactive.action.sections[0].rows[0]).toEqual({ id: "assunto:tecnico", title: "Suporte técnico", description: "Atendimento" });
+  });
+  it.each(["DENTRO", "ALMOCO", "FORA"]) ("PASSAGEM no horário %s", async (situacao) => {
+    actions = [action("PASSAGEM", { nome_contato: "Ana", responsaveis: "Aline", situacao_horario: situacao })]; await run();
+    expect(outbound[0].body.text.body).toContain("Você será atendido por Aline");
+    expect(outbound[0].body.text.body.includes("Nosso atendimento")).toBe(situacao !== "DENTRO");
+  });
+  it("envia aviso fora do horário", async () => {
+    actions = [action("AVISO_FORA_HORARIO", { situacao_horario: "ALMOCO" })]; await run();
+    expect(outbound[0].body.text.body).toContain("segunda a sexta, das 8h às 12h e das 13h às 17h");
+    expect(outbound[0].body.text.body).toContain("13h");
+  });
+  it("consulta CNPJ com cache", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
+    const f: typeof fetch = async (input, init) => { const url = input instanceof Request ? input.url : input.toString(); if (url.includes("cnpj_cache_obter")) { rpcCalls.push({ name: "portaria_cnpj_cache_obter", args: JSON.parse(String(init?.body)) }); return json([{ razao_social: "Empresa cache", situacao: "ATIVA", fonte: "BRASILAPI" }]); } return fetchMock(input, init); };
+    await run({ fetcher: f });
+    expect(outbound).toHaveLength(0); expect(rpcCalls.some((x) => x.name === "portaria_registrar_consulta_cnpj")).toBe(true); expect(concluded()[0].p_estado).toBe("ENVIADA");
+  });
+  it("usa BrasilAPI, cai para ReceitaWS e registra CNPJ encontrado", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
+    const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("/api/cnpj/v1/")) return json({ razao_social: "BMI", situacao_cadastral: "ATIVA", municipio: "Salvador", uf: "BA" }, 503); if (u.includes("receitaws")) return json({ nome: "BMI", situacao: "ATIVA" }); return fetchMock(input, init); };
+    await run({ fetcher: f }); expect(rpcCalls.some((x) => x.name === "portaria_cnpj_cache_gravar")).toBe(true); expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_fonte).toBe("RECEITAWS");
+  });
+  it("usa BrasilAPI quando retorna cadastro válido", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
+    const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("brasilapi")) return json({ razao_social: "BMI Tag", nome_fantasia: "BMI", descricao_situacao_cadastral: "ATIVA", municipio: "Salvador", uf: "BA" }); if (u.includes("receitaws")) throw new Error("fallback não esperado"); return fetchMock(input, init); };
+    await run({ fetcher: f });
+    expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args).toMatchObject({ p_resultado: "ENCONTRADO", p_fonte: "BRASILAPI", p_razao_social: "BMI Tag" });
+  });
+  it("trata BrasilAPI 404 como não encontrado e falhas das fontes como indisponível", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
+    const notFound: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); return u.includes("brasilapi") ? new Response(null, { status: 404 }) : fetchMock(input, init); };
+    await run({ fetcher: notFound }); expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_resultado).toBe("NAO_ENCONTRADO");
+    rpcCalls = []; const unavailable: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); return u.includes("brasilapi") || u.includes("receitaws") ? new Response(null, { status: 503 }) : fetchMock(input, init); };
+    await run({ fetcher: unavailable }); expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_resultado).toBe("INDISPONIVEL");
+  });
+  it("classifica falha HTTP como FALHOU e timeout de envio como INCERTA", async () => {
+    actions = [action("LEMBRETE"), action("LEMBRETE")]; let sent = 0;
+    const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("/rpc/")) return fetchMock(input, init); if (sent++ === 0) return new Response("bad", { status: 400 }); throw new DOMException("timeout", "TimeoutError"); };
+    const { body } = await run({ fetcher: f }); expect(body).toMatchObject({ falhas: 1, incertas: 1 }); expect(concluded().map((x) => x.p_estado)).toEqual(["FALHOU", "INCERTA"]);
+  });
+  it("não inclui número, token ou payload sensível no resumo", async () => {
+    actions = [action("LEMBRETE")]; const { body } = await run(); const text = JSON.stringify(body); expect(text).not.toContain("5571999990000"); expect(text).not.toContain("wa-secret-token"); expect(text).not.toContain("pt-token-secret");
+  });
+});

@@ -1,0 +1,71 @@
+import { consultarCnpj } from "../_shared/portaria-cnpj.ts";
+import { buildPortariaMessage } from "../_shared/portaria-textos.ts";
+
+type Env = (name: string) => string | undefined;
+type Rpc = (name: string, args: Record<string, unknown>) => Promise<{ ok: boolean; data?: any }>;
+const json = (body: Record<string, unknown>, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+
+async function equalSecret(a: string | null, b: string): Promise<boolean> {
+  if (a === null) return false;
+  const enc = new TextEncoder();
+  const [x, y] = await Promise.all([crypto.subtle.digest("SHA-256", enc.encode(a)), crypto.subtle.digest("SHA-256", enc.encode(b))]);
+  const aa = new Uint8Array(x), bb = new Uint8Array(y); let diff = 0;
+  for (let i = 0; i < aa.length; i++) diff |= aa[i] ^ bb[i];
+  return diff === 0;
+}
+function headers(key: string) { const h = new Headers({ apikey: key, "content-type": "application/json" }); if (key.startsWith("eyJ")) h.set("authorization", `Bearer ${key}`); return h; }
+function idFrom(data: any): string | null { const id = data?.messages?.[0]?.id; return typeof id === "string" ? id.slice(0, 200) : null; }
+
+export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno.env.get(n), fetcher: typeof fetch = fetch): Promise<Response> {
+  const secret = env("PORTARIA_CRON_SECRET"), service = env("SUPABASE_SERVICE_ROLE_KEY");
+  if (!secret && !service) return json({ error: "autenticacao_indisponivel" }, 503);
+  const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? null;
+  let authorized = false;
+  for (const candidate of [secret, service].filter((x): x is string => !!x)) authorized = (await equalSecret(token, candidate)) || authorized;
+  if (!authorized) return json({ error: "nao_autorizado" }, 401);
+  if (req.method !== "POST") return json({ error: "metodo_nao_permitido" }, 405);
+  const url = env("SUPABASE_URL"), key = service;
+  if (!url || !key) return json({ error: "configuracao_indisponivel" }, 503);
+  const rpc: Rpc = async (name, args) => {
+    try { const res = await fetcher(`${url}/rest/v1/rpc/${name}`, { method: "POST", headers: headers(key), body: JSON.stringify(args), signal: AbortSignal.timeout(10_000) }); return { ok: res.ok, data: res.ok ? await res.json().catch(() => null) : null }; }
+    catch { return { ok: false }; }
+  };
+  let body: any = {};
+  try { body = await req.json(); } catch { return json({ error: "json_invalido" }, 400); }
+  const limit = Math.max(1, Math.min(50, Number.isInteger(body.limite) ? body.limite : 10));
+  const expired = await rpc("portaria_expirar_sessoes", {});
+  if (!expired.ok) return json({ error: "manutencao_indisponivel" }, 503);
+  let retention: any = null;
+  if (body.limpar_retencao === true) { const r = await rpc("portaria_limpar_retencao", {}); if (!r.ok) return json({ error: "retencao_indisponivel" }, 503); retention = r.data; }
+  const reserved = await rpc("portaria_reservar_acoes", { p_limite: limit });
+  if (!reserved.ok) return json({ error: "fila_indisponivel" }, 503);
+  const actions: any[] = Array.isArray(reserved.data) ? reserved.data : [];
+  const result = { expiradas: Number(expired.data?.[0]?.expiradas ?? 0), abandonos: Number(expired.data?.[0]?.abandonos ?? 0), processadas: 0, enviadas: 0, falhas: 0, incertas: 0, ...(retention ? { retencao: retention } : {}) };
+  const access = env("WHATSAPP_PORTARIA_ACCESS_TOKEN") || env("WHATSAPP_ACCESS_TOKEN");
+  for (const action of actions) {
+    result.processadas++;
+    if (action.tipo === "CONSULTAR_CNPJ") {
+      const cnpj = String(action.payload?.cnpj ?? "").replace(/\D/g, "");
+      const cached = await rpc("portaria_cnpj_cache_obter", { p_cnpj: cnpj });
+      let lookup: any = Array.isArray(cached.data) && cached.data.length ? { resultado: "ENCONTRADO", ...cached.data[0] } : await consultarCnpj(cnpj, fetcher);
+      if (lookup.resultado === "ENCONTRADO" && lookup.fonte) await rpc("portaria_cnpj_cache_gravar", { p_cnpj: cnpj, p_razao_social: lookup.razao_social, p_nome_fantasia: lookup.nome_fantasia, p_situacao: lookup.situacao, p_municipio: lookup.municipio, p_uf: lookup.uf, p_fonte: lookup.fonte });
+      await rpc("portaria_registrar_consulta_cnpj", { p_sessao: action.sessao_id, p_cnpj_consultado: cnpj, p_resultado: lookup.resultado, p_razao_social: lookup.razao_social ?? null, p_nome_fantasia: lookup.nome_fantasia ?? null, p_situacao: lookup.situacao ?? null, p_municipio: lookup.municipio ?? null, p_uf: lookup.uf ?? null, p_fonte: lookup.fonte ?? null });
+      await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "ENVIADA", p_wamid: null, p_erro: null }); result.enviadas++; continue;
+    }
+    if (!access || !action.destino || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
+    const request = buildPortariaMessage({ ...action, flow_token: action.flow_token, payload: action.payload });
+    const version = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
+    try {
+      const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
+      const data = await response.json().catch(() => null); const wamid = response.ok ? idFrom(data) : null;
+      const state = response.ok && wamid ? "ENVIADA" : response.ok ? "INCERTA" : "FALHOU";
+      await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: state, p_wamid: wamid, p_erro: state === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${response.status}).` });
+      result[state === "ENVIADA" ? "enviadas" : state === "FALHOU" ? "falhas" : "incertas"]++;
+    } catch {
+      await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "INCERTA", p_wamid: null, p_erro: "O provedor não confirmou o envio; a mensagem pode ter sido enviada." }); result.incertas++;
+    }
+  }
+  return json(result);
+}
+
+if (typeof Deno !== "undefined") Deno.serve((req) => handlePortariaRequest(req));
