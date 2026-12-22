@@ -368,7 +368,7 @@ describe("whatsapp-webhook: Portaria Digital", () => {
     }));
     expect(response.status).toBe(200);
     expect(calls.map((c) => [c.name, c.args.p_wamid, c.args.p_texto ?? null])).toEqual([
-      ["whatsapp_webhook_registrar_mensagem", "wamid.R1", "Pode fazer"],
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R1", TEXTO],
       ["whatsapp_webhook_registrar_mensagem", "wamid.R2", null],
       ["portaria_registrar_entrada", "wamid.R2", null],
       ["whatsapp_webhook_registrar_mensagem", "wamid.R3", null],
