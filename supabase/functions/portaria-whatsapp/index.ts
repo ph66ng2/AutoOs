@@ -73,39 +73,35 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "ENVIADA", p_wamid: null, p_erro: null }); result.enviadas++; continue;
     }
     if (!access || !(action.destino || action.wa_user_id) || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
+    // Cartão de contato enfileirado pela conclusão da PASSAGEM: a reserva já refez as checagens
+    // de silêncio, então só chega aqui se a equipe não assumiu a conversa.
+    if (action.tipo === "CARTAO_CONTATO") {
+      const contactRequest = buildPortariaContactMessage(action);
+      if (!contactRequest) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Cartão de contato sem WhatsApp de encaminhamento válido." }); result.falhas++; continue; }
+      const v = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
+      try {
+        const res = await fetcher(`https://graph.facebook.com/${v}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(contactRequest), signal: AbortSignal.timeout(15_000) });
+        const d = await res.json().catch(() => null); const id = res.ok ? idFrom(d) : null;
+        const st = res.ok && id ? "ENVIADA" : res.ok ? "INCERTA" : "FALHOU";
+        const ok = await concluirComRetry(rpc, { p_acao: action.acao_id, p_estado: st, p_wamid: id, p_erro: st === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${res.status}).` });
+        if (!ok) result.falhas++; else result[st === "ENVIADA" ? "enviadas" : st === "FALHOU" ? "falhas" : "incertas"]++;
+      } catch {
+        await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "INCERTA", p_wamid: null, p_erro: "O provedor não confirmou o envio; a mensagem pode ter sido enviada." }); result.incertas++;
+      }
+      continue;
+    }
     const request = buildPortariaMessage(action);
     const version = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
     try {
       const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
       const data = await response.json().catch(() => null); const wamid = response.ok ? idFrom(data) : null;
       const state = response.ok && wamid ? "ENVIADA" : response.ok ? "INCERTA" : "FALHOU";
-      const extraWamids: string[] = [];
-      if (state === "ENVIADA") {
-        const contactRequest = buildPortariaContactMessage(action);
-        if (contactRequest) {
-          try {
-            const contactRes = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, {
-              method: "POST",
-              headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
-              body: JSON.stringify(contactRequest),
-              signal: AbortSignal.timeout(15_000),
-            });
-            const contactData = await contactRes.json().catch(() => null);
-            const contactWamid = contactRes.ok ? idFrom(contactData) : null;
-            if (contactWamid) extraWamids.push(contactWamid);
-            if (!contactRes.ok) console.error("portaria_whatsapp_contato_falhou", contactRes.status);
-          } catch {
-            console.error("portaria_whatsapp_contato_timeout");
-          }
-        }
-      }
       const concluirArgs: Record<string, unknown> = {
         p_acao: action.acao_id,
         p_estado: state,
         p_wamid: wamid,
         p_erro: state === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${response.status}).`,
       };
-      if (extraWamids.length > 0) concluirArgs.p_wamids_extras = extraWamids;
       const persisted = await concluirComRetry(rpc, concluirArgs);
       if (!persisted) result.falhas++;
       else result[state === "ENVIADA" ? "enviadas" : state === "FALHOU" ? "falhas" : "incertas"]++;

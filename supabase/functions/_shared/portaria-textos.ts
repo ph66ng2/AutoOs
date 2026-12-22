@@ -22,7 +22,7 @@ export function buildWaMeLink(
 
 /** Cartão de contato nativo (WhatsApp Cloud API type: "contacts") enviado após a PASSAGEM quando o assunto tem WhatsApp configurado. */
 export function buildPortariaContactMessage(a: Action): Record<string, unknown> | null {
-  if (a.tipo !== "PASSAGEM") return null;
+  if (a.tipo !== "CARTAO_CONTATO") return null;
   const p = a.payload ?? {};
   const telefone = normalizarTelefoneEncaminhamento(p.whatsapp_encaminhamento_telefone);
   if (!telefone) return null;
