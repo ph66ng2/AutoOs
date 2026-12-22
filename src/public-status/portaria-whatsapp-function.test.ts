@@ -187,7 +187,7 @@ describe("portaria-whatsapp", () => {
     const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("/rpc/")) return fetchMock(input, init); if (sent++ === 0) return new Response("bad", { status: 400 }); throw new DOMException("timeout", "TimeoutError"); };
     const { body } = await run({ fetcher: f }); expect(body).toMatchObject({ falhas: 1, incertas: 1 }); expect(concluded().map((x) => x.p_estado)).toEqual(["FALHOU", "INCERTA"]);
   });
-  it("PASSAGEM com WhatsApp de encaminhamento envia protocolo + link wa.me e cartão de contato nativo", async () => {
+  it("PASSAGEM com WhatsApp de encaminhamento envia só o texto com protocolo + link wa.me; o cartão sai depois, como ação própria", async () => {
     actions = [action("PASSAGEM", {
       protocolo: "PT-261222-042",
       nome_contato: "Maria",
@@ -201,7 +201,7 @@ describe("portaria-whatsapp", () => {
     const { response, body } = await run();
     expect(response.status).toBe(200);
     expect(body).toMatchObject({ processadas: 1, enviadas: 1, falhas: 0 });
-    expect(outbound).toHaveLength(2);
+    expect(outbound).toHaveLength(1);
     expect(outbound[0].body.type).toBe("text");
     expect(outbound[0].body.text.body).toContain("PT-261222-042");
     expect(outbound[0].body.text.body).toContain("https://wa.me/5571984214556?text=");
@@ -209,7 +209,21 @@ describe("portaria-whatsapp", () => {
     expect(decoded).toContain("Aline BMI");
     expect(decoded).toContain("PT-261222-042");
     expect(decoded).toContain("Empresa Exemplo LTDA");
-    expect(outbound[1].body).toEqual({
+    expect(concluded()[0]).toMatchObject({ p_estado: "ENVIADA", p_wamid: "wamid.test" });
+    expect(concluded()[0].p_wamids_extras).toBeUndefined();
+  });
+
+  it("CARTAO_CONTATO reservado envia o cartão de contato nativo e grava o próprio wamid", async () => {
+    actions = [{ ...action("CARTAO_CONTATO", {
+      responsaveis: ["Aline"],
+      whatsapp_encaminhamento_nome: "Aline BMI",
+      whatsapp_encaminhamento_telefone: "5571984214556",
+    }), acao_id: 6 }];
+    reply = (url) => url.includes("graph.facebook.com") ? json({ messages: [{ id: "wamid.cartao" }] }) : json({});
+    const { body } = await run();
+    expect(body).toMatchObject({ processadas: 1, enviadas: 1, falhas: 0 });
+    expect(outbound).toHaveLength(1);
+    expect(outbound[0].body).toEqual({
       messaging_product: "whatsapp",
       to: "5571999990000",
       type: "contacts",
@@ -218,7 +232,20 @@ describe("portaria-whatsapp", () => {
         phones: [{ phone: "+5571984214556", wa_id: "5571984214556", type: "WORK" }],
       }],
     });
-    expect(concluded()[0].p_wamids_extras).toEqual([expect.stringMatching(/^wamid./)]);
+    expect(concluded()).toEqual([{ p_acao: 6, p_estado: "ENVIADA", p_wamid: "wamid.cartao", p_erro: null }]);
+  });
+
+  it("equipe assume durante o envio da PASSAGEM: o cartão não é reservado e não sai", async () => {
+    // O banco cancela o CARTAO_CONTATO na reserva quando há eco humano depois da PASSAGEM,
+    // então a reserva seguinte volta vazia e o motor não envia o cartão.
+    actions = [action("PASSAGEM", {
+      protocolo: "PT-261222-046", nome_contato: "Maria", responsaveis: ["Aline"],
+      whatsapp_encaminhamento_nome: "Aline BMI", whatsapp_encaminhamento_telefone: "5571984214556", horario: "DENTRO",
+    })];
+    await run();
+    expect(outbound.map((o) => o.body.type)).toEqual(["text"]);
+    const seq = rpcCalls.map((x) => x.name).filter((n) => n === "portaria_reservar_acoes" || n === "portaria_concluir_acao");
+    expect(seq).toEqual(["portaria_reservar_acoes", "portaria_concluir_acao", "portaria_reservar_acoes"]);
   });
 
   it("link wa.me da PASSAGEM usa a empresa do cliente, não a empresa que atende", async () => {
