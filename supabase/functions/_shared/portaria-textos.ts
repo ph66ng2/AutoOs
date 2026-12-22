@@ -9,7 +9,13 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
   if (["SAUDACAO_FLOW", "REENVIAR_FLOW"].includes(a.tipo)) return {
     ...common, type: "interactive", interactive: { type: "flow", body: { text: `Olá! Você está falando com ${empresa ? `a ${empresa}` : "o nosso atendimento"}. Seu atendimento será realizado por um de nossos atendentes. Para direcionar a sua solicitação, pedimos que preencha uma breve identificação pelo botão abaixo.` }, action: { name: "flow", parameters: { flow_message_version: "3", flow_id: a.flow_id, flow_token: a.flow_token, flow_cta: "Preencher identificação", flow_action: "navigate", flow_action_payload: { screen: "EMPRESA", data: a.destino ? { whatsapp_padrao: a.destino } : {} } } } },
   };
-  if (a.tipo === "LEMBRETE") return { ...common, type: "text", text: { preview_url: false, body: "Para agilizar o seu atendimento, pedimos que preencha a identificação pelo botão abaixo. Se preferir, aguarde: um de nossos atendentes responderá assim que possível." } };
+  if (a.tipo === "LEMBRETE") {
+    const body = "Para agilizar o seu atendimento, pedimos que preencha uma breve identificação pelo botão abaixo. Se preferir, aguarde: um de nossos atendentes responderá assim que possível.";
+    if (s(a.flow_id) && s(a.flow_token)) return {
+      ...common, type: "interactive", interactive: { type: "flow", body: { text: body }, action: { name: "flow", parameters: { flow_message_version: "3", flow_id: a.flow_id, flow_token: a.flow_token, flow_cta: "Preencher identificação", flow_action: "navigate", flow_action_payload: { screen: "EMPRESA", data: a.destino ? { whatsapp_padrao: a.destino } : {} } } } },
+    };
+    return { ...common, type: "text", text: { preview_url: false, body: "Para agilizar o seu atendimento, pedimos que preencha a identificação pelo botão da mensagem anterior. Se preferir, aguarde: um de nossos atendentes responderá assim que possível." } };
+  }
   if (["CONFIRMAR_EMPRESA", "REPETIR_CONFIRMACAO"].includes(a.tipo)) {
     const nome = s(p.nome_contato, "");
     const razao = s(p.razao_social);
