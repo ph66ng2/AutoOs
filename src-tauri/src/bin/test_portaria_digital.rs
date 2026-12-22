@@ -297,6 +297,7 @@ async fn main() -> Result<()> {
         cenario_protocolo_e_isolamento(&ctx).await.context("protocolo e isolamento")?;
         cenario_interativas_user_id(&ctx).await.context("Flow/botão por wa_user_id")?;
         cenario_eco_duas_acoes(&ctx).await.context("ecos de duas ações")?;
+        cenario_eco_duas_acoes_buffer_e_reabertura(&ctx).await.context("buffer e reabertura com duas ações")?;
         cenario_fks_escopo_empresa(&ctx).await.context("FKs de escopo")?;
         cenario_retencao(&ctx).await.context("retenção")?;
         cenario_permissoes(&ctx).await.context("RLS/REVOKE")?;
@@ -1095,6 +1096,82 @@ async fn cenario_eco_duas_acoes(ctx: &Ctx) -> Result<()> {
     ctx.concluir(a2.acao_id, "ENVIADA", Some(&wh2)).await?;
     ensure!(ctx.estado(humana).await? == "EM_ATENDIMENTO_HUMANO", "eco humano real prevalece");
     ctx.encerrar(humana).await?;
+    Ok(())
+}
+
+/// Saudação + confirmação ENVIANDO ao mesmo tempo; devolve (sessão, saudação, confirmação).
+async fn duas_acoes_enviando(ctx: &Ctx, de: &str) -> Result<(i64, Reserva, Reserva)> {
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão com duas ações")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao).context("saudação reservada")?;
+    let token = saudacao.flow_token.clone().context("token")?;
+    let (flow, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"sem_cnpj": true})).await?;
+    ensure!(flow == "CONFIRMAR_EMPRESA", "Flow antes da confirmação: {flow}");
+    let confirmacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "CONFIRMAR_EMPRESA").context("confirmação reservada")?;
+    Ok((sessao, saudacao, confirmacao))
+}
+
+async fn eco_bot_provisorio(ctx: &Ctx, de: &str, w: &str) -> Result<()> {
+    let r: String = sqlx::query_scalar("SELECT resultado FROM portaria_registrar_eco($1, $2, $3, NULL, 'text', NULL)")
+        .bind(NUMERO_A).bind(w).bind(de).fetch_one(&ctx.pool).await?;
+    ensure!(r == "HUMANO", "eco provisório: {r}");
+    Ok(())
+}
+
+async fn buffer_da_sessao(ctx: &Ctx, sessao: i64) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM portaria_entradas_pendentes_eco WHERE sessao_id = $1").bind(sessao).fetch_one(&ctx.pool).await?)
+}
+
+async fn cenario_eco_duas_acoes_buffer_e_reabertura(ctx: &Ctx) -> Result<()> {
+    // (a) Entrada guardada entre os dois ecos sobrevive à 1ª conclusão e é reprocessada na 2ª.
+    let de = "5571999990340";
+    let (sessao, saudacao, confirmacao) = duas_acoes_enviando(ctx, de).await?;
+    let (w1, w2) = (ctx.wamid("buf_saudacao"), ctx.wamid("buf_confirmacao"));
+    eco_bot_provisorio(ctx, de, &w1).await?;
+    eco_bot_provisorio(ctx, de, &w2).await?;
+    let (res, _, acao) = ctx.botao(NUMERO_A, de, "Confirmo").await?;
+    ensure!(res == "HUMANO" && acao.is_none(), "botão durante o silêncio provisório fica guardado: {res}");
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 1, "entrada guardada");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w1)).await? == "CONCLUIDA", "1ª conclusão");
+    ensure!(ctx.estado(sessao).await? == "EM_ATENDIMENTO_HUMANO", "1ª conclusão aguarda a 2ª");
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 1, "1ª conclusão preserva o buffer");
+    ensure!(ctx.concluir(confirmacao.acao_id, "ENVIADA", Some(&w2)).await? == "CONCLUIDA", "2ª conclusão");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "2ª conclusão reprocessa 'confirmo': {}", ctx.estado(sessao).await?);
+    ensure!(ctx.pendentes(sessao).await? == vec!["MENU_ASSUNTO".to_string()], "menu enfileirado: {:?}", ctx.acoes(sessao).await?);
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 0, "buffer consumido");
+    ctx.encerrar(sessao).await?;
+
+    // (b) 'Confirmo' antes dos ecos; o eco da saudação cancela o menu e a 2ª conclusão o reabre.
+    let de = "5571999990341";
+    let (sessao, saudacao, confirmacao) = duas_acoes_enviando(ctx, de).await?;
+    let (res, _, acao) = ctx.botao(NUMERO_A, de, "Confirmo").await?;
+    ensure!(res == "MENU_ASSUNTO" && acao.as_deref() == Some("MENU_ASSUNTO"), "confirmo antes dos ecos: {res}");
+    let (w1, w2) = (ctx.wamid("reab_saudacao"), ctx.wamid("reab_confirmacao"));
+    eco_bot_provisorio(ctx, de, &w1).await?;
+    eco_bot_provisorio(ctx, de, &w2).await?;
+    ensure!(ctx.pendentes(sessao).await?.is_empty(), "ecos cancelam o menu pendente");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w1)).await? == "CONCLUIDA", "saudação conclui primeiro");
+    ensure!(ctx.estado(sessao).await? == "EM_ATENDIMENTO_HUMANO", "restauração adiada");
+    ensure!(ctx.concluir(confirmacao.acao_id, "ENVIADA", Some(&w2)).await? == "CONCLUIDA", "confirmação conclui depois");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "sessão restaurada: {}", ctx.estado(sessao).await?);
+    ensure!(ctx.pendentes(sessao).await? == vec!["MENU_ASSUNTO".to_string()], "menu reaberto como PENDENTE: {:?}", ctx.acoes(sessao).await?);
+    ctx.encerrar(sessao).await?;
+
+    // (c) Sessão humana sem eco provisório (nasceu humana): concluir não restaura nem apaga marcas.
+    let de = "5571999990342";
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão humana sem eco")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao).context("saudação reservada")?;
+    sqlx::query("UPDATE portaria_sessoes SET estado = 'EM_ATENDIMENTO_HUMANO', estado_antes_eco = NULL, humano_assumiu_em = now() - interval '2 hours', ultimo_humano_em = now() - interval '1 hour' WHERE id = $1")
+        .bind(sessao).execute(&ctx.pool).await?;
+    let antes: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as("SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(&ctx.pool).await?;
+    ensure!(antes.0.is_some() && antes.1.is_some(), "marcas humanas preparadas");
+    let w = ctx.wamid("sem_eco_equipe");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "conclusão normal");
+    ensure!(ctx.estado(sessao).await? == "EM_ATENDIMENTO_HUMANO", "sem estado_antes_eco não restaura");
+    let depois: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as("SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(&ctx.pool).await?;
+    ensure!(depois == antes, "marcas humanas intactas: {antes:?} → {depois:?}");
+    ctx.encerrar(sessao).await?;
     Ok(())
 }
 
