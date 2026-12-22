@@ -597,7 +597,7 @@ BEGIN
         (p_empresa, 'COMERCIAL', 'Comercial e vendas', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 3),
         (p_empresa, 'FINANCEIRO', 'Financeiro', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 4),
         (p_empresa, 'TECNICO', 'Suporte técnico', NULL, ARRAY['Ivan', 'Isaías'], 'Suporte BMI', '5571981650801', 5),
-        (p_empresa, 'PROJETOS', 'Projetos', 'RFID e coletor de dados', ARRAY['Medeiros'], 'Medeiros', NULL, 6),
+        (p_empresa, 'PROJETOS', 'Projetos', 'RFID e coletor de dados', ARRAY['Medeiros'], 'Medeiros', '5571982235050', 6),
         (p_empresa, 'OUTRO', 'Outro assunto', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 7)
     ON CONFLICT (empresa_id, codigo) DO NOTHING;
     GET DIAGNOSTICS v_inseridos = ROW_COUNT;
