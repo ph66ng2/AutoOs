@@ -5,11 +5,20 @@
 // na mesma transação (`whatsapp_webhook_registrar_status` / `_mensagem`, migration 0069):
 //   * statuses[]: entrega da mensagem enviada (enviada → entregue → lida, ou falhou), sem regredir;
 //   * messages[]: registra o instante da última entrada, liga a resposta do cliente à OS, grava no histórico da OS e avisa a equipe.
+// Números da Portaria Digital (`portaria_config`, coexistência) seguem outro caminho: `_shared/portaria-webhook.ts`.
 // Esta função nunca responde ao cliente, nunca registra aprovação/recusa e nunca mexe em senha.
 //
 // Segurança: o corpo bruto é conferido com `X-Hub-Signature-256` (HMAC-SHA256 com o app secret)
 // antes de qualquer leitura. Sem o segredo configurado, nada é processado. Nenhum segredo,
 // telefone ou texto de mensagem vai para log ou resposta.
+
+import {
+  criarResolvedorDePortaria,
+  processarAccountUpdate,
+  processarEcosDaPortaria,
+  processarMensagensDaPortaria,
+  type PortariaValue,
+} from "../_shared/portaria-webhook.ts";
 
 const MAX_BODY_BYTES = 1_000_000;
 const MIN_VERIFY_TOKEN_LENGTH = 16;
@@ -208,9 +217,21 @@ function describeMessage(message: MessageEvent): { texto: string; contexto: stri
 // Todos os eventos do pedido são processados, sem teto por quantidade: um teto que cortasse o
 // pedido e respondesse 200 faria a Meta não reenviar, e o resto se perderia. A proteção contra
 // pedido grande é o limite de tamanho do corpo (MAX_BODY_BYTES), que recusa o pedido inteiro com 413.
-async function processChange(value: ChangeValue, context: Context): Promise<boolean> {
+type NumeroDaPortaria = (phoneNumberId: string) => Promise<{ ok: true; portaria: boolean } | { ok: false }>;
+
+// Número da Portaria Digital: tudo do change vai só para as RPCs `portaria_*`, nunca para as do BMIBOT.
+async function processChange(value: ChangeValue, context: Context, ehPortaria: NumeroDaPortaria): Promise<boolean> {
   const phoneNumberId = str(value.metadata?.phone_number_id, 40);
   if (!phoneNumberId || !/^\d+$/.test(phoneNumberId)) return true;
+
+  const numero = await ehPortaria(phoneNumberId);
+  if (!numero.ok) {
+    console.error("whatsapp_webhook_portaria_consulta_falhou");
+    return false;
+  }
+  if (numero.portaria) {
+    return processarMensagensDaPortaria(value as PortariaValue, phoneNumberId, (name, args) => callRpc(context, name, args));
+  }
 
   for (const status of value.statuses ?? []) {
     const wamid = str(status?.id);
@@ -304,13 +325,34 @@ async function handleEvent(request: Request): Promise<Response> {
   }
 
   const context = { url: supabaseUrl, key: serverKey };
+  const rpc = (name: string, args: Record<string, unknown>) => callRpc(context, name, args);
+  const ehPortaria = criarResolvedorDePortaria(rpc);
   for (const entry of payload.entry) {
     for (const change of entry?.changes ?? []) {
-      if (change?.field !== "messages" || !change.value) continue;
-      // Falha ao gravar: 503 para a Meta reenviar; o que já foi gravado é deduplicado.
-      if (!(await processChange(change.value, context))) {
-        return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
+      if (!change?.value) continue;
+      let gravou = true;
+      switch (change.field) {
+        case "messages":
+          gravou = await processChange(change.value, context, ehPortaria);
+          break;
+        case "smb_message_echoes": {
+          // Só número da portaria; qualquer outro é ignorado sem erro.
+          const phoneNumberId = str(change.value.metadata?.phone_number_id, 40);
+          if (!phoneNumberId || !/^\d+$/.test(phoneNumberId)) break;
+          const numero = await ehPortaria(phoneNumberId);
+          if (!numero.ok) gravou = false;
+          else if (numero.portaria) gravou = await processarEcosDaPortaria(change.value as PortariaValue, phoneNumberId, rpc);
+          break;
+        }
+        case "account_update":
+          gravou = await processarAccountUpdate(change.value as PortariaValue, (entry as { id?: unknown }).id, rpc);
+          break;
+        default:
+          // `history`, `smb_app_state_sync` e o resto: descartados sem escrita nem log (LGPD).
+          break;
       }
+      // Falha ao gravar: 503 para a Meta reenviar; o que já foi gravado é deduplicado.
+      if (!gravou) return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
     }
   }
   return jsonResponse({ ok: true }, 200);

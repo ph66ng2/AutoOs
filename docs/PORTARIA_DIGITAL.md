@@ -94,6 +94,17 @@ O `flow_token` é gerado na reserva das ações com Flow e devolvido só ali. A 
 
 Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi revogado de PUBLIC, anon, authenticated e service_role. Só as RPCs de webhook, motor e manutenção são concedidas a service_role. Toda entrada é deduplicada por `wamid` e trava a conversa (empresa + número) com `pg_advisory_xact_lock`. Quando uma operação também trava a sessão, a ordem é advisory da conversa antes da linha da sessão; a reserva trava a ação entre essas duas etapas e mantém `SKIP LOCKED`. Os momentos vindos da Meta são limitados por `LEAST(p_momento, statement_timestamp())`.
 
+## Webhook (PR 2)
+
+`supabase/functions/whatsapp-webhook/index.ts` serve os dois números; a lógica da portaria fica em `supabase/functions/_shared/portaria-webhook.ts`.
+
+- **Separação:** para cada `metadata.phone_number_id`, o webhook chama `portaria_empresa_do_numero` (uma vez por pedido). Se o número é da portaria, todo o change vai só para as RPCs `portaria_*`; `whatsapp_webhook_registrar_status` e `_mensagem` do BMIBOT nunca são chamadas. Fora da portaria, o fluxo do BMIBOT é o mesmo de antes.
+- **`messages` (número da portaria):** `statuses[]` é ignorado. `nfm_reply` → `portaria_registrar_resposta_flow` (JSON inválido vira objeto vazio; o banco responde `TOKEN_INVALIDO`). `button_reply`/`list_reply` com id → `portaria_registrar_botao`. O resto (texto, mídia, reação, etc.) → `portaria_registrar_entrada`, só com o tipo normalizado (`[a-z_]`, até 40; senão `outro`). O `wa_user_id` vem de `from_user_id` ou de `contacts[].user_id`.
+- **`smb_message_echoes`:** só para número da portaria (outros são ignorados). Cada eco (`message_echoes[]`, ou `messages[]` como alternativa), inclusive `edit` e `revoke`, vai para `portaria_registrar_eco` com o destinatário em `to`.
+- **`account_update`:** `ACCOUNT_OFFBOARDED` → `portaria_marcar_offboarded` (identificador: `phone_number_id`, `waba_id` ou o id da entrada; motivo curto sem dados pessoais). Outros eventos: 200 sem ação.
+- **`history` e `smb_app_state_sync`:** descartados com 200, sem escrita, sem consulta ao banco e sem log.
+- **Falha:** erro ao consultar o número ou gravar devolve 503 para a Meta reenviar (o banco deduplica por `wamid`). A assinatura `X-Hub-Signature-256` continua obrigatória. Nenhum telefone, texto ou segredo vai para log ou resposta.
+
 ## LGPD e retenção
 
 - O banco não guarda conteúdo de mensagem nenhuma. Dos ecos da equipe ficam só o `wamid`, o número e o horário.
