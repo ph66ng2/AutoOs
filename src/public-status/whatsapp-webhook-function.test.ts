@@ -353,7 +353,11 @@ describe("whatsapp-webhook: Portaria Digital", () => {
       statuses: [{ id: "wamid.OUT1", status: "read", timestamp: "1767000000" }],
     }));
     expect(response.status).toBe(200);
-    expect(calls.map((c) => c.name)).toEqual(["whatsapp_webhook_registrar_status", "portaria_registrar_entrada"]);
+    expect(calls.map((c) => [c.name, c.args.p_texto ?? null])).toEqual([
+      ["whatsapp_webhook_registrar_status", null],
+      ["whatsapp_webhook_registrar_mensagem", null],
+      ["portaria_registrar_entrada", null],
+    ]);
   });
 
   it("coexistência lógica no mesmo número: resposta citando aviso de OS vai para o BMIBOT; resposta a outra mensagem ou Flow vai para a Portaria", async () => {
@@ -371,10 +375,12 @@ describe("whatsapp-webhook: Portaria Digital", () => {
       ],
     }));
     expect(response.status).toBe(200);
-    expect(calls.map((c) => [c.name, c.args.p_wamid])).toEqual([
-      ["whatsapp_webhook_registrar_mensagem", "wamid.R1"],
-      ["portaria_registrar_entrada", "wamid.R2"],
-      ["portaria_registrar_resposta_flow", "wamid.R3"],
+    expect(calls.map((c) => [c.name, c.args.p_wamid, c.args.p_texto ?? null])).toEqual([
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R1", TEXTO],
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R2", null],
+      ["portaria_registrar_entrada", "wamid.R2", null],
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R3", null],
+      ["portaria_registrar_resposta_flow", "wamid.R3", null],
     ]);
     expect(calls[0].args.p_contexto_wamid).toBe("wamid.OS_BMIBOT_1");
   });
@@ -406,7 +412,15 @@ describe("whatsapp-webhook: Portaria Digital", () => {
       ] }],
     });
     expect(lookups).toEqual([PORTARIA_ID, PHONE_NUMBER_ID]);
-    expect(calls.map((c) => c.name)).toEqual(["portaria_registrar_entrada", "portaria_registrar_entrada", "whatsapp_webhook_registrar_mensagem"]);
+    expect(calls.map((c) => c.name)).toEqual([
+      "whatsapp_webhook_registrar_mensagem", "portaria_registrar_entrada",
+      "whatsapp_webhook_registrar_mensagem", "portaria_registrar_entrada",
+      "whatsapp_webhook_registrar_mensagem",
+    ]);
+    // Nos eventos da Portaria, whatsapp_webhook_registrar_mensagem vai com p_texto=null (só janela 24h).
+    expect(calls[0].args.p_texto).toBeNull();
+    expect(calls[2].args.p_texto).toBeNull();
+    expect(calls[4].args.p_texto).toBeTruthy();
   });
 
   it("mensagem comum: entrada com tipo normalizado, nome, user id e momento; sem texto", async () => {
@@ -414,13 +428,22 @@ describe("whatsapp-webhook: Portaria Digital", () => {
       contacts: [{ wa_id: CLIENTE, user_id: CLIENTE_USER, profile: { name: "Maria" } }],
       messages: [{ id: "wamid.IN9", from: CLIENTE, timestamp: "1767000000", type: "Image", image: { caption: TEXTO } }],
     }));
-    expect(calls).toEqual([{
-      name: "portaria_registrar_entrada",
-      args: {
-        p_phone_number_id: PORTARIA_ID, p_wamid: "wamid.IN9", p_de: CLIENTE, p_wa_user_id: CLIENTE_USER,
-        p_nome_perfil: "Maria", p_tipo: "image", p_momento: "2025-12-29T09:20:00.000Z",
+    expect(calls).toEqual([
+      {
+        name: "whatsapp_webhook_registrar_mensagem",
+        args: {
+          p_phone_number_id: PORTARIA_ID, p_wamid: "wamid.IN9", p_de: CLIENTE,
+          p_nome_perfil: null, p_contexto_wamid: null, p_texto: null, p_momento: "2025-12-29T09:20:00.000Z",
+        },
       },
-    }]);
+      {
+        name: "portaria_registrar_entrada",
+        args: {
+          p_phone_number_id: PORTARIA_ID, p_wamid: "wamid.IN9", p_de: CLIENTE, p_wa_user_id: CLIENTE_USER,
+          p_nome_perfil: "Maria", p_tipo: "image", p_momento: "2025-12-29T09:20:00.000Z",
+        },
+      },
+    ]);
     expect(JSON.stringify(calls)).not.toContain(TEXTO);
   });
 
@@ -431,7 +454,8 @@ describe("whatsapp-webhook: Portaria Digital", () => {
         { id: "wamid.2", from: CLIENTE, from_user_id: "BR.zzz" },
       ],
     }));
-    expect(calls.map((c) => [c.args.p_tipo, c.args.p_momento, c.args.p_wa_user_id])).toEqual([["outro", null, null], ["outro", null, "BR.zzz"]]);
+    const portariaCalls = calls.filter((c) => c.name === "portaria_registrar_entrada");
+    expect(portariaCalls.map((c) => [c.args.p_tipo, c.args.p_momento, c.args.p_wa_user_id])).toEqual([["outro", null, null], ["outro", null, "BR.zzz"]]);
   });
 
   it("nfm_reply: registra a resposta do Flow com o flow_token", async () => {
@@ -441,9 +465,10 @@ describe("whatsapp-webhook: Portaria Digital", () => {
         interactive: { type: "nfm_reply", nfm_reply: { name: "flow", response_json: JSON.stringify({ flow_token: "tok123", cnpj: "00000000000191" }) } },
       }],
     }));
-    expect(calls).toHaveLength(1);
-    expect(calls[0].name).toBe("portaria_registrar_resposta_flow");
-    expect(calls[0].args).toMatchObject({
+    const flowCalls = calls.filter((c) => c.name === "portaria_registrar_resposta_flow");
+    expect(flowCalls).toHaveLength(1);
+    expect(calls.some((c) => c.name === "whatsapp_webhook_registrar_mensagem" && c.args.p_texto === null)).toBe(true);
+    expect(flowCalls[0].args).toMatchObject({
       p_phone_number_id: PORTARIA_ID, p_wamid: "wamid.F1", p_de: CLIENTE, p_flow_token: "tok123",
       p_resposta: { flow_token: "tok123", cnpj: "00000000000191" },
     });
@@ -454,7 +479,8 @@ describe("whatsapp-webhook: Portaria Digital", () => {
       messages: [{ id: "wamid.F2", from: CLIENTE, type: "interactive", interactive: { type: "nfm_reply", nfm_reply: { response_json: "{quebrado", flow_token: "tok9" } } }],
     }));
     expect(response.status).toBe(200);
-    expect(calls[0].args).toMatchObject({ p_resposta: {}, p_flow_token: "tok9" });
+    const flowCall = calls.find((c) => c.name === "portaria_registrar_resposta_flow");
+    expect(flowCall?.args).toMatchObject({ p_resposta: {}, p_flow_token: "tok9" });
   });
 
   it("botão e lista: registra o id escolhido; interativo sem id vira entrada", async () => {
@@ -465,7 +491,8 @@ describe("whatsapp-webhook: Portaria Digital", () => {
         { id: "wamid.B3", from: CLIENTE, type: "interactive", interactive: { type: "outro" } },
       ],
     }));
-    expect(calls.map((c) => [c.name, c.args.p_id_botao ?? c.args.p_tipo])).toEqual([
+    const portariaCalls = calls.filter((c) => c.name.startsWith("portaria_"));
+    expect(portariaCalls.map((c) => [c.name, c.args.p_id_botao ?? c.args.p_tipo])).toEqual([
       ["portaria_registrar_botao", "confirmo"],
       ["portaria_registrar_botao", "assunto:SUPORTE"],
       ["portaria_registrar_entrada", "interactive"],

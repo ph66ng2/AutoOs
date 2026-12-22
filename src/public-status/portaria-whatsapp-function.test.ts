@@ -96,7 +96,13 @@ describe("portaria-whatsapp", () => {
     expect(outbound[0].body.interactive.action.sections[0].rows[0]).toEqual({ id: "assunto:tecnico", title: "Suporte técnico", description: "Atendimento" });
   });
   it.each(["DENTRO", "ALMOCO", "FORA"]) ("PASSAGEM no horário %s", async (situacao) => {
-    actions = [action("PASSAGEM", { nome_contato: "Ana", responsaveis: "Aline", situacao_horario: situacao })]; await run();
+    actions = [action("PASSAGEM", {
+      nome_contato: "Ana",
+      responsaveis: "Aline",
+      situacao_horario: situacao,
+      horario_config: { seg_sex: [["08:00", "12:00"], ["13:00", "17:00"]] },
+      proxima_abertura_hoje: situacao === "ALMOCO" ? "13:00" : null,
+    })]; await run();
     expect(outbound[0].body.text.body).toContain("Você será atendido por Aline");
     expect(outbound[0].body.text.body.includes("Nosso atendimento")).toBe(situacao !== "DENTRO");
   });
@@ -133,16 +139,30 @@ describe("portaria-whatsapp", () => {
     outbound = []; actions = [action("PASSAGEM", { nome_contato: "Ana", responsaveis: "Aline", situacao_horario: "FORA" })]; await run();
     expect(outbound[0].body.text.body).toContain("próximo expediente"); expect(outbound[0].body.text.body).not.toContain("hoje");
   });
-  it("envia aviso fora do horário", async () => {
+  it("envia aviso fora do horário usando a agenda configurada e retorno real", async () => {
+    actions = [action("AVISO_FORA_HORARIO", {
+      situacao_horario: "ALMOCO",
+      horario_config: { seg_sex: [["09:00", "13:00"], ["14:00", "18:00"]] },
+      proxima_abertura_hoje: "14:00",
+      fuso: "America/Bahia",
+    })]; await run();
+    expect(outbound[0].body.text.body).toContain("segunda a sexta, das 9h às 13h e das 14h às 18h, no horário da Bahia");
+    expect(outbound[0].body.text.body).toContain("14h");
+    expect(outbound[0].body.text.body).not.toContain("13h.");
+    // Sem agenda configurada no payload, usa texto neutro sem horário chumbado.
+    outbound = [];
     actions = [action("AVISO_FORA_HORARIO", { situacao_horario: "ALMOCO" })]; await run();
-    expect(outbound[0].body.text.body).toContain("segunda a sexta, das 8h às 12h e das 13h às 17h");
-    expect(outbound[0].body.text.body).toContain("13h");
+    expect(outbound[0].body.text.body).toContain("fora do horário de atendimento humano");
+    expect(outbound[0].body.text.body).not.toContain("13h");
   });
   it("consulta CNPJ com cache", async () => {
     actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
     const f: typeof fetch = async (input, init) => { const url = input instanceof Request ? input.url : input.toString(); if (url.includes("cnpj_cache_obter")) { rpcCalls.push({ name: "portaria_cnpj_cache_obter", args: JSON.parse(String(init?.body)) }); return json([{ razao_social: "Empresa cache", situacao: "ATIVA", fonte: "BRASILAPI" }]); } return fetchMock(input, init); };
     await run({ fetcher: f });
-    expect(outbound).toHaveLength(0); expect(rpcCalls.some((x) => x.name === "portaria_registrar_consulta_cnpj")).toBe(true); expect(concluded()[0].p_estado).toBe("ENVIADA");
+    expect(outbound).toHaveLength(0);
+    expect(rpcCalls.some((x) => x.name === "portaria_cnpj_cache_gravar")).toBe(false);
+    expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_fonte).toBeNull();
+    expect(concluded()[0].p_estado).toBe("ENVIADA");
   });
   it("usa BrasilAPI, cai para ReceitaWS e registra CNPJ encontrado", async () => {
     actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
@@ -197,6 +217,7 @@ describe("portaria-whatsapp", () => {
         phones: [{ phone: "+5571984214556", wa_id: "5571984214556", type: "WORK" }],
       }],
     });
+    expect(concluded()[0].p_wamids_extras).toEqual([expect.stringMatching(/^wamid./)]);
   });
 
   it("PASSAGEM sem WhatsApp de encaminhamento envia apenas a mensagem de protocolo, sem cartão nem erro", async () => {
