@@ -7,13 +7,14 @@ const envData: Record<string, string> = { PORTARIA_CRON_SECRET: SECRET, SUPABASE
 let actions: any[];
 let rpcCalls: Array<{ name: string; args: any }>;
 let outbound: any[];
+let failRegister = false;
 let reply: (url: string) => Response | Promise<Response>;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const action = (tipo: string, payload: any = {}) => ({ acao_id: 5, sessao_id: 9, tipo, destino: "5571999990000", phone_number_id: "12345", flow_id: "67890", flow_token: "pt-token-secret", protocolo: "PT-261222-001", payload });
 
 beforeAll(() => vi.stubGlobal("crypto", globalThis.crypto));
 beforeEach(() => {
-  actions = []; rpcCalls = []; outbound = [];
+  actions = []; rpcCalls = []; outbound = []; failRegister = false;
   Object.assign(envData, { PORTARIA_CRON_SECRET: SECRET, SUPABASE_SERVICE_ROLE_KEY: "service-role-test", WHATSAPP_ACCESS_TOKEN: "", WHATSAPP_PORTARIA_ACCESS_TOKEN: "wa-secret-token" });
   reply = (url) => url.includes("graph.facebook.com") ? json({ messages: [{ id: "wamid.test" }] }) : json({});
 });
@@ -23,8 +24,9 @@ function fetchMock(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     const name = url.split("/rpc/")[1], args = JSON.parse(String(init?.body ?? "{}")); rpcCalls.push({ name, args });
     if (name === "portaria_expirar_sessoes") return Promise.resolve(json([{ expiradas: 2, abandonos: 1 }]));
     if (name === "portaria_limpar_retencao") return Promise.resolve(json([{ sessoes: 1 }]));
-    if (name === "portaria_reservar_acoes") return Promise.resolve(json(actions));
+    if (name === "portaria_reservar_acoes") return Promise.resolve(json(actions.splice(0, args.p_limite)));
     if (name === "portaria_cnpj_cache_obter") return Promise.resolve(json([]));
+    if (name === "portaria_registrar_consulta_cnpj" && failRegister) return Promise.resolve(json({}, 500));
     return Promise.resolve(json("CONCLUIDA"));
   }
   outbound.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null, headers: new Headers(init?.headers) });
@@ -47,7 +49,7 @@ describe("portaria-whatsapp", () => {
   it("expira no início, limita reserva e só limpa retenção quando solicitado", async () => {
     await run({ body: { limite: 90 } });
     expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_reservar_acoes"]);
-    expect(rpcCalls[1].args.p_limite).toBe(50);
+    expect(rpcCalls[1].args.p_limite).toBe(1);
     rpcCalls = []; await run({ body: { limpar_retencao: true, limite: 3 } });
     expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_limpar_retencao", "portaria_reservar_acoes"]);
   });
@@ -75,6 +77,39 @@ describe("portaria-whatsapp", () => {
     expect(outbound[0].body.text.body).toContain("Você será atendido por Aline");
     expect(outbound[0].body.text.body.includes("Nosso atendimento")).toBe(situacao !== "DENTRO");
   });
+  it("reserva uma ação por vez, logo antes de cada envio", async () => {
+    actions = [action("LEMBRETE"), action("LEMBRETE"), action("LEMBRETE")]; await run({ body: { limite: 2 } });
+    const seq = rpcCalls.map((x) => x.name).filter((n) => n === "portaria_reservar_acoes" || n === "portaria_concluir_acao");
+    expect(seq).toEqual(["portaria_reservar_acoes", "portaria_concluir_acao", "portaria_reservar_acoes", "portaria_concluir_acao"]);
+    expect(actions).toHaveLength(1);
+  });
+  it("não conclui a consulta de CNPJ como enviada se o resultado não foi gravado", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })]; failRegister = true;
+    const { body } = await run(); expect(concluded()[0].p_estado).toBe("FALHOU"); expect(body).toMatchObject({ enviadas: 0, falhas: 1 });
+  });
+  it("entrega a contato identificado só por wa_user_id", async () => {
+    actions = [{ ...action("LEMBRETE"), destino: null, wa_user_id: "BR.ABC123" }]; await run();
+    expect(outbound[0].body).toMatchObject({ recipient: "BR.ABC123" }); expect(outbound[0].body.to).toBeUndefined();
+    expect(concluded()[0].p_estado).toBe("ENVIADA");
+  });
+  it("saudação usa a identidade da empresa configurada, sem marca fixa", async () => {
+    actions = [action("SAUDACAO_FLOW", { empresa_nome: "Empresa Teste" })]; await run();
+    expect(outbound[0].body.interactive.body.text).toContain("a Empresa Teste");
+    outbound = []; actions = [action("SAUDACAO_FLOW")]; await run();
+    expect(outbound[0].body.interactive.body.text).not.toMatch(/BMI/i);
+    expect(outbound[0].body.interactive.body.text).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+  it("confirmação mostra o WhatsApp salvo no formulário", async () => {
+    actions = [action("CONFIRMAR_EMPRESA", { nome_contato: "Ana", whatsapp_contato: "5571988887777" })]; await run();
+    expect(outbound[0].body.interactive.body.text).toContain("5571988887777");
+    expect(outbound[0].body.interactive.body.text).not.toContain("5571999990000");
+  });
+  it("antes da abertura promete retorno no mesmo dia; depois do expediente, no próximo", async () => {
+    actions = [action("AVISO_FORA_HORARIO", { situacao_horario: "FORA", abertura_hoje: "08:00" })]; await run();
+    expect(outbound[0].body.text.body).toContain("hoje, a partir das 8h");
+    outbound = []; actions = [action("PASSAGEM", { nome_contato: "Ana", responsaveis: "Aline", situacao_horario: "FORA" })]; await run();
+    expect(outbound[0].body.text.body).toContain("próximo expediente"); expect(outbound[0].body.text.body).not.toContain("hoje");
+  });
   it("envia aviso fora do horário", async () => {
     actions = [action("AVISO_FORA_HORARIO", { situacao_horario: "ALMOCO" })]; await run();
     expect(outbound[0].body.text.body).toContain("segunda a sexta, das 8h às 12h e das 13h às 17h");
@@ -101,7 +136,7 @@ describe("portaria-whatsapp", () => {
     actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
     const notFound: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); return u.includes("brasilapi") ? new Response(null, { status: 404 }) : fetchMock(input, init); };
     await run({ fetcher: notFound }); expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_resultado).toBe("NAO_ENCONTRADO");
-    rpcCalls = []; const unavailable: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); return u.includes("brasilapi") || u.includes("receitaws") ? new Response(null, { status: 503 }) : fetchMock(input, init); };
+    rpcCalls = []; actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })]; const unavailable: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); return u.includes("brasilapi") || u.includes("receitaws") ? new Response(null, { status: 503 }) : fetchMock(input, init); };
     await run({ fetcher: unavailable }); expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_resultado).toBe("INDISPONIVEL");
   });
   it("classifica falha HTTP como FALHOU e timeout de envio como INCERTA", async () => {

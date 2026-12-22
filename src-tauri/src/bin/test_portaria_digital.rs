@@ -294,6 +294,11 @@ async fn main() -> Result<()> {
         cenario_botoes_e_texto(&ctx).await.context("botões e texto livre")?;
         cenario_horario(&ctx).await.context("horário")?;
         cenario_expiracao(&ctx).await.context("expiração")?;
+        cenario_eco_dispara_expiracao(&ctx).await.context("eco que dispara a expiração")?;
+        cenario_consulta_cnpj_durante_eco_provisorio(&ctx).await.context("consulta CNPJ durante eco provisório")?;
+        cenario_eco_preserva_tentativas_invalidas(&ctx).await.context("eco preserva tentativas inválidas")?;
+        cenario_corrigir_cnpj_durante_eco_reenvio(&ctx).await.context("corrigir CNPJ durante eco do reenvio")?;
+        cenario_lotes_nao_bloqueantes(&ctx).await.context("lotes sem espera pelo lock")?;
         cenario_protocolo_e_isolamento(&ctx).await.context("protocolo e isolamento")?;
         cenario_interativas_user_id(&ctx).await.context("Flow/botão por wa_user_id")?;
         cenario_eco_duas_acoes(&ctx).await.context("ecos de duas ações")?;
@@ -1172,6 +1177,23 @@ async fn cenario_eco_duas_acoes_buffer_e_reabertura(ctx: &Ctx) -> Result<()> {
     let depois: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as("SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(&ctx.pool).await?;
     ensure!(depois == antes, "marcas humanas intactas: {antes:?} → {depois:?}");
     ctx.encerrar(sessao).await?;
+
+    // (d) Saudação ENVIADA reclassifica o eco e adia a restauração; a confirmação FALHA:
+    // a sessão é restaurada e a entrada guardada é reprocessada (não apagada).
+    let de = "5571999990343";
+    let (sessao, saudacao, confirmacao) = duas_acoes_enviando(ctx, de).await?;
+    let w1 = ctx.wamid("falha_saudacao");
+    eco_bot_provisorio(ctx, de, &w1).await?;
+    let (res, _, acao) = ctx.botao(NUMERO_A, de, "Confirmo").await?;
+    ensure!(res == "HUMANO" && acao.is_none(), "botão guardado: {res}");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w1)).await? == "CONCLUIDA", "saudação conclui");
+    ensure!(ctx.estado(sessao).await? == "EM_ATENDIMENTO_HUMANO", "restauração adiada");
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 1, "buffer preservado enquanto a confirmação envia");
+    ensure!(ctx.concluir(confirmacao.acao_id, "FALHOU", None).await? == "CONCLUIDA", "confirmação falha");
+    ensure!(ctx.estado(sessao).await? != "EM_ATENDIMENTO_HUMANO", "sessão restaurada após falha: {}", ctx.estado(sessao).await?);
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 0, "buffer reprocessado");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "entrada reprocessada: {}", ctx.estado(sessao).await?);
+    ctx.encerrar(sessao).await?;
     Ok(())
 }
 
@@ -1625,6 +1647,163 @@ async fn cenario_retencao(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+async fn cenario_eco_dispara_expiracao(ctx: &Ctx) -> Result<()> {
+    let pool = &ctx.pool;
+    sqlx::query("UPDATE portaria_config SET sessao_expira_horas = 1 WHERE empresa_id = $1").bind(ctx.empresa_a).execute(pool).await?;
+    let resultado = async {
+        let de = "5571999990088";
+        let (_, antiga, _) = ctx.msg(NUMERO_A, de).await?;
+        let antiga = antiga.context("sessão inativa")?;
+        // Vencida (1 h) e ainda não varrida.
+        sqlx::query("UPDATE portaria_sessoes SET ultima_entrada_em = now() - interval '2 hours' WHERE id = $1").bind(antiga).execute(pool).await?;
+        // O eco da equipe expira a sessão antiga e fica registrado sem sessão.
+        let (res, s) = ctx.eco(NUMERO_A, de, None).await?;
+        ensure!(res == "REGISTRADO" && s.is_none(), "eco que expira a sessão fica sem sessão: {res}");
+        ensure!(ctx.estado(antiga).await? == "EXPIRADA", "sessão antiga expirada pelo eco");
+        // A próxima mensagem do cliente já encontra a equipe conversando.
+        let (res, nova, acao) = ctx.msg(NUMERO_A, de).await?;
+        let nova = nova.context("nova sessão")?;
+        ensure!(res == "HUMANO" && acao.is_none() && nova != antiga, "eco que expirou a sessão cala o bot: {res}");
+        ensure!(ctx.estado(nova).await? == "EM_ATENDIMENTO_HUMANO", "nova sessão nasce humana");
+        ensure!(ctx.acoes(nova).await?.is_empty(), "nada enfileirado");
+        ctx.encerrar(nova).await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    sqlx::query("UPDATE portaria_config SET sessao_expira_horas = 24 WHERE empresa_id = $1").bind(ctx.empresa_a).execute(pool).await?;
+    resultado
+}
+
+async fn cenario_consulta_cnpj_durante_eco_provisorio(ctx: &Ctx) -> Result<()> {
+    let pool = &ctx.pool;
+    let de = "5571999990089";
+    sqlx::query("DELETE FROM portaria_cnpj_cache WHERE cnpj = '00000000000191'").execute(pool).await?;
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão")?;
+    // Saudação reservada (ENVIANDO).
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "SAUDACAO_FLOW").context("saudação reservada")?;
+    let token = saudacao.flow_token.clone().context("token")?;
+    // Flow com CNPJ sem cache enfileira a consulta, que também é reservada.
+    let resposta = serde_json::json!({"cnpj": "00000000000191", "nome_contato": "Fabio", "whatsapp_contato": de});
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, resposta).await?;
+    ensure!(res == "CONSULTAR_CNPJ", "consulta enfileirada: {res}");
+    let consulta = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "CONSULTAR_CNPJ").context("consulta reservada")?;
+    // Eco da saudação chega antes da confirmação: sessão humana provisória.
+    let w_saudacao = ctx.wamid("saudacao_bot");
+    eco_bot_provisorio(ctx, de, &w_saudacao).await?;
+    ensure!(ctx.estado(sessao).await? == "EM_ATENDIMENTO_HUMANO", "humana provisória");
+    // A consulta conclui enquanto a sessão está humana: atualiza o contato, sem confirmação.
+    let r: String = sqlx::query_scalar("SELECT portaria_registrar_consulta_cnpj($1, '00000000000191', 'ENCONTRADO', 'Empresa Teste SA', NULL, 'ATIVA', 'Salvador', 'BA', 'BRASILAPI')")
+        .bind(sessao).fetch_one(pool).await?;
+    ensure!(r == "IGNORADA", "consulta com sessão humana: {r}");
+    ensure!(ctx.concluir(consulta.acao_id, "ENVIADA", None).await? == "CONCLUIDA", "consulta concluída");
+    // A saudação conclui e restaura a sessão: a confirmação nasce aqui.
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w_saudacao)).await? == "CONCLUIDA", "saudação concluída");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_CONFIRMACAO", "sessão restaurada");
+    ensure!(ctx.pendentes(sessao).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "confirmação enfileirada: {:?}", ctx.acoes(sessao).await?);
+    let conf = ctx.enviar_tudo(sessao).await?.into_iter().find(|r| r.tipo == "CONFIRMAR_EMPRESA").context("confirmação entregue")?;
+    ensure!(conf.payload["razao_social"] == "Empresa Teste SA", "payload com a empresa consultada: {}", conf.payload);
+    ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_eco_preserva_tentativas_invalidas(ctx: &Ctx) -> Result<()> {
+    let de = "5571999990350";
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao).context("saudação")?;
+    let token = saudacao.flow_token.clone().context("token")?;
+    ctx.flow(NUMERO_A, de, &token, serde_json::json!({"sem_cnpj": true})).await?;
+    ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&ctx.wamid("bot"))).await?;
+    ctx.enviar_tudo(sessao).await?;
+    let (res, _, _) = ctx.botao(NUMERO_A, de, "Confirmo").await?;
+    ensure!(res == "MENU_ASSUNTO", "confirmo: {res}");
+    ctx.enviar_tudo(sessao).await?;
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "aguarda assunto");
+    let (res, _, acao) = ctx.msg(NUMERO_A, de).await?;
+    ensure!(res == "REGISTRADA" && acao.as_deref() == Some("REPETIR_MENU"), "1ª resposta inválida repete o menu: {res} {acao:?}");
+    let repetir = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "REPETIR_MENU").context("repetição reservada")?;
+    let w = ctx.wamid("eco_repetir_menu");
+    eco_bot_provisorio(ctx, de, &w).await?;
+    ensure!(ctx.concluir(repetir.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "repetição concluída");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "estado restaurado");
+    let t: i16 = sqlx::query_scalar("SELECT tentativas_invalidas FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(&ctx.pool).await?;
+    ensure!(t == 1, "contador preservado: {t}");
+    let (res, _, _) = ctx.msg(NUMERO_A, de).await?;
+    ensure!(res == "ENCAMINHADA", "2ª resposta inválida encaminha: {res}");
+    ensure!(ctx.marcacoes(sessao).await?.contains(&"ASSUNTO_NAO_ESCOLHIDO".to_string()), "marca ASSUNTO_NAO_ESCOLHIDO");
+    ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_corrigir_cnpj_durante_eco_reenvio(ctx: &Ctx) -> Result<()> {
+    let de = "5571999990351";
+    sqlx::query("DELETE FROM portaria_cnpj_cache WHERE cnpj = '00000000000191'").execute(&ctx.pool).await?;
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao).context("saudação")?;
+    let token = saudacao.flow_token.clone().context("token")?;
+    ctx.flow(NUMERO_A, de, &token, serde_json::json!({"sem_cnpj": true})).await?;
+    ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&ctx.wamid("bot"))).await?;
+    ctx.enviar_tudo(sessao).await?;
+    let (res, _, acao) = ctx.botao(NUMERO_A, de, "corrigir").await?;
+    ensure!(res == "REENVIAR_FLOW" && acao.as_deref() == Some("REENVIAR_FLOW"), "corrigir: {res}");
+    let reenvio = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "REENVIAR_FLOW").context("reenvio reservado")?;
+    let token = reenvio.flow_token.clone().context("token do reenvio")?;
+    let resposta = serde_json::json!({"cnpj": "00000000000191", "nome_contato": "Fabio", "whatsapp_contato": de});
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, resposta).await?;
+    ensure!(res == "CONSULTAR_CNPJ", "nova consulta: {res}");
+    let consulta = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "CONSULTAR_CNPJ").context("consulta reservada")?;
+    let w = ctx.wamid("eco_reenvio");
+    eco_bot_provisorio(ctx, de, &w).await?;
+    let r: String = sqlx::query_scalar("SELECT portaria_registrar_consulta_cnpj($1, '00000000000191', 'ENCONTRADO', 'Empresa Teste SA', NULL, 'ATIVA', 'Salvador', 'BA', 'BRASILAPI')")
+        .bind(sessao).fetch_one(&ctx.pool).await?;
+    ensure!(r == "IGNORADA", "consulta com sessão humana: {r}");
+    ensure!(ctx.concluir(consulta.acao_id, "ENVIADA", None).await? == "CONCLUIDA", "consulta concluída");
+    ensure!(ctx.concluir(reenvio.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "reenvio concluído");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_CONFIRMACAO", "restaurada");
+    ensure!(ctx.pendentes(sessao).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "nova confirmação: {:?}", ctx.acoes(sessao).await?);
+    ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_lotes_nao_bloqueantes(ctx: &Ctx) -> Result<()> {
+    let pool = &ctx.pool;
+    // Conversa travada por outra transação: os dois lotes a pulam sem esperar e sem deadlock.
+    let de = "5571999990090";
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão")?;
+    sqlx::query("UPDATE portaria_sessoes SET ultima_entrada_em = now() - interval '30 hours' WHERE id = $1").bind(sessao).execute(pool).await?;
+    let chave: String = sqlx::query_scalar("SELECT telefone_chave FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(pool).await?;
+    let mut ocupada = pool.begin().await?;
+    sqlx::query("SELECT portaria_travar_conversa($1, $2)").bind(ctx.empresa_a).bind(&chave).execute(&mut *ocupada).await?;
+    let tentou: bool = sqlx::query_scalar("SELECT portaria_tentar_travar_conversa($1, $2)").bind(ctx.empresa_a).bind(&chave).fetch_one(pool).await?;
+    ensure!(!tentou, "conversa travada não é obtida pelo helper não bloqueante");
+    let lote = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            sqlx::query("SELECT * FROM portaria_expirar_sessoes()").execute(pool).await?;
+            sqlx::query("SELECT * FROM portaria_reservar_acoes(50)").execute(pool).await?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        .context("lote esperou pelo lock da conversa")?
+    }
+    .await;
+    ocupada.rollback().await?;
+    lote?;
+    ensure!(ctx.estado(sessao).await? != "EXPIRADA", "conversa ocupada ficou para a próxima rodada");
+    let tentou: bool = {
+        let mut tx = pool.begin().await?;
+        let r = sqlx::query_scalar("SELECT portaria_tentar_travar_conversa($1, $2)").bind(ctx.empresa_a).bind(&chave).fetch_one(&mut *tx).await?;
+        tx.rollback().await?;
+        r
+    };
+    ensure!(tentou, "livre, o helper obtém o lock");
+    sqlx::query("SELECT * FROM portaria_expirar_sessoes()").execute(pool).await?;
+    ensure!(ctx.estado(sessao).await? == "EXPIRADA", "livre, o lote expira normalmente");
+    Ok(())
+}
+
 async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
     let pool = &ctx.pool;
     let service_role_criado: bool = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')").fetch_one(pool).await?;
@@ -1664,6 +1843,8 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
             format!("SELECT portaria_encerrar_sessao({}, 1, {})", ctx.empresa_a, ctx.perfil_a),
             format!("SELECT * FROM portaria_registrar_resposta_flow_interno('{NUMERO_A}', 'wamid.interno', '5571999990099', NULL, 'hash', '{{}}'::jsonb, NULL, true)"),
             "SELECT portaria_semear_assuntos(1)".to_string(),
+            "SELECT portaria_tentar_travar_conversa(1, 'x')".to_string(),
+            "SELECT portaria_travar_conversa(1, 'x')".to_string(),
             "SELECT * FROM portaria_reconhecer(1, '557199990099')".to_string(),
             "SELECT portaria_situacao_horario('{}'::jsonb, '{}', 'America/Bahia', now())".to_string(),
         ];

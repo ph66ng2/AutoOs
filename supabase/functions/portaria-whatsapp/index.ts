@@ -37,23 +37,27 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
   if (!expired.ok) return json({ error: "manutencao_indisponivel" }, 503);
   let retention: any = null;
   if (body.limpar_retencao === true) { const r = await rpc("portaria_limpar_retencao", {}); if (!r.ok) return json({ error: "retencao_indisponivel" }, 503); retention = r.data; }
-  const reserved = await rpc("portaria_reservar_acoes", { p_limite: limit });
-  if (!reserved.ok) return json({ error: "fila_indisponivel" }, 503);
-  const actions: any[] = Array.isArray(reserved.data) ? reserved.data : [];
   const result = { expiradas: Number(expired.data?.[0]?.expiradas ?? 0), abandonos: Number(expired.data?.[0]?.abandonos ?? 0), processadas: 0, enviadas: 0, falhas: 0, incertas: 0, ...(retention ? { retencao: retention } : {}) };
   const access = env("WHATSAPP_PORTARIA_ACCESS_TOKEN") || env("WHATSAPP_ACCESS_TOKEN");
-  for (const action of actions) {
+  // Uma reserva por ação, logo antes de processá-la: as checagens de silêncio do SQL rodam a cada envio
+  // e nenhuma reserva fica parada esperando as anteriores do lote.
+  for (let i = 0; i < limit; i++) {
+    const reserved = await rpc("portaria_reservar_acoes", { p_limite: 1 });
+    if (!reserved.ok) { if (i === 0) return json({ error: "fila_indisponivel" }, 503); break; }
+    const action = Array.isArray(reserved.data) ? reserved.data[0] : null;
+    if (!action) break;
     result.processadas++;
     if (action.tipo === "CONSULTAR_CNPJ") {
       const cnpj = String(action.payload?.cnpj ?? "").replace(/\D/g, "");
       const cached = await rpc("portaria_cnpj_cache_obter", { p_cnpj: cnpj });
       let lookup: any = Array.isArray(cached.data) && cached.data.length ? { resultado: "ENCONTRADO", ...cached.data[0] } : await consultarCnpj(cnpj, fetcher);
       if (lookup.resultado === "ENCONTRADO" && lookup.fonte) await rpc("portaria_cnpj_cache_gravar", { p_cnpj: cnpj, p_razao_social: lookup.razao_social, p_nome_fantasia: lookup.nome_fantasia, p_situacao: lookup.situacao, p_municipio: lookup.municipio, p_uf: lookup.uf, p_fonte: lookup.fonte });
-      await rpc("portaria_registrar_consulta_cnpj", { p_sessao: action.sessao_id, p_cnpj_consultado: cnpj, p_resultado: lookup.resultado, p_razao_social: lookup.razao_social ?? null, p_nome_fantasia: lookup.nome_fantasia ?? null, p_situacao: lookup.situacao ?? null, p_municipio: lookup.municipio ?? null, p_uf: lookup.uf ?? null, p_fonte: lookup.fonte ?? null });
+      const registered = await rpc("portaria_registrar_consulta_cnpj", { p_sessao: action.sessao_id, p_cnpj_consultado: cnpj, p_resultado: lookup.resultado, p_razao_social: lookup.razao_social ?? null, p_nome_fantasia: lookup.nome_fantasia ?? null, p_situacao: lookup.situacao ?? null, p_municipio: lookup.municipio ?? null, p_uf: lookup.uf ?? null, p_fonte: lookup.fonte ?? null });
+      if (!registered.ok) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "O resultado da consulta de CNPJ não foi gravado." }); result.falhas++; continue; }
       await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "ENVIADA", p_wamid: null, p_erro: null }); result.enviadas++; continue;
     }
-    if (!access || !action.destino || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
-    const request = buildPortariaMessage({ ...action, flow_token: action.flow_token, payload: action.payload });
+    if (!access || !(action.destino || action.wa_user_id) || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
+    const request = buildPortariaMessage(action);
     const version = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
     try {
       const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
