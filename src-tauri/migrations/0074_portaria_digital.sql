@@ -2014,7 +2014,14 @@ BEGIN
             'abertura_hoje', public.portaria_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
             'proxima_abertura_hoje', public.portaria_proxima_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
             'horario_config', v_cfg.horario,
-            'fuso', v_cfg.fuso);
+            'fuso', v_cfg.fuso)
+        -- Empresa do cliente (não a empresa que atende), para o link wa.me da PASSAGEM.
+        || CASE WHEN v_a.tipo = 'PASSAGEM' THEN jsonb_build_object('cliente_empresa_nome', (
+                SELECT COALESCE(NULLIF(btrim(pc.razao_social), ''), NULLIF(btrim(pc.nome_fantasia), ''))
+                FROM public.portaria_sessoes sx
+                LEFT JOIN public.portaria_contatos pc ON pc.id = sx.contato_id AND pc.empresa_id = sx.empresa_id
+                WHERE sx.id = v_a.sessao_id))
+           ELSE '{}'::JSONB END;
 
         UPDATE public.portaria_acoes SET estado = 'ENVIANDO', reservada_em = statement_timestamp() WHERE id = v_a.id;
         v_reservadas := v_reservadas + 1;
