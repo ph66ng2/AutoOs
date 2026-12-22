@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Portaria digital: inscreve o app na WABA do número do suporte.
+// Portaria digital (no mesmo número do BMIBOT): inscreve o app na WABA.
 // Padrão seguro: sem --executar, só valida o ambiente e mostra o que seria enviado (nenhuma chamada de rede).
 //
 // Uso:
@@ -10,15 +10,13 @@
 // Só inscreve o app na WABA (POST /{waba_id}/subscribed_apps). Não configura campos no app
 // (isso deve ser feito e conferido no App Dashboard > Webhooks) nem registra o número (/register).
 //
-// Campos que precisam ser configurados no App Dashboard:
-//   messages           mensagens do cliente e respostas de Flow e botões.
-//   smb_message_echoes eco do que a equipe envia pelo app WhatsApp Business; é o que faz o bot se calar.
-//   account_update     ACCOUNT_OFFBOARDED desliga a portaria no banco.
+// Campos no App Dashboard:
+//   messages           mensagens do cliente, respostas de Flow/botões e status de entrega do BMIBOT.
 // Campos que ficam de fora de propósito:
-//   history            traz o histórico de conversas da coexistência; a portaria não guarda conteúdo de mensagem (LGPD).
-//   smb_app_state_sync traz contatos sincronizados; o webhook os descarta sem escrita.
+//   history            histórico de coexistência (não usado no modo BMIBOT Cloud API).
+//   smb_app_state_sync contatos sincronizados (descartado sem escrita pelo webhook).
 
-export const CAMPOS_OBRIGATORIOS = ["messages", "smb_message_echoes", "account_update"];
+export const CAMPOS_OBRIGATORIOS = ["messages"];
 export const CAMPOS_DESCARTADOS = ["history", "smb_app_state_sync"];
 
 export function lerAmbiente(env) {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -64,37 +64,13 @@ describe("Flow da triagem", () => {
   });
 });
 
-describe("página do Embedded Signup", () => {
-  const html = ler("docs/portaria/embedded-signup-coexistencia.html");
-
-  it("usa a coexistência v4 e não embute app_id nem segredo", () => {
-    expect(html).toContain("whatsapp_business_app_onboarding");
-    expect(html).toContain('sessionInfoVersion: "3"');
-    expect(html).toContain("FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING");
-    expect(html).not.toMatch(/app_secret\s*[:=]/i);
-    expect(html).not.toMatch(/appId:\s*["'][0-9]/);
-    expect(SEGREDO.test(html)).toBe(false);
-    expect(EMOJI.test(html)).toBe(false);
-  });
-
-  it("não fixa a marca da empresa e só habilita FB.login depois de preparar o SDK", () => {
-    expect(html).not.toMatch(/BMI\s*TAG/i);
-    expect(html).toContain('id="iniciar" type="button" disabled');
-    expect(html).toContain('id="preparar"');
-    expect(html).toContain('$("iniciar").disabled = false');
-    expect(html).toContain('if (!sdkCarregado || !window.FB)');
-    expect(html).toMatch(/if \(!sdkCarregado \|\| !window\.FB\)[\s\S]*?window\.FB\.login\(/);
-    const handlerConectar = html.split('$("iniciar").addEventListener("click", function () {')[1];
-    expect(handlerConectar).toBeDefined();
-    expect(handlerConectar).not.toContain("carregarSdk(");
-    expect(handlerConectar).toContain("window.FB.login(");
-  });
-
-  it("reabilita a preparação quando app_id ou versão mudam após o SDK ficar pronto", () => {
-    expect(html).toContain('$(id).addEventListener("input", invalidarPreparacao)');
-    expect(html).toContain('$(id).addEventListener("change", invalidarPreparacao)');
-    expect(html).toMatch(/function invalidarPreparacao\(\)[\s\S]*?\$\("preparar"\)\.disabled = false/);
-    expect(html).toMatch(/if \(appId !== sdkAppId \|\| versao !== sdkVersao\)[\s\S]*?\$\("preparar"\)\.disabled = false/);
+describe("ativação direta no BMIBOT (sem Embedded Signup v4)", () => {
+  it("não mantém artefato de Embedded Signup v4 e documenta uso do número do BMIBOT", () => {
+    expect(existsSync(resolve(raiz, "docs/portaria/embedded-signup-coexistencia.html"))).toBe(false);
+    const docs = ler("docs/PORTARIA_DIGITAL_ATIVACAO.md");
+    expect(docs).toContain("envio_whatsapp_config_empresa.cloud_phone_number_id");
+    expect(docs).toContain("sem coexistência");
+    expect(docs).toContain("cartão de contato nativo");
   });
 });
 
@@ -126,7 +102,7 @@ describe("scripts/portaria-assinar-webhook.mjs", () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("dry-run");
     expect(r.stdout).toContain("não configura campos de webhook no app");
-    expect(r.stdout).toContain("messages,smb_message_echoes,account_update");
+    expect(r.stdout).toContain("messages");
     expect(r.stdout + r.stderr).not.toContain(TOKEN);
   });
 
@@ -139,11 +115,9 @@ describe("scripts/portaria-assinar-webhook.mjs", () => {
 
   it("documenta a assinatura no app separada da inscrição na WABA", () => {
     const docs = ler("docs/PORTARIA_DIGITAL_ATIVACAO.md");
-    expect(docs).toContain("WHATSAPP_PORTARIA_APP_SECRET");
     expect(docs).toContain("WHATSAPP_APP_SECRET` (app do BMIBOT)");
     expect(docs).toContain("App Dashboard > Webhooks > WhatsApp Business Account");
     expect(docs).toContain("não configura nem verifica os campos no app");
     expect(docs).toContain('`Content-Type: application/json` e corpo `{}`');
-    expect(ler("supabase/functions/whatsapp-webhook/index.ts")).toContain("WHATSAPP_PORTARIA_APP_SECRET");
   });
 });
