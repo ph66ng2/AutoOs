@@ -468,7 +468,51 @@ BEGIN
     END IF;
     RETURN NULL;
 END;
-$$;
+$;
+
+-- Próxima abertura ainda hoje (antes do expediente ou durante intervalo/almoço):
+-- devolve o início da próxima faixa de hoje estritamente posterior ao horário local (HH24:MI), ou NULL.
+CREATE OR REPLACE FUNCTION public.portaria_proxima_abertura_hoje(
+    p_horario JSONB,
+    p_feriados DATE[],
+    p_fuso TEXT,
+    p_momento TIMESTAMPTZ
+)
+RETURNS TEXT
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog
+AS $
+DECLARE
+    v_local TIMESTAMP;
+    v_hora TIME;
+    v_dow INTEGER;
+    v_faixas JSONB;
+    v_proxima TIME;
+BEGIN
+    IF p_momento IS NULL OR p_fuso IS NULL THEN
+        RETURN NULL;
+    END IF;
+    v_local := p_momento AT TIME ZONE p_fuso;
+    IF v_local::DATE = ANY (COALESCE(p_feriados, '{}'::DATE[])) THEN
+        RETURN NULL;
+    END IF;
+    v_hora := v_local::TIME;
+    v_dow := EXTRACT(ISODOW FROM v_local)::INTEGER;
+    v_faixas := COALESCE(
+        p_horario -> (ARRAY['seg', 'ter', 'qua', 'qui', 'sex', 'sab', 'dom'])[v_dow],
+        CASE WHEN v_dow <= 5 THEN p_horario -> 'seg_sex' END);
+    IF v_faixas IS NULL OR jsonb_typeof(v_faixas) <> 'array' OR jsonb_array_length(v_faixas) = 0 THEN
+        RETURN NULL;
+    END IF;
+    SELECT min((f ->> 0)::TIME) INTO v_proxima
+    FROM jsonb_array_elements(v_faixas) AS e(f)
+    WHERE (f ->> 0)::TIME > v_hora;
+    IF v_proxima IS NOT NULL THEN
+        RETURN to_char(v_proxima, 'HH24:MI');
+    END IF;
+    RETURN NULL;
+END;
+$;
 
 -- Ação compatível com o estado da sessão (conferido na reserva).
 CREATE OR REPLACE FUNCTION public.portaria_acao_vale_no_estado(p_tipo TEXT, p_estado TEXT)
@@ -583,27 +627,49 @@ CREATE OR REPLACE FUNCTION public.portaria_semear_assuntos(p_empresa INTEGER)
 RETURNS INTEGER
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
-AS $$
+AS $
 DECLARE
     v_inseridos INTEGER;
+    v_eh_bmi BOOLEAN := FALSE;
 BEGIN
-    INSERT INTO public.portaria_assuntos (
-        empresa_id, codigo, rotulo, descricao, responsaveis,
-        whatsapp_encaminhamento_nome, whatsapp_encaminhamento_telefone, ordem
-    )
-    VALUES
-        (p_empresa, 'ORCAMENTO', 'Orçamento', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 1),
-        (p_empresa, 'INSUMOS', 'Compra de insumos', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 2),
-        (p_empresa, 'COMERCIAL', 'Comercial e vendas', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 3),
-        (p_empresa, 'FINANCEIRO', 'Financeiro', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 4),
-        (p_empresa, 'TECNICO', 'Suporte técnico', NULL, ARRAY['Ivan', 'Isaías'], 'Suporte BMI', '5571981650801', 5),
-        (p_empresa, 'PROJETOS', 'Projetos', 'RFID e coletor de dados', ARRAY['Medeiros'], 'Medeiros', '5571982235050', 6),
-        (p_empresa, 'OUTRO', 'Outro assunto', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 7)
-    ON CONFLICT (empresa_id, codigo) DO NOTHING;
+    SELECT EXISTS (
+        SELECT 1 FROM public.empresas e
+        WHERE e.id = p_empresa AND upper(COALESCE(e.nome, '')) LIKE '%BMI%'
+    ) INTO v_eh_bmi;
+
+    IF v_eh_bmi THEN
+        INSERT INTO public.portaria_assuntos (
+            empresa_id, codigo, rotulo, descricao, responsaveis,
+            whatsapp_encaminhamento_nome, whatsapp_encaminhamento_telefone, ordem
+        )
+        VALUES
+            (p_empresa, 'ORCAMENTO', 'Orçamento', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 1),
+            (p_empresa, 'INSUMOS', 'Compra de insumos', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 2),
+            (p_empresa, 'COMERCIAL', 'Comercial e vendas', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 3),
+            (p_empresa, 'FINANCEIRO', 'Financeiro', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 4),
+            (p_empresa, 'TECNICO', 'Suporte técnico', NULL, ARRAY['Ivan', 'Isaías'], 'Suporte BMI', '5571981650801', 5),
+            (p_empresa, 'PROJETOS', 'Projetos', 'RFID e coletor de dados', ARRAY['Medeiros'], 'Medeiros', '5571982235050', 6),
+            (p_empresa, 'OUTRO', 'Outro assunto', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 7)
+        ON CONFLICT (empresa_id, codigo) DO NOTHING;
+    ELSE
+        INSERT INTO public.portaria_assuntos (
+            empresa_id, codigo, rotulo, descricao, responsaveis,
+            whatsapp_encaminhamento_nome, whatsapp_encaminhamento_telefone, ordem
+        )
+        VALUES
+            (p_empresa, 'ORCAMENTO', 'Orçamento', NULL, ARRAY['Comercial'], NULL, NULL, 1),
+            (p_empresa, 'INSUMOS', 'Compra de insumos', NULL, ARRAY['Comercial'], NULL, NULL, 2),
+            (p_empresa, 'COMERCIAL', 'Comercial e vendas', NULL, ARRAY['Comercial'], NULL, NULL, 3),
+            (p_empresa, 'FINANCEIRO', 'Financeiro', NULL, ARRAY['Financeiro'], NULL, NULL, 4),
+            (p_empresa, 'TECNICO', 'Suporte técnico', NULL, ARRAY['Suporte'], NULL, NULL, 5),
+            (p_empresa, 'PROJETOS', 'Projetos', 'RFID e coletor de dados', ARRAY['Projetos'], NULL, NULL, 6),
+            (p_empresa, 'OUTRO', 'Outro assunto', NULL, ARRAY['Atendimento'], NULL, NULL, 7)
+        ON CONFLICT (empresa_id, codigo) DO NOTHING;
+    END IF;
     GET DIAGNOSTICS v_inseridos = ROW_COUNT;
     RETURN v_inseridos;
 END;
-$$;
+$;
 
 CREATE OR REPLACE FUNCTION public.portaria_config_semear()
 RETURNS TRIGGER
@@ -1931,7 +1997,10 @@ BEGIN
 
         v_payload := v_payload || jsonb_build_object(
             'empresa_nome', (SELECT em.nome FROM public.empresas em WHERE em.id = v_a.empresa_id),
-            'abertura_hoje', public.portaria_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()));
+            'abertura_hoje', public.portaria_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
+            'proxima_abertura_hoje', public.portaria_proxima_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
+            'horario_config', v_cfg.horario,
+            'fuso', v_cfg.fuso);
 
         UPDATE public.portaria_acoes SET estado = 'ENVIANDO', reservada_em = statement_timestamp() WHERE id = v_a.id;
         v_reservadas := v_reservadas + 1;
@@ -1973,7 +2042,7 @@ BEGIN
                        WHERE a.sessao_id = p_sessao
                          AND ((a.tipo = 'CONSULTAR_CNPJ' AND a.estado IN ('PENDENTE', 'ENVIANDO'))
                               OR (a.tipo IN ('CONFIRMAR_EMPRESA', 'REPETIR_CONFIRMACAO')
-                                  AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA')
+                                  AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA', 'INCERTA')
                                   AND a.id > COALESCE((SELECT max(c.id) FROM public.portaria_acoes c
                                                        WHERE c.sessao_id = p_sessao
                                                          AND c.tipo = 'CONSULTAR_CNPJ'), 0)))) THEN
@@ -2042,16 +2111,25 @@ $$;
 -- Conclusão de uma ação reservada: ENVIADA (com wamid, salvo CONSULTAR_CNPJ), FALHOU ou INCERTA.
 -- INCERTA nunca é repetida sozinha. Conclusão tardia (ação já varrida) não muda nada.
 -- resultado: CONCLUIDA ou IGNORADA.
-CREATE OR REPLACE FUNCTION public.portaria_concluir_acao(p_acao BIGINT, p_estado TEXT, p_wamid TEXT, p_erro TEXT DEFAULT NULL)
+DROP FUNCTION IF EXISTS public.portaria_concluir_acao(BIGINT, TEXT, TEXT, TEXT);
+CREATE OR REPLACE FUNCTION public.portaria_concluir_acao(
+    p_acao BIGINT,
+    p_estado TEXT,
+    p_wamid TEXT,
+    p_erro TEXT DEFAULT NULL,
+    p_wamids_extras TEXT[] DEFAULT NULL
+)
 RETURNS TEXT
 LANGUAGE plpgsql
 VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
-AS $$
+AS $
 DECLARE
     v_a public.portaria_acoes%ROWTYPE;
     v_wamid TEXT := NULLIF(btrim(COALESCE(p_wamid, '')), '');
+    v_wamids TEXT[] := '{}';
+    v_extra TEXT;
     v_chave TEXT;
     v_empresa INTEGER;
     v_substitutas BIGINT[] := '{}';
@@ -2062,6 +2140,21 @@ BEGIN
     END IF;
     IF v_wamid IS NOT NULL AND char_length(v_wamid) > 200 THEN
         RAISE EXCEPTION 'WAMID_INVALIDO';
+    END IF;
+    IF v_wamid IS NOT NULL THEN
+        v_wamids := array_append(v_wamids, v_wamid);
+    END IF;
+    IF p_wamids_extras IS NOT NULL THEN
+        FOREACH v_extra IN ARRAY p_wamids_extras LOOP
+            v_extra := NULLIF(btrim(COALESCE(v_extra, '')), '');
+            IF v_extra IS NULL THEN CONTINUE; END IF;
+            IF char_length(v_extra) > 200 THEN
+                RAISE EXCEPTION 'WAMID_INVALIDO';
+            END IF;
+            IF NOT (v_extra = ANY (v_wamids)) THEN
+                v_wamids := array_append(v_wamids, v_extra);
+            END IF;
+        END LOOP;
     END IF;
     -- Ordem global: advisory lock da conversa antes de qualquer lock/UPDATE da sessão.
     -- Lemos a chave sem lock; a ação é então relida com lock após serializar a conversa.
@@ -2086,20 +2179,21 @@ BEGIN
         motivo = CASE WHEN p_estado = 'ENVIADA' THEN NULL ELSE public.portaria_texto(p_erro, 300) END
     WHERE id = p_acao;
 
-    IF p_estado = 'ENVIADA' AND v_wamid IS NOT NULL THEN
+    IF p_estado = 'ENVIADA' AND cardinality(v_wamids) > 0 THEN
         UPDATE public.portaria_sessoes SET ultimo_bot_em = statement_timestamp(), atualizado_em = statement_timestamp()
         WHERE id = v_a.sessao_id
         RETURNING telefone_chave INTO v_chave;
         INSERT INTO public.portaria_eventos (wamid, empresa_id, sessao_id, telefone_chave, origem, tipo, momento)
-        VALUES (v_wamid, v_a.empresa_id, v_a.sessao_id, v_chave, 'BOT', lower(v_a.tipo), statement_timestamp())
+        SELECT w, v_a.empresa_id, v_a.sessao_id, v_chave, 'BOT', lower(v_a.tipo), statement_timestamp()
+        FROM unnest(v_wamids) AS w
         ON CONFLICT (wamid) DO NOTHING;
-        -- O eco pode chegar antes da confirmação. Reclassifica sempre o wamid
-        -- confirmado; aguarda outras ações ENVIANDO antes de decidir se sobrou humano.
+        -- O eco pode chegar antes da confirmação. Reclassifica sempre os wamids
+        -- confirmados (inclusive cartão de contato extra); aguarda outras ações ENVIANDO antes de decidir se sobrou humano.
         -- Inclui o eco que se anexou a uma sessão substituta da mesma conversa (a sessão do envio foi
         -- encerrada enquanto a ação ainda estava ENVIANDO e uma mensagem do cliente abriu outra).
         WITH reclassificados AS (
             UPDATE public.portaria_eventos ev SET origem = 'BOT', tipo = lower(v_a.tipo)
-            WHERE ev.wamid = v_wamid AND ev.origem = 'EQUIPE_APP'
+            WHERE ev.wamid = ANY (v_wamids) AND ev.origem = 'EQUIPE_APP'
               AND (ev.sessao_id = v_a.sessao_id
                    OR ev.sessao_id IN (SELECT s.id FROM public.portaria_sessoes s
                                        WHERE s.empresa_id = v_a.empresa_id AND s.telefone_chave = v_chave)
@@ -2125,10 +2219,15 @@ BEGIN
         PERFORM public.portaria_recuperar_confirmacao(v_a.sessao_id);
     END IF;
     -- Sessão substituta (conversa reaberta antes da conclusão): restaurada se ficou humana só por esse eco.
+    -- Só descarta as entradas guardadas quando nenhum envio da conversa está mais em andamento.
     FOREACH v_sub IN ARRAY v_substitutas LOOP
         PERFORM public.portaria_reconciliar_silencio(v_sub, v_a.id);
-        -- Sem outro envio a esperar: se continua humana, as entradas guardadas são descartadas.
-        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sub AND s.estado = 'EM_ATENDIMENTO_HUMANO') THEN
+        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sub AND s.estado = 'EM_ATENDIMENTO_HUMANO')
+           AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes a
+                           JOIN public.portaria_sessoes sx ON sx.id = a.sessao_id
+                           WHERE sx.empresa_id = v_a.empresa_id AND sx.telefone_chave = v_chave
+                             AND a.id <> v_a.id
+                             AND a.estado = 'ENVIANDO' AND a.tipo <> 'CONSULTAR_CNPJ') THEN
             DELETE FROM public.portaria_entradas_pendentes_eco WHERE sessao_id = v_sub;
         END IF;
     END LOOP;
