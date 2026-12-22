@@ -88,6 +88,7 @@ export async function processarMensagensDaPortaria(value: PortariaValue, phoneNu
   for (const message of value.messages ?? []) {
     const wamid = str(message?.id);
     if (!wamid) continue;
+    if (message.type === "system") continue; // Aviso da Meta (ex.: troca de número), não é mensagem do cliente.
     const de = digits(message.from);
     const waUserId = str(message.from_user_id, 100) ?? usuarioDoContato(value, de);
     if (!de && !waUserId) continue;
