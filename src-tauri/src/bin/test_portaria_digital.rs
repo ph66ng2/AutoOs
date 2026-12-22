@@ -1893,7 +1893,7 @@ async fn cenario_sessao_de_eco_sem_sessao_antes_da_conclusao(ctx: &Ctx) -> Resul
     let origem: String = sqlx::query_scalar("SELECT origem FROM portaria_eventos WHERE wamid = $1").bind(&w).fetch_one(pool).await?;
     ensure!(origem == "BOT", "eco reclassificado: {origem}");
     ensure!(ctx.estado(nova).await? != "EM_ATENDIMENTO_HUMANO", "substituta restaurada: {}", ctx.estado(nova).await?);
-    ensure!(ctx.pendentes(nova).await? == vec!["SAUDACAO_FLOW".to_string()], "mensagem reprocessada inicia a conversa: {:?}", ctx.acoes(nova).await?);
+    ensure!(ctx.pendentes(nova).await? == vec!["SAUDACAO_FLOW".to_string(), "LEMBRETE".to_string()], "mensagem reprocessada inicia a conversa: {:?}", ctx.acoes(nova).await?);
     ensure!(buffer_da_sessao(ctx, nova).await? == 0, "buffer vazio");
     ctx.encerrar(nova).await?;
 
