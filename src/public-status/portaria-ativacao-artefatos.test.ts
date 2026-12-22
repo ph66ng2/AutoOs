@@ -40,6 +40,24 @@ describe("Flow da triagem", () => {
     expect(ler("supabase/functions/_shared/portaria-textos.ts")).toContain('screen: "EMPRESA"');
   });
 
+  it("mantém os rótulos de entrada dentro do limite de 20 caracteres e texto de privacidade sem marca fixa", () => {
+    const entradas: Array<{ label: string }> = [];
+    const coletar = (no: unknown) => {
+      if (Array.isArray(no)) no.forEach(coletar);
+      else if (no && typeof no === "object") {
+        const obj = no as Record<string, unknown>;
+        if (obj.type === "TextInput" && typeof obj.label === "string") entradas.push({ label: obj.label });
+        Object.values(obj).forEach(coletar);
+      }
+    };
+    coletar(flow);
+    expect(entradas.length).toBe(3);
+    for (const entrada of entradas) expect([...entrada.label].length).toBeLessThanOrEqual(20);
+    const textoFlow = JSON.stringify(flow);
+    expect(textoFlow).not.toMatch(/BMI\s*TAG/i);
+    expect(textoFlow).toContain("empresa responsável");
+  });
+
   it("não tem emojis nem segredos", () => {
     expect(EMOJI.test(texto)).toBe(false);
     expect(SEGREDO.test(texto)).toBe(false);
@@ -76,6 +94,7 @@ describe("scripts/portaria-assinar-webhook.mjs", () => {
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", codigo], { encoding: "utf8", env: ambiente });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("dry-run");
+    expect(r.stdout).toContain("não configura campos de webhook no app");
     expect(r.stdout).toContain("messages,smb_message_echoes,account_update");
     expect(r.stdout + r.stderr).not.toContain(TOKEN);
   });
@@ -85,5 +104,15 @@ describe("scripts/portaria-assinar-webhook.mjs", () => {
     expect(r.status).toBe(2);
     expect(r.stderr).toContain("WABA_ID");
     expect(r.stdout + r.stderr).not.toContain(TOKEN);
+  });
+
+  it("documenta a assinatura no app separada da inscrição na WABA", () => {
+    const docs = ler("docs/PORTARIA_DIGITAL_ATIVACAO.md");
+    expect(docs).toContain("WHATSAPP_PORTARIA_APP_SECRET");
+    expect(docs).toContain("WHATSAPP_APP_SECRET` (app do BMIBOT)");
+    expect(docs).toContain("App Dashboard > Webhooks > WhatsApp Business Account");
+    expect(docs).toContain("não configura nem verifica os campos no app");
+    expect(docs).toContain('`Content-Type: application/json` e corpo `{}`');
+    expect(ler("supabase/functions/whatsapp-webhook/index.ts")).toContain("WHATSAPP_PORTARIA_APP_SECRET");
   });
 });

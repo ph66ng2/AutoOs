@@ -74,7 +74,7 @@
           {
             "type": "TextInput",
             "name": "nome_contato",
-            "label": "Nome da pessoa de contato",
+            "label": "Nome do contato",
             "input-type": "text",
             "max-chars": 80,
             "required": true
@@ -82,7 +82,7 @@
           {
             "type": "TextInput",
             "name": "whatsapp_contato",
-            "label": "WhatsApp da pessoa de contato",
+            "label": "WhatsApp do contato",
             "helper-text": "Já preenchido com o seu número. Altere se o contato for outra pessoa.",
             "input-type": "phone",
             "init-value": "${data.whatsapp_padrao}",
@@ -91,7 +91,7 @@
           },
           {
             "type": "TextCaption",
-            "text": "Os dados informados serão usados apenas para o atendimento pela BMI TAG."
+            "text": "Os dados informados serão usados apenas para o atendimento pela empresa responsável."
           },
           {
             "type": "Footer",

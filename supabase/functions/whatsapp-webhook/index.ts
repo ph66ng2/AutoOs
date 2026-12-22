@@ -294,10 +294,13 @@ async function handleVerification(request: Request): Promise<Response> {
 }
 
 async function handleEvent(request: Request): Promise<Response> {
-  const appSecret = Deno.env.get("WHATSAPP_APP_SECRET");
+  // O webhook é compartilhado pelos dois apps; a Meta assina cada evento com
+  // o segredo do app remetente. Validamos ambos antes de rotear o conteúdo.
+  const appSecrets = [Deno.env.get("WHATSAPP_APP_SECRET"), Deno.env.get("WHATSAPP_PORTARIA_APP_SECRET")]
+    .filter((secret): secret is string => Boolean(secret));
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serverKey = getServerKey();
-  if (!appSecret || !supabaseUrl || !serverKey) {
+  if (appSecrets.length === 0 || !supabaseUrl || !serverKey) {
     console.error("whatsapp_webhook_server_configuration_missing");
     return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
   }
@@ -310,7 +313,8 @@ async function handleEvent(request: Request): Promise<Response> {
   const body = new Uint8Array(await request.arrayBuffer());
   if (body.length > MAX_BODY_BYTES) return jsonResponse({ erro: "Corpo grande demais." }, 413);
 
-  if (!(await signatureMatches(body, request.headers.get("x-hub-signature-256"), appSecret))) {
+  const assinaturaValida = await Promise.all(appSecrets.map((secret) => signatureMatches(body, request.headers.get("x-hub-signature-256"), secret)));
+  if (!assinaturaValida.some(Boolean)) {
     return jsonResponse({ erro: "Não autorizado." }, 401);
   }
 

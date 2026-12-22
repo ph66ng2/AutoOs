@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Portaria digital: assina na WABA do número do suporte os campos de webhook que a coexistência exige.
+// Portaria digital: inscreve o app na WABA do número do suporte.
 // Padrão seguro: sem --executar, só valida o ambiente e mostra o que seria enviado (nenhuma chamada de rede).
 //
 // Uso:
@@ -7,9 +7,10 @@
 //   WABA_ID=... APP_TOKEN=... node scripts/portaria-assinar-webhook.mjs --executar # chama a Graph API
 //
 // Ambiente (nunca impresso): WABA_ID, APP_TOKEN ou SYSTEM_USER_TOKEN, WHATSAPP_GRAPH_VERSION (padrão v21.0).
-// Só assina o app na WABA (POST /{waba_id}/subscribed_apps). Não registra o número (/register).
+// Só inscreve o app na WABA (POST /{waba_id}/subscribed_apps). Não configura campos no app
+// (isso deve ser feito e conferido no App Dashboard > Webhooks) nem registra o número (/register).
 //
-// Campos assinados:
+// Campos que precisam ser configurados no App Dashboard:
 //   messages           mensagens do cliente e respostas de Flow e botões.
 //   smb_message_echoes eco do que a equipe envia pelo app WhatsApp Business; é o que faz o bot se calar.
 //   account_update     ACCOUNT_OFFBOARDED desliga a portaria no banco.
@@ -35,7 +36,7 @@ export function montarPedido({ wabaId, versao }) {
   return {
     metodo: "POST",
     url: `https://graph.facebook.com/${versao}/${wabaId}/subscribed_apps`,
-    corpo: { subscribed_fields: CAMPOS_OBRIGATORIOS.join(",") },
+    corpo: {},
   };
 }
 
@@ -49,8 +50,9 @@ export async function executar(argv, env, saida = console) {
   const pedido = montarPedido({ wabaId, versao });
   saida.log(`Modo: ${executarDeVerdade ? "EXECUÇÃO" : "dry-run (nenhuma chamada será feita)"}`);
   saida.log(`${pedido.metodo} ${pedido.url}`);
-  saida.log(`subscribed_fields = ${pedido.corpo.subscribed_fields}`);
-  saida.log(`Fora de propósito: ${CAMPOS_DESCARTADOS.join(", ")}`);
+  saida.log("Este pedido inscreve o app na WABA; não configura campos de webhook no app.");
+  saida.log(`Campos que devem estar inscritos no App Dashboard: ${CAMPOS_OBRIGATORIOS.join(",")}`);
+  saida.log(`Campos fora de propósito: ${CAMPOS_DESCARTADOS.join(", ")}`);
   if (!executarDeVerdade) {
     saida.log("Para assinar de verdade, repita o comando com --executar.");
     return 0;
@@ -69,7 +71,7 @@ export async function executar(argv, env, saida = console) {
       saida.error(`A Meta recusou a assinatura: ${detalhe}`);
       return 1;
     }
-    saida.log("Assinatura concluída. Confira com GET /{waba_id}/subscribed_apps.");
+    saida.log("Inscrição na WABA concluída. Confira com GET /{waba_id}/subscribed_apps e verifique os campos no App Dashboard.");
     return 0;
   } catch {
     saida.error("Falha de rede ao chamar a Graph API. Nada foi confirmado; confira com GET /{waba_id}/subscribed_apps.");

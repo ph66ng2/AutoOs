@@ -125,6 +125,14 @@ describe("whatsapp-webhook: assinatura (POST)", () => {
     expect(calls).toEqual([]);
   });
 
+  it("aceita a assinatura do app da portaria sem trocar o segredo do BMIBOT", async () => {
+    const segredoPortaria = "segredo-app-portaria-teste-123456";
+    environment.WHATSAPP_PORTARIA_APP_SECRET = segredoPortaria;
+    const { response } = await post(envelope(textMessage()), (raw) => sign(raw, segredoPortaria));
+    expect(response.status).toBe(200);
+    expect(environment.WHATSAPP_APP_SECRET).toBe(APP_SECRET);
+  });
+
   it("falha fechado sem o app secret: 503 e nada processado", async () => {
     environment.WHATSAPP_APP_SECRET = undefined;
     const { response, text } = await post(envelope(textMessage()), (raw) => sign(raw));
