@@ -81,6 +81,7 @@ const Equipe = lazyComPrecarga(() => import("@/pages/Equipe"));
 const PowerSyncPOC = lazyComPrecarga(() => import("@/poc/PowerSyncPOC"));
 const Balcao = lazyComPrecarga(() => import("@/pages/Balcao"));
 const Suporte = lazyComPrecarga(() => import("@/pages/Suporte"));
+const Portaria = lazyComPrecarga(() => import("@/pages/Portaria"));
 
 // Caminhos do menu → tela (hover/foco no menu adianta o pedaço da tela).
 registrarPrecargas({
@@ -94,6 +95,7 @@ registrarPrecargas({
   "/notas-fiscais": NotasFiscais,
   "/equipe": Equipe,
   "/suporte": Suporte,
+  "/portaria": Portaria,
   "/configuracoes": Configuracoes,
   "/perfil": Perfil,
   "/balcao": Balcao,
@@ -227,6 +229,17 @@ const RotasDoApp = memo(function RotasDoApp({ onChangeMode }: { onChangeMode: (m
               permission={SENSITIVE_PERMISSIONS.VIEW_EXPENSES}
             >
               <NotasFiscais />
+            </SensitiveRoute>
+          }
+        />
+        <Route
+          path="/portaria"
+          element={
+            <SensitiveRoute
+              title="Portaria Digital protegida"
+              description="Desbloqueie o acesso sensível para ver os atendimentos da portaria."
+            >
+              <Portaria />
             </SensitiveRoute>
           }
         />

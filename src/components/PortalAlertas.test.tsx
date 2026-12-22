@@ -47,6 +47,7 @@ function renderSino() {
         <Route path="/" element={<PortalAlertasSino />} />
         <Route path="/equipamentos" element={<Destino />} />
         <Route path="/insumos" element={<p>Tela de insumos</p>} />
+        <Route path="/portaria" element={<p>Tela da portaria</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -195,6 +196,21 @@ describe("PortalAlertasSino", () => {
     expect(await screen.findByText("Equipamentos 28")).toBeInTheDocument();
   });
 
+  it("alerta da portaria tem rótulo próprio e abre a tela /portaria", async () => {
+    const portaria: AlertaPortal = {
+      id: 9, equipamentoId: null, tipo: "PORTARIA_ENCAMINHADA",
+      titulo: "Portaria: Orçamento → Aline · PT-261222-001", detalhe: null, criadoEm: "2026-12-22T13:00:00Z",
+    };
+    mocks.listar.mockResolvedValue([portaria]);
+    renderSino();
+    fireEvent.click(await screen.findByRole("button", { name: /Notificações/ }));
+    expect(await screen.findByText("Portaria")).toBeInTheDocument();
+    expect(screen.queryByText(/confirma às/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Abrir portaria" }));
+    await waitFor(() => expect(mocks.marcar).toHaveBeenCalledWith(9));
+    expect(await screen.findByText("Tela da portaria")).toBeInTheDocument();
+  });
+
   it("Esc fecha o painel", async () => {
     renderSino();
     fireEvent.click(await screen.findByRole("button", { name: /Notificações/ }));
@@ -233,6 +249,9 @@ describe("PortalAlertasSino", () => {
     expect(visualDoAlerta({ tipo: "EFETIVACAO_FALHOU", decisao: "APROVAR" }).erro).toBe(true);
     expect(visualDoAlerta({ tipo: "NEGOCIACAO_SOLICITADA" }).chip).toContain("acc-soft");
     expect(visualDoAlerta({ tipo: "WHATSAPP_RECEBIDO" }).chip).toContain("acc-soft");
+    expect(visualDoAlerta({ tipo: "PORTARIA_ENCAMINHADA" }).chip).toContain("acc-soft");
+    expect(visualDoAlerta({ tipo: "PORTARIA_ABANDONADA" }).chip).toContain("status-wait");
+    expect(visualDoAlerta({ tipo: "PORTARIA_DESCONECTADA" }).erro).toBe(true);
   });
 
   it("'Ver' no aviso marca o alerta como lido, abre o atendimento e avisa a lista de equipamentos", async () => {
