@@ -1680,4 +1680,6 @@ export interface PortariaAssunto { id:number; empresaId:number; codigo:string; r
 export type PortariaAssuntoInput = Omit<PortariaAssunto,"id"|"atualizadoEm"> & { esperadoAtualizadoEm?:string|null };
 export interface PortariaConcorrente { id:number; empresaId:number; cnpj:string; nome:string|null; observacao:string|null; criadoEm:string }
 export interface PortariaContato { id:number; empresaId:number; cnpj:string|null; razaoSocial:string|null; nomeFantasia:string|null; situacaoCnpj:string|null; nomeContato:string|null; whatsappContato:string|null; marcacoes:string[]; verificadoEm:string|null; criadoEm:string; atualizadoEm:string }
+/** Uma página de `portaria_listar_contatos`; `tem_mais` diz se há contatos depois desta página. */
+export interface PaginaContatosPortaria { itens:PortariaContato[]; tem_mais:boolean }
 export interface PortariaSessaoResumo { id:number; empresaId:number; protocolo:string; estado:string; telefoneWa:string|null; nomePerfil:string|null; cnpj:string|null; razaoSocial:string|null; nomeContato:string|null; whatsappContato:string|null; situacaoCnpj:string|null; assuntoCodigo:string|null; responsaveis:string[]|null; marcacoes:string[]; reconhecidoAutoos:boolean; ultimaEntradaEm:string; encaminhadaEm:string|null; pendentes:number }

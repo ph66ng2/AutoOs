@@ -22,7 +22,15 @@ export function PortariaContatos({ podeExcluir, pedirLiberacao }: { podeExcluir:
     return () => window.clearTimeout(id);
   }, [busca]);
 
-  const { contatos, loading, error, excluir, recarregar } = usePortariaContatos(buscaAplicada);
+  const { contatos, loading, error, temMais, carregandoMais, carregarMais, excluir, recarregar } = usePortariaContatos(buscaAplicada);
+
+  async function mostrarMais() {
+    try {
+      await carregarMais();
+    } catch (cause) {
+      notificacao.error("Portaria", "Carregar mais contatos", cause);
+    }
+  }
 
   async function pedirExclusao(contato: PortariaContato) {
     if (!(await pedirLiberacao())) return;
@@ -61,33 +69,45 @@ export function PortariaContatos({ podeExcluir, pedirLiberacao }: { podeExcluir:
           {buscaAplicada.trim() ? `Nenhum contato para "${buscaAplicada.trim()}".` : "Nenhum contato salvo pela portaria."}
         </p>
       ) : (
-        <ul className="divide-y rounded-xl border" aria-label="Contatos da portaria">
-          {contatos.map((contato) => {
-            const empresa = contato.razaoSocial ?? contato.nomeFantasia ?? contato.nomeContato ?? "Sem identificação";
-            return (
-              <li key={contato.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <p className="truncate font-semibold">{empresa}</p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {[
-                      contato.nomeContato && contato.nomeContato !== empresa ? contato.nomeContato : null,
-                      contato.whatsappContato ? formatarTelefoneWa(contato.whatsappContato) : null,
-                      contato.cnpj ? formatarCnpj(contato.cnpj) : null,
-                      contato.situacaoCnpj,
-                      `atualizado ${formatarMomento(contato.atualizadoEm)}`,
-                    ].filter(Boolean).join(" · ")}
-                  </p>
-                  <Marcacoes marcacoes={contato.marcacoes} />
-                </div>
-                {podeExcluir && (
-                  <Button variant="outline" size="sm" onClick={() => void pedirExclusao(contato)} aria-label={`Excluir contato ${empresa} (LGPD)`}>
-                    Excluir contato (LGPD)
-                  </Button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <div className="space-y-3">
+          <ul className="divide-y rounded-xl border" aria-label="Contatos da portaria">
+            {contatos.map((contato) => {
+              const empresa = contato.razaoSocial ?? contato.nomeFantasia ?? contato.nomeContato ?? "Sem identificação";
+              return (
+                <li key={contato.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="truncate font-semibold">{empresa}</p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {[
+                        contato.nomeContato && contato.nomeContato !== empresa ? contato.nomeContato : null,
+                        contato.whatsappContato ? formatarTelefoneWa(contato.whatsappContato) : null,
+                        contato.cnpj ? formatarCnpj(contato.cnpj) : null,
+                        contato.situacaoCnpj,
+                        `atualizado ${formatarMomento(contato.atualizadoEm)}`,
+                      ].filter(Boolean).join(" · ")}
+                    </p>
+                    <Marcacoes marcacoes={contato.marcacoes} />
+                  </div>
+                  {podeExcluir && (
+                    <Button variant="outline" size="sm" onClick={() => void pedirExclusao(contato)} aria-label={`Excluir contato ${empresa} (LGPD)`}>
+                      Excluir contato (LGPD)
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {temMais && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-muted-foreground">
+                Mostrando os {contatos.length} contatos atualizados mais recentemente. Há mais{buscaAplicada.trim() ? " com essa busca" : ""}.
+              </p>
+              <Button variant="outline" size="sm" disabled={carregandoMais} aria-busy={carregandoMais || undefined} onClick={() => void mostrarMais()}>
+                Carregar mais
+              </Button>
+            </div>
+          )}
+        </div>
       )}
 
       <ConfirmDialog

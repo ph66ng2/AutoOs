@@ -92,7 +92,7 @@ beforeEach(() => {
   mocks.db.portariaListarConcorrentes.mockResolvedValue([concorrente]);
   mocks.db.portariaAdicionarConcorrente.mockResolvedValue({ ...concorrente, id: 4 });
   mocks.db.portariaRemoverConcorrente.mockResolvedValue(undefined);
-  mocks.db.portariaListarContatos.mockResolvedValue([contato]);
+  mocks.db.portariaListarContatos.mockResolvedValue({ itens: [contato], tem_mais: false });
   mocks.db.portariaExcluirContato.mockResolvedValue(undefined);
   mocks.db.portariaObterConfig.mockResolvedValue(config);
   mocks.db.portariaSalvarConfig.mockImplementation(async (input) => ({ ...config, ...input }));
@@ -456,10 +456,85 @@ describe("Portaria Digital", () => {
     await abrirAba(user, "Contatos (LGPD)");
     const excluir = { name: "Excluir contato Gráfica Exemplo LTDA (LGPD)" };
     expect(await screen.findByRole("button", excluir)).toBeInTheDocument();
-    mocks.db.portariaListarContatos.mockResolvedValue([]);
+    mocks.db.portariaListarContatos.mockResolvedValue({ itens: [], tem_mais: false });
     distribuirMudancas([{ tabela: "portaria_contatos", id: 77, referencia: null, operacao: "D" }]);
-    await waitFor(() => expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, undefined, undefined, true));
+    await waitFor(() => expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, undefined, 100, 0, true));
     await waitFor(() => expect(screen.queryByRole("button", excluir)).not.toBeInTheDocument());
+  });
+
+  it("contatos: \"Carregar mais\" pede a próxima página pelo offset e acumula a lista", async () => {
+    const user = userEvent.setup();
+    const lista = Array.from({ length: 130 }, (_, i): PortariaContato => ({
+      ...contato, id: 2000 + i, razaoSocial: `Empresa C-${String(i).padStart(3, "0")}`,
+    }));
+    mocks.db.portariaListarContatos.mockImplementation(async (_e, _b, limite: number, offset: number) => ({
+      itens: lista.slice(offset, offset + limite),
+      tem_mais: offset + limite < lista.length,
+    }));
+    renderizar();
+    await abrirAba(user, "Contatos (LGPD)");
+    expect(await screen.findByText("Empresa C-099")).toBeInTheDocument();
+    expect(screen.queryByText("Empresa C-100")).not.toBeInTheDocument();
+    expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, undefined, 100, 0);
+    expect(screen.getByText(/Mostrando os 100 contatos/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Carregar mais" }));
+    expect(await screen.findByText("Empresa C-129")).toBeInTheDocument();
+    expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, undefined, 100, 100);
+    expect(screen.getByText("Empresa C-000")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Contatos da portaria" })).getAllByRole("listitem")).toHaveLength(130);
+    expect(screen.queryByRole("button", { name: "Carregar mais" })).not.toBeInTheDocument();
+
+    mocks.db.portariaListarContatos.mockClear();
+    distribuirMudancas([{ tabela: "portaria_contatos", id: 2000, referencia: null, operacao: "U" }]);
+    await waitFor(() => expect(mocks.db.portariaListarContatos).toHaveBeenCalledWith(10, undefined, 100, 100, true));
+    expect(mocks.db.portariaListarContatos).toHaveBeenCalledWith(10, undefined, 100, 0, true);
+    expect(screen.getByText("Empresa C-129")).toBeInTheDocument();
+  });
+
+  it("contatos: mudar a busca volta à primeira página", async () => {
+    const user = userEvent.setup();
+    mocks.db.portariaListarContatos.mockResolvedValue({ itens: [contato], tem_mais: true });
+    renderizar();
+    await abrirAba(user, "Contatos (LGPD)");
+    await user.click(await screen.findByRole("button", { name: "Carregar mais" }));
+    await waitFor(() => expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, undefined, 100, 1));
+    await user.type(screen.getByLabelText("Buscar contato"), "Maria");
+    await waitFor(() => expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, "Maria", 100, 0));
+  });
+
+  it("trocar de aba com concorrente digitado e não adicionado pergunta antes de descartar", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Concorrentes");
+    await user.type(await screen.findByLabelText("Nome (opcional)"), "Gráfica Rival");
+
+    await abrirAba(user, "Contatos (LGPD)");
+    const dialogo = await screen.findByRole("alertdialog");
+    expect(dialogo).toHaveTextContent("Sair sem salvar?");
+    await user.click(within(dialogo).getByRole("button", { name: "Continuar editando" }));
+    expect(screen.getByRole("tab", { name: "Concorrentes" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Nome (opcional)")).toHaveValue("Gráfica Rival");
+
+    await abrirAba(user, "Contatos (LGPD)");
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Sair sem salvar" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Contatos (LGPD)" })).toHaveAttribute("aria-selected", "true"));
+
+    await abrirAba(user, "Concorrentes");
+    expect(await screen.findByLabelText("Nome (opcional)")).toHaveValue("");
+    expect(mocks.db.portariaAdicionarConcorrente).not.toHaveBeenCalled();
+  });
+
+  it("concorrente adicionado deixa o formulário limpo e trocar de aba não pergunta", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Concorrentes");
+    await user.type(await screen.findByLabelText("CNPJ"), "11.222.333/0001-81");
+    await user.click(screen.getByRole("button", { name: "Adicionar" }));
+    await waitFor(() => expect(screen.getByLabelText("CNPJ")).toHaveValue(""));
+    await abrirAba(user, "Contatos (LGPD)");
+    expect(await screen.findByRole("button", { name: "Excluir contato Gráfica Exemplo LTDA (LGPD)" })).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 });
 

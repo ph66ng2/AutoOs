@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SkeletonLista } from "@/components/ui/skeleton";
 import { ErroDaLista } from "@/components/portaria/Etiquetas";
 import { usePortariaConcorrentes } from "@/hooks/usePortaria";
+import { useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import { useNotification } from "@/hooks/useNotification";
 import { formatarCnpj } from "@/lib/portaria";
 import type { PortariaConcorrente } from "@/types";
@@ -21,6 +22,11 @@ export function PortariaConcorrentes({ podeEditar }: { podeEditar: boolean }) {
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [removendo, setRemovendo] = useState<PortariaConcorrente | null>(null);
   const notificacao = useNotification();
+
+  // Campos digitados e ainda não adicionados: dentro do escopo da página, só informa; trocar de
+  // aba, menu e voltar perguntam antes de descartar.
+  const sujo = podeEditar && (cnpj.trim() !== "" || nome.trim() !== "" || observacao.trim() !== "");
+  useAvisoAoSair(sujo);
 
   async function enviar(evento: FormEvent) {
     evento.preventDefault();

@@ -500,36 +500,107 @@ pub async fn portaria_remover_concorrente(empresa_id: i32, id: i32) -> Result<()
     .await;
     Ok(())
 }
+/// Página de contatos: `tem_mais` é verdadeiro quando existe ao menos um contato depois desta página.
+#[derive(Debug, Serialize)]
+pub struct PaginaContatos {
+    pub itens: Vec<PortariaContato>,
+    pub tem_mais: bool,
+}
+
 #[tauri::command]
 pub async fn portaria_listar_contatos(
     empresa_id: i32,
     busca: Option<String>,
     limite: Option<i64>,
+    offset: Option<i64>,
     segundo_plano: Option<bool>,
-) -> Result<Vec<PortariaContato>, String> {
+) -> Result<PaginaContatos, String> {
     let _ = sessao_para_leitura(segundo_plano)?;
     let p = get_pool().await.map_err(|e| e.to_string())?;
     let a = empresa_da_sessao(&p, segundo_plano).await?;
     conferir_empresa(empresa_id, a)?;
-    sqlx::query_as("SELECT id,empresa_id,cnpj,razao_social,nome_fantasia,situacao_cnpj,nome_contato,whatsapp_contato,marcacoes,verificado_em::text,criado_em::text,atualizado_em::text FROM portaria_contatos WHERE empresa_id=$1 AND ($2::text IS NULL OR concat_ws(' ',cnpj,razao_social,nome_fantasia,nome_contato,whatsapp_contato) ILIKE '%'||$2||'%') ORDER BY atualizado_em DESC LIMIT $3").bind(a).bind(busca.map(|v|v.trim().to_string()).filter(|v|!v.is_empty())).bind(limite.unwrap_or(100).clamp(1,300)).fetch_all(&p).await.map_err(erro_portaria)
+    let n = limite.unwrap_or(100).clamp(1, 300);
+    let deslocamento = offset.unwrap_or(0).max(0);
+    // Busca uma linha a mais só para saber se há próxima página.
+    let mut itens: Vec<PortariaContato> = sqlx::query_as("SELECT id,empresa_id,cnpj,razao_social,nome_fantasia,situacao_cnpj,nome_contato,whatsapp_contato,marcacoes,verificado_em::text,criado_em::text,atualizado_em::text FROM portaria_contatos WHERE empresa_id=$1 AND ($2::text IS NULL OR concat_ws(' ',cnpj,razao_social,nome_fantasia,nome_contato,whatsapp_contato) ILIKE '%'||$2||'%') ORDER BY atualizado_em DESC, id DESC LIMIT $3 OFFSET $4")
+        .bind(a)
+        .bind(busca.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+        .bind(n + 1)
+        .bind(deslocamento)
+        .fetch_all(&p)
+        .await
+        .map_err(erro_portaria)?;
+    let tem_mais = itens.len() as i64 > n;
+    itens.truncate(n as usize);
+    Ok(PaginaContatos { itens, tem_mais })
 }
-/// Exclusão LGPD: definitiva. Audita quem excluiu e o ID, nunca os dados do contato.
+
+/// Chaves de identidade do formulário copiadas para o payload das ações da fila.
+const CHAVES_IDENTIDADE_PAYLOAD: [&str; 6] = [
+    "razao_social",
+    "situacao",
+    "cnpj",
+    "nome_contato",
+    "whatsapp_contato",
+    "nome",
+];
+
+/// Exclusão LGPD: definitiva. Numa única transação apaga o contato e as cópias da identidade
+/// (nome do formulário na sessão e campos de identidade nos payloads das ações). Audita quem
+/// excluiu e o ID, nunca os dados do contato.
 #[tauri::command]
 pub async fn portaria_excluir_contato(empresa_id: i32, contato_id: i64) -> Result<(), String> {
     let perfil = require_permission(PERMISSION_DELETE_RECORDS)?;
     let p = get_pool().await.map_err(|e| e.to_string())?;
     let a = require_active_session_company_id(&p).await?;
     conferir_empresa(empresa_id, a)?;
-    let excluidos = sqlx::query("DELETE FROM portaria_contatos WHERE id=$1 AND empresa_id=$2")
+    let mut tx = p.begin().await.map_err(erro_portaria)?;
+    let chave: Option<(String,)> = sqlx::query_as(
+        "SELECT telefone_chave FROM portaria_contatos WHERE id=$1 AND empresa_id=$2 FOR UPDATE",
+    )
+    .bind(contato_id)
+    .bind(a)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(erro_portaria)?;
+    let Some((chave,)) = chave else {
+        return Err("Este contato já foi excluído ou não existe.".into());
+    };
+    // Sessões ligadas ao contato ou ao mesmo número (inclui as que já perderam o contato_id).
+    sqlx::query(
+        "UPDATE portaria_sessoes SET nome_tratamento=NULL, atualizado_em=statement_timestamp()
+         WHERE empresa_id=$1 AND (contato_id=$2 OR telefone_chave=$3) AND nome_tratamento IS NOT NULL",
+    )
+    .bind(a)
+    .bind(contato_id)
+    .bind(&chave)
+    .execute(&mut *tx)
+    .await
+    .map_err(erro_portaria)?;
+    let mut payload_limpo = String::from("ac.payload");
+    for k in CHAVES_IDENTIDADE_PAYLOAD {
+        payload_limpo.push_str(&format!(" - '{k}'"));
+    }
+    let sql = format!(
+        "UPDATE portaria_acoes ac SET payload={payload_limpo}
+         FROM portaria_sessoes s
+         WHERE s.id=ac.sessao_id AND s.empresa_id=ac.empresa_id AND s.empresa_id=$1
+           AND (s.contato_id=$2 OR s.telefone_chave=$3)"
+    );
+    sqlx::query(&sql)
+        .bind(a)
+        .bind(contato_id)
+        .bind(&chave)
+        .execute(&mut *tx)
+        .await
+        .map_err(erro_portaria)?;
+    sqlx::query("DELETE FROM portaria_contatos WHERE id=$1 AND empresa_id=$2")
         .bind(contato_id)
         .bind(a)
-        .execute(&p)
+        .execute(&mut *tx)
         .await
-        .map_err(erro_portaria)?
-        .rows_affected();
-    if excluidos == 0 {
-        return Err("Este contato já foi excluído ou não existe.".into());
-    }
+        .map_err(erro_portaria)?;
+    tx.commit().await.map_err(erro_portaria)?;
     auditar(
         "PORTARIA_CONTATO_DELETED",
         &perfil,

@@ -1412,7 +1412,7 @@ export const db = {
   portariaListarConcorrentes: (empresaId:number) => invoke<import("@/types").PortariaConcorrente[]>("portaria_listar_concorrentes", { empresaId }),
   portariaAdicionarConcorrente: (empresaId:number, cnpj:string, nome:string|null, observacao:string|null, profileId:number) => invoke<import("@/types").PortariaConcorrente>("portaria_adicionar_concorrente", { empresaId, cnpj, nome, observacao, profileId }),
   portariaRemoverConcorrente: (empresaId:number,id:number) => invoke<void>("portaria_remover_concorrente", { empresaId,id }),
-  portariaListarContatos: (empresaId:number,busca?:string,limite?:number,segundoPlano = false) => invoke<import("@/types").PortariaContato[]>("portaria_listar_contatos", { empresaId,busca:busca??null,limite:limite??null,...seSegundoPlano(segundoPlano) }),
+  portariaListarContatos: (empresaId:number,busca?:string,limite?:number,offset?:number,segundoPlano = false) => invoke<import("@/types").PaginaContatosPortaria>("portaria_listar_contatos", { empresaId,busca:busca??null,limite:limite??null,offset:offset??null,...seSegundoPlano(segundoPlano) }),
   portariaExcluirContato: (empresaId:number,contatoId:number) => invoke<void>("portaria_excluir_contato", { empresaId,contatoId }),
 };
 

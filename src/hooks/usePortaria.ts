@@ -218,17 +218,92 @@ export function usePortariaConcorrentes() {
   return { concorrentes: data, loading, error, adicionar, remover, recarregar: carregar };
 }
 
+/** Contatos por página; o backend devolve `tem_mais` quando há outra página. */
+export const PAGINA_CONTATOS = 100;
+
 export function usePortariaContatos(busca: string) {
   const { empresaId } = useSessaoPortaria();
   const termo = busca.trim();
-  const ler = useCallback(
-    (segundoPlano: boolean) => segundoPlano
-      ? db.portariaListarContatos(empresaId!, termo || undefined, undefined, true)
-      : db.portariaListarContatos(empresaId!, termo || undefined),
+  const [contatos, setContatos] = useState<PortariaContato[]>([]);
+  const [temMais, setTemMais] = useState(false);
+  const [loading, setLoading] = useState(Boolean(empresaId));
+  const [carregandoMais, setCarregandoMais] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pedido = useRef(0);
+  const carregados = useRef(0);
+
+  const lerPagina = useCallback(
+    (offset: number, segundoPlano: boolean) => segundoPlano
+      ? db.portariaListarContatos(empresaId!, termo || undefined, PAGINA_CONTATOS, offset, true)
+      : db.portariaListarContatos(empresaId!, termo || undefined, PAGINA_CONTATOS, offset),
     [empresaId, termo],
   );
-  const { data, loading, error, carregar } = useLeitura<PortariaContato[]>(empresaId ? ler : null, []);
+
+  /**
+   * Recarga normal (abertura, busca, Recarregar) volta à primeira página. Recarga silenciosa
+   * (depois de uma exclusão ou ao vivo) relê as páginas já abertas, para a lista não encolher.
+   */
+  const carregar = useCallback(async (opcoes?: OpcoesLeitura) => {
+    const meu = ++pedido.current;
+    if (!empresaId) {
+      setLoading(false);
+      return;
+    }
+    const segundoPlano = Boolean(opcoes?.segundoPlano);
+    const manterPaginas = Boolean(opcoes?.silencioso) || segundoPlano;
+    const ate = manterPaginas ? Math.max(PAGINA_CONTATOS, carregados.current) : PAGINA_CONTATOS;
+    if (!manterPaginas) setLoading(true);
+    try {
+      const lidos: PortariaContato[] = [];
+      let mais = false;
+      for (let offset = 0; offset < ate; offset += PAGINA_CONTATOS) {
+        const pagina = await lerPagina(offset, segundoPlano);
+        if (meu !== pedido.current) return;
+        lidos.push(...pagina.itens);
+        mais = pagina.tem_mais;
+        if (!mais) break;
+      }
+      carregados.current = lidos.length;
+      setContatos(lidos);
+      setTemMais(mais);
+      setError(null);
+    } catch (cause) {
+      if (meu !== pedido.current) return;
+      // Recarga automática que falhou (sessão bloqueada, rede): a lista fica como estava.
+      if (!segundoPlano) setError(mensagem(cause));
+    } finally {
+      if (meu === pedido.current) {
+        setLoading(false);
+        setCarregandoMais(false);
+      }
+    }
+  }, [empresaId, lerPagina]);
+
+  useEffect(() => {
+    void carregar();
+  }, [carregar]);
   useRecargaAoVivo(Boolean(empresaId), carregar);
+
+  /** Próxima página. Uma recarga que começar no meio vence e descarta esta resposta. */
+  const carregarMais = useCallback(async () => {
+    if (!empresaId) return;
+    const meu = ++pedido.current;
+    setCarregandoMais(true);
+    try {
+      const pagina = await lerPagina(carregados.current, false);
+      if (meu !== pedido.current) return;
+      // O deslocamento conta posições no banco, não linhas na tela.
+      carregados.current += pagina.itens.length;
+      setContatos((atuais) => {
+        // Um contato atualizado sobe para o topo e empurra a lista: o primeiro da página seguinte pode repetir.
+        const vistos = new Set(atuais.map((c) => c.id));
+        return [...atuais, ...pagina.itens.filter((c) => !vistos.has(c.id))];
+      });
+      setTemMais(pagina.tem_mais);
+    } finally {
+      if (meu === pedido.current) setCarregandoMais(false);
+    }
+  }, [empresaId, lerPagina]);
 
   const excluir = useCallback(async (contatoId: number) => {
     if (!empresaId) throw new Error("Acesso sensível bloqueado. Informe o PIN para continuar.");
@@ -236,7 +311,7 @@ export function usePortariaContatos(busca: string) {
     await carregar({ silencioso: true });
   }, [carregar, empresaId]);
 
-  return { contatos: data, loading, error, excluir, recarregar: carregar };
+  return { contatos, loading, error, temMais, carregandoMais, carregarMais, excluir, recarregar: carregar };
 }
 
 export function usePortariaConfig() {
