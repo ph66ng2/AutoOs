@@ -1,0 +1,113 @@
+{
+  "version": "6.0",
+  "screens": [
+    {
+      "id": "EMPRESA",
+      "title": "Identificação",
+      "data": {
+        "whatsapp_padrao": {
+          "type": "string",
+          "__example__": "5571988887777"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Para direcionar o seu atendimento, informe os dados da empresa. Um de nossos atendentes dará continuidade à conversa."
+          },
+          {
+            "type": "TextInput",
+            "name": "cnpj",
+            "label": "CNPJ da empresa",
+            "helper-text": "Somente números, 14 dígitos.",
+            "input-type": "number",
+            "max-chars": 18,
+            "required": false
+          },
+          {
+            "type": "OptIn",
+            "name": "sem_cnpj",
+            "label": "Não possuo CNPJ (pessoa física)"
+          },
+          {
+            "type": "Footer",
+            "label": "Continuar",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "CONTATO"
+              },
+              "payload": {
+                "cnpj": "${form.cnpj}",
+                "sem_cnpj": "${form.sem_cnpj}",
+                "whatsapp_padrao": "${data.whatsapp_padrao}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "CONTATO",
+      "title": "Contato",
+      "terminal": true,
+      "data": {
+        "cnpj": {
+          "type": "string",
+          "__example__": "00000000000000"
+        },
+        "sem_cnpj": {
+          "type": "boolean",
+          "__example__": false
+        },
+        "whatsapp_padrao": {
+          "type": "string",
+          "__example__": "5571988887777"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextInput",
+            "name": "nome_contato",
+            "label": "Nome do contato",
+            "input-type": "text",
+            "max-chars": 80,
+            "required": true
+          },
+          {
+            "type": "TextInput",
+            "name": "whatsapp_contato",
+            "label": "WhatsApp do contato",
+            "helper-text": "Já preenchido com o seu número. Altere se o contato for outra pessoa.",
+            "input-type": "phone",
+            "init-value": "${data.whatsapp_padrao}",
+            "max-chars": 20,
+            "required": true
+          },
+          {
+            "type": "TextCaption",
+            "text": "Os dados informados serão usados apenas para o atendimento pela empresa responsável."
+          },
+          {
+            "type": "Footer",
+            "label": "Enviar",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "cnpj": "${data.cnpj}",
+                "sem_cnpj": "${data.sem_cnpj}",
+                "nome_contato": "${form.nome_contato}",
+                "whatsapp_contato": "${form.whatsapp_contato}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
