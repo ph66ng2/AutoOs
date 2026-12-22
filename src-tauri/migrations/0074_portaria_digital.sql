@@ -282,7 +282,8 @@ CREATE TABLE IF NOT EXISTS portaria_acoes (
     concluida_em TIMESTAMPTZ,
     CONSTRAINT chk_portaria_acoes_tipo CHECK (tipo IN (
         'SAUDACAO_FLOW', 'LEMBRETE', 'REENVIAR_FLOW', 'CONSULTAR_CNPJ', 'CONFIRMAR_EMPRESA',
-        'REPETIR_CONFIRMACAO', 'MENU_ASSUNTO', 'REPETIR_MENU', 'PASSAGEM', 'AVISO_FORA_HORARIO')),
+        'REPETIR_CONFIRMACAO', 'MENU_ASSUNTO', 'REPETIR_MENU', 'PASSAGEM', 'AVISO_FORA_HORARIO',
+        'CARTAO_CONTATO')),
     CONSTRAINT chk_portaria_acoes_estado CHECK (estado IN (
         'PENDENTE', 'ENVIANDO', 'ENVIADA', 'CANCELADA', 'FALHOU', 'INCERTA')),
     CONSTRAINT chk_portaria_acoes_wamid CHECK (wamid IS NULL OR char_length(wamid) BETWEEN 1 AND 200),
@@ -300,6 +301,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_portaria_acoes_wamid ON portaria_acoes (wam
 CREATE INDEX IF NOT EXISTS idx_portaria_acoes_criada ON portaria_acoes (criada_em);
 ALTER TABLE public.portaria_acoes
     ADD COLUMN IF NOT EXISTS eco_cancelamento_wamid TEXT;
+ALTER TABLE public.portaria_acoes DROP CONSTRAINT IF EXISTS chk_portaria_acoes_tipo;
+ALTER TABLE public.portaria_acoes ADD CONSTRAINT chk_portaria_acoes_tipo CHECK (tipo IN (
+    'SAUDACAO_FLOW', 'LEMBRETE', 'REENVIAR_FLOW', 'CONSULTAR_CNPJ', 'CONFIRMAR_EMPRESA',
+    'REPETIR_CONFIRMACAO', 'MENU_ASSUNTO', 'REPETIR_MENU', 'PASSAGEM', 'AVISO_FORA_HORARIO',
+    'CARTAO_CONTATO'));
 
 -- ─── Cache de consulta de CNPJ (dado público da Receita; vale 30 dias) ──────
 CREATE TABLE IF NOT EXISTS portaria_cnpj_cache (
@@ -524,7 +530,7 @@ AS $$
         WHEN p_tipo IN ('SAUDACAO_FLOW', 'LEMBRETE', 'REENVIAR_FLOW') THEN p_estado = 'AGUARDANDO_FORMULARIO'
         WHEN p_tipo IN ('CONSULTAR_CNPJ', 'CONFIRMAR_EMPRESA', 'REPETIR_CONFIRMACAO') THEN p_estado = 'AGUARDANDO_CONFIRMACAO'
         WHEN p_tipo IN ('MENU_ASSUNTO', 'REPETIR_MENU') THEN p_estado = 'AGUARDANDO_ASSUNTO'
-        WHEN p_tipo IN ('PASSAGEM', 'AVISO_FORA_HORARIO') THEN p_estado = 'ENCAMINHADA'
+        WHEN p_tipo IN ('PASSAGEM', 'AVISO_FORA_HORARIO', 'CARTAO_CONTATO') THEN p_estado = 'ENCAMINHADA'
         ELSE FALSE
     END
 $$;
@@ -1613,7 +1619,14 @@ BEGIN
         RETURN QUERY SELECT 'TOKEN_INVALIDO'::TEXT, v_sessao, NULL::TEXT;
         RETURN;
     END IF;
-    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' AND EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO') THEN
+    -- Mesma checagem do botão: na sessão ou, numa sessão substituta humana só por eco ainda
+    -- não confirmado (estado_antes_eco), em outra sessão da mesma conversa.
+    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO'
+       AND EXISTS (SELECT 1 FROM public.portaria_acoes a JOIN public.portaria_sessoes sa ON sa.id = a.sessao_id
+                   WHERE a.estado = 'ENVIANDO'
+                     AND (a.sessao_id = v_sessao
+                          OR (sa.empresa_id = v_cfg.empresa_id AND sa.telefone_chave = v_chave
+                              AND v_s.estado_antes_eco IS NOT NULL))) THEN
         INSERT INTO public.portaria_entradas_pendentes_eco
             (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento, flow_token_hash)
         VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
@@ -2225,6 +2238,15 @@ BEGIN
         )
         SELECT COALESCE(array_agg(DISTINCT r.sessao_id) FILTER (WHERE r.sessao_id <> v_a.sessao_id), '{}')
         INTO v_substitutas FROM reclassificados r;
+    END IF;
+    -- Cartão de contato da PASSAGEM: vira ação própria, reservada depois desta conclusão.
+    -- Assim a reserva refaz as checagens de silêncio e não envia o cartão se a equipe
+    -- assumiu a conversa enquanto o texto da PASSAGEM estava sendo enviado.
+    IF v_a.tipo = 'PASSAGEM' AND p_estado = 'ENVIADA'
+       AND COALESCE(v_a.payload ->> 'whatsapp_encaminhamento_telefone', '') ~ '^[0-9]{10,15}$'
+       AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes c
+                       WHERE c.sessao_id = v_a.sessao_id AND c.tipo = 'CARTAO_CONTATO' AND c.id > v_a.id) THEN
+        PERFORM public.portaria_enfileirar(v_a.sessao_id, 'CARTAO_CONTATO', v_a.payload);
     END IF;
     -- Reconciliação do silêncio provisório: roda em qualquer conclusão de mensagem
     -- (ENVIADA, FALHOU ou INCERTA), não só na ENVIADA; o buffer só é apagado depois.
