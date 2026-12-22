@@ -76,6 +76,19 @@ describe("página do Embedded Signup", () => {
     expect(SEGREDO.test(html)).toBe(false);
     expect(EMOJI.test(html)).toBe(false);
   });
+
+  it("não fixa a marca da empresa e só habilita FB.login depois de preparar o SDK", () => {
+    expect(html).not.toMatch(/BMI\s*TAG/i);
+    expect(html).toContain('id="iniciar" type="button" disabled');
+    expect(html).toContain('id="preparar"');
+    expect(html).toContain('$("iniciar").disabled = false');
+    expect(html).toContain('if (!sdkCarregado || !window.FB)');
+    expect(html).toMatch(/if \(!sdkCarregado \|\| !window\.FB\)[\s\S]*?window\.FB\.login\(/);
+    const handlerConectar = html.split('$("iniciar").addEventListener("click", function () {')[1];
+    expect(handlerConectar).toBeDefined();
+    expect(handlerConectar).not.toContain("carregarSdk(");
+    expect(handlerConectar).toContain("window.FB.login(");
+  });
 });
 
 describe("scripts/portaria-assinar-webhook.mjs", () => {

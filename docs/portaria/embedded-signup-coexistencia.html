@@ -21,7 +21,7 @@
 </head>
 <body>
   <h1>Portaria digital: ativação do número em coexistência</h1>
-  <p class="nota">Página de uso interno da BMI TAG, para quem administra o app da Meta. Embedded Signup v4 com <code>whatsapp_business_app_onboarding</code>. Nada é gravado nesta página e nenhum segredo do app é usado aqui: o código recebido é trocado por token no servidor.</p>
+  <p class="nota">Página de ativação do número de suporte da sua empresa. Embedded Signup v4 com <code>whatsapp_business_app_onboarding</code>. Nada é gravado nesta página e nenhum segredo do app é usado aqui: o código recebido é trocado por token no servidor.</p>
 
   <label for="app-id">ID do app da Meta (app_id)</label>
   <input id="app-id" autocomplete="off" inputmode="numeric" placeholder="somente dígitos">
@@ -32,7 +32,8 @@
   <label for="versao">Versão da Graph API</label>
   <input id="versao" value="v21.0" autocomplete="off">
 
-  <button id="iniciar" type="button">Conectar o número do suporte</button>
+  <button id="preparar" type="button">Preparar SDK</button>
+  <button id="iniciar" type="button" disabled>Conectar o número do suporte</button>
   <p id="estado" role="status"></p>
 
   <dl id="resultado" hidden>
@@ -49,6 +50,9 @@
       var $ = function (id) { return document.getElementById(id); };
       var estado = $("estado");
       var sdkCarregado = false;
+      var sdkCarregando = false;
+      var sdkAppId = "";
+      var sdkVersao = "";
       var codigo = null;
       var ids = null;
 
@@ -81,21 +85,43 @@
         }
       });
 
-      function carregarSdk(appId, versao) {
+      function carregarSdk() {
         return new Promise(function (resolve, reject) {
           if (sdkCarregado) { resolve(); return; }
+          if (sdkCarregando) { reject(new Error("sdk")); return; }
+          sdkCarregando = true;
           window.fbAsyncInit = function () {
-            window.FB.init({ appId: appId, autoLogAppEvents: false, xfbml: false, version: versao });
             sdkCarregado = true;
             resolve();
           };
           var s = document.createElement("script");
           s.async = true; s.defer = true; s.crossOrigin = "anonymous";
           s.src = "https://connect.facebook.net/pt_BR/sdk.js";
-          s.onerror = function () { reject(new Error("sdk")); };
+          s.onerror = function () { sdkCarregando = false; reject(new Error("sdk")); };
           document.head.appendChild(s);
         });
       }
+
+      $("preparar").addEventListener("click", function () {
+        var appId = $("app-id").value.trim();
+        var versao = $("versao").value.trim();
+        if (!/^[0-9]{5,25}$/.test(appId) || !/^v[0-9]{1,2}\.[0-9]$/.test(versao)) {
+          avisar("Preencha app_id e uma versão válida (exemplo: v21.0).");
+          return;
+        }
+        $("preparar").disabled = true;
+        avisar("Carregando o SDK da Meta...");
+        carregarSdk().then(function () {
+          window.FB.init({ appId: appId, autoLogAppEvents: false, xfbml: false, version: versao });
+          sdkAppId = appId;
+          sdkVersao = versao;
+          $("iniciar").disabled = false;
+          avisar("SDK pronto. Agora conecte o número do suporte.");
+        }).catch(function () {
+          $("preparar").disabled = false;
+          avisar("Não foi possível carregar o SDK da Meta.");
+        });
+      });
 
       $("iniciar").addEventListener("click", function () {
         var appId = $("app-id").value.trim();
@@ -107,9 +133,17 @@
         }
         codigo = null; ids = null;
         $("resultado").hidden = true; $("orientacao").hidden = true;
+        if (!sdkCarregado || !window.FB) {
+          avisar("Prepare o SDK antes de conectar.");
+          return;
+        }
+        if (appId !== sdkAppId || versao !== sdkVersao) {
+          $("iniciar").disabled = true;
+          avisar("Os dados do app ou a versão mudaram. Prepare o SDK novamente.");
+          return;
+        }
         avisar("Abrindo o fluxo da Meta...");
-        carregarSdk(appId, versao).then(function () {
-          window.FB.login(function (resposta) {
+        window.FB.login(function (resposta) {
             if (resposta && resposta.authResponse && resposta.authResponse.code) {
               codigo = resposta.authResponse.code;
               avisar("Código recebido. Aguardando o fim do fluxo...");
@@ -117,14 +151,11 @@
             } else {
               avisar("Login cancelado ou não autorizado.");
             }
-          }, {
+        }, {
             config_id: configId,
             response_type: "code",
             override_default_response_type: true,
             extras: { setup: {}, featureType: "whatsapp_business_app_onboarding", sessionInfoVersion: "3" }
-          });
-        }).catch(function () {
-          avisar("Não foi possível carregar o SDK da Meta.");
         });
       });
     })();
