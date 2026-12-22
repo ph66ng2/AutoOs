@@ -3,6 +3,13 @@ import { buildPortariaMessage } from "../_shared/portaria-textos.ts";
 
 type Env = (name: string) => string | undefined;
 type Rpc = (name: string, args: Record<string, unknown>) => Promise<{ ok: boolean; data?: any }>;
+async function concluirComRetry(rpc: Rpc, args: Record<string, unknown>): Promise<boolean> {
+  for (let tentativa = 0; tentativa < 3; tentativa++) {
+    if ((await rpc("portaria_concluir_acao", args)).ok) return true;
+    if (tentativa < 2) await new Promise((resolve) => setTimeout(resolve, 50 * (tentativa + 1)));
+  }
+  return false;
+}
 const json = (body: Record<string, unknown>, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
 async function equalSecret(a: string | null, b: string): Promise<boolean> {
@@ -63,8 +70,9 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
       const data = await response.json().catch(() => null); const wamid = response.ok ? idFrom(data) : null;
       const state = response.ok && wamid ? "ENVIADA" : response.ok ? "INCERTA" : "FALHOU";
-      await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: state, p_wamid: wamid, p_erro: state === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${response.status}).` });
-      result[state === "ENVIADA" ? "enviadas" : state === "FALHOU" ? "falhas" : "incertas"]++;
+      const persisted = await concluirComRetry(rpc, { p_acao: action.acao_id, p_estado: state, p_wamid: wamid, p_erro: state === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${response.status}).` });
+      if (!persisted) result.falhas++;
+      else result[state === "ENVIADA" ? "enviadas" : state === "FALHOU" ? "falhas" : "incertas"]++;
     } catch {
       await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "INCERTA", p_wamid: null, p_erro: "O provedor não confirmou o envio; a mensagem pode ter sido enviada." }); result.incertas++;
     }

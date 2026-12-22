@@ -8,13 +8,14 @@ let actions: any[];
 let rpcCalls: Array<{ name: string; args: any }>;
 let outbound: any[];
 let failRegister = false;
+let concluirFailsRemaining = 0;
 let reply: (url: string) => Response | Promise<Response>;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const action = (tipo: string, payload: any = {}) => ({ acao_id: 5, sessao_id: 9, tipo, destino: "5571999990000", phone_number_id: "12345", flow_id: "67890", flow_token: "pt-token-secret", protocolo: "PT-261222-001", payload });
 
 beforeAll(() => vi.stubGlobal("crypto", globalThis.crypto));
 beforeEach(() => {
-  actions = []; rpcCalls = []; outbound = []; failRegister = false;
+  actions = []; rpcCalls = []; outbound = []; failRegister = false; concluirFailsRemaining = 0;
   Object.assign(envData, { PORTARIA_CRON_SECRET: SECRET, SUPABASE_SERVICE_ROLE_KEY: "service-role-test", WHATSAPP_ACCESS_TOKEN: "", WHATSAPP_PORTARIA_ACCESS_TOKEN: "wa-secret-token" });
   reply = (url) => url.includes("graph.facebook.com") ? json({ messages: [{ id: "wamid.test" }] }) : json({});
 });
@@ -27,6 +28,7 @@ function fetchMock(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     if (name === "portaria_reservar_acoes") return Promise.resolve(json(actions.splice(0, args.p_limite)));
     if (name === "portaria_cnpj_cache_obter") return Promise.resolve(json([]));
     if (name === "portaria_registrar_consulta_cnpj" && failRegister) return Promise.resolve(json({}, 500));
+    if (name === "portaria_concluir_acao" && concluirFailsRemaining > 0) { concluirFailsRemaining--; return Promise.resolve(json({}, 500)); }
     return Promise.resolve(json("CONCLUIDA"));
   }
   outbound.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null, headers: new Headers(init?.headers) });
@@ -57,6 +59,20 @@ describe("portaria-whatsapp", () => {
     actions = [action(tipo)]; await run();
     expect(outbound[0].body.interactive.action).toMatchObject({ name: "flow", parameters: { flow_id: "67890", flow_token: "pt-token-secret", flow_cta: "Preencher identificação", flow_action: "navigate" } });
     expect(concluded()[0]).toMatchObject({ p_estado: "ENVIADA", p_wamid: "wamid.test" });
+  });
+  it("repete a gravação de conclusão sem reenviar à Meta", async () => {
+    actions = [action("LEMBRETE")]; concluirFailsRemaining = 1;
+    await run();
+    expect(outbound).toHaveLength(1);
+    expect(concluded()).toHaveLength(2);
+    expect(concluded().every((args) => args.p_wamid === "wamid.test" && args.p_estado === "ENVIADA")).toBe(true);
+  });
+  it("contabiliza falha quando todas as tentativas de conclusão falham", async () => {
+    actions = [action("LEMBRETE")]; concluirFailsRemaining = 3;
+    const { body } = await run();
+    expect(outbound).toHaveLength(1);
+    expect(concluded()).toHaveLength(3);
+    expect(body).toMatchObject({ enviadas: 0, falhas: 1 });
   });
   it("envia lembrete com Flow interativo quando há ID e token", async () => {
     actions = [action("LEMBRETE")]; await run();
