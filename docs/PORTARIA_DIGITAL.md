@@ -2,7 +2,7 @@
 
 Bot de triagem no número do suporte, que fica em coexistência com o app WhatsApp Business: identifica quem escreve, pergunta o assunto e passa a conversa para a pessoa certa, com alerta no sino. Quando alguém da equipe responde pelo app ou pelo WhatsApp Web, o bot se cala.
 
-Esta parte começou pelo banco (PR 1), seguida pelo webhook (PR 2) e pelo motor de envio (PR 3). A tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
+Esta parte começou pelo banco (PR 1), seguida pelo webhook (PR 2) e pelo motor de envio (PR 3). Os artefatos de ativação na Meta (PR 5) estão descritos em "Ativação (PR 5)" abaixo; a tela no AutoOS (PR 4) vem à parte. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
 
 ## Tabelas
 
@@ -112,6 +112,14 @@ Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi re
 Cada rodada expira sessões, reserva até 10 ações (configurável no JSON `limite`, máximo 50) e processa as reservas em sequência. `limpar_retencao: true` pede a limpeza de retenção nessa rodada. Consultas CNPJ usam o cache de 30 dias, BrasilAPI e ReceitaWS como fallback; os resultados são registrados pelas RPCs próprias. Mensagens são montadas em `supabase/functions/_shared/portaria-textos.ts` sem emojis. Falhas HTTP são concluídas como `FALHOU`; falhas de rede durante o envio ficam `INCERTA` para não duplicar uma mensagem possivelmente enviada. O JSON de resposta contém apenas contadores, sem números ou tokens.
 
 O deploy fica fora da seleção automática do workflow. A função só é publicada quando o nome `portaria-whatsapp` é pedido no disparo manual, depois das migrations necessárias. O teste `src/public-status/portaria-whatsapp-function.test.ts` cobre autorização, fila, textos, consultas e estados de envio.
+
+## Ativação (PR 5)
+
+Artefatos versionados, sem nada publicado na Meta nem em produção. O passo a passo, a ordem de publicação, o rollback e o agendamento estão em `docs/PORTARIA_DIGITAL_ATIVACAO.md`.
+
+- `docs/portaria/flow-triagem-bmi.json`: Flow estático (versão 6.0) com os campos `cnpj`, `sem_cnpj`, `nome_contato` e `whatsapp_contato`, que `portaria_registrar_resposta_flow` lê.
+- `docs/portaria/embedded-signup-coexistencia.html`: Embedded Signup v4 (`whatsapp_business_app_onboarding`, `sessionInfoVersion` 3); mostra `waba_id`, `phone_number_id` e `code`, sem segredo no navegador.
+- `scripts/portaria-assinar-webhook.mjs`: assina `messages`, `smb_message_echoes` e `account_update` (`--dry-run` é o padrão; `--executar` chama a Graph API).
 
 ## LGPD e retenção
 
