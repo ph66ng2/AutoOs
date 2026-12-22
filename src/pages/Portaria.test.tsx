@@ -1,0 +1,308 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import type { PortariaAssunto, PortariaConcorrente, PortariaConfig, PortariaContato, PortariaSessaoResumo, SensitivePermission } from "@/types";
+import { diasParaHorario, horarioParaDias, validarHorario } from "@/lib/portaria";
+
+const mocks = vi.hoisted(() => ({
+  db: {
+    portariaListarSessoes: vi.fn(),
+    portariaEncerrarAtendimento: vi.fn(),
+    portariaListarAssuntos: vi.fn(),
+    portariaSalvarAssunto: vi.fn(),
+    portariaListarConcorrentes: vi.fn(),
+    portariaAdicionarConcorrente: vi.fn(),
+    portariaRemoverConcorrente: vi.fn(),
+    portariaListarContatos: vi.fn(),
+    portariaExcluirContato: vi.fn(),
+    portariaObterConfig: vi.fn(),
+    portariaSalvarConfig: vi.fn(),
+  },
+  permissoes: [] as SensitivePermission[],
+  ensure: vi.fn(),
+  sucesso: vi.fn(),
+  erro: vi.fn(),
+  status: { unlocked: true, active_profile_id: 5, active_empresa_id: 10 },
+}));
+vi.mock("@/lib/db", () => ({ db: mocks.db }));
+vi.mock("@/hooks/useSensitiveAccess", () => ({
+  useSensitiveAccess: () => ({
+    status: mocks.status,
+    ensureSensitiveAccess: mocks.ensure,
+    hasPermission: (p: SensitivePermission) => mocks.permissoes.includes(p),
+  }),
+}));
+vi.mock("@/hooks/useNotification", () => ({
+  useNotification: () => ({ success: mocks.sucesso, error: mocks.erro, warning: vi.fn(), info: vi.fn() }),
+}));
+
+import Portaria from "./Portaria";
+
+const sessao: PortariaSessaoResumo = {
+  id: 41, empresaId: 10, protocolo: "PT-261222-001", estado: "ENCAMINHADA", telefoneWa: "5571988887777",
+  nomePerfil: "Fulano", cnpj: "11222333000181", razaoSocial: "Gráfica Exemplo LTDA", nomeContato: "Maria",
+  whatsappContato: "5571988887777", situacaoCnpj: "ATIVA", assuntoCodigo: "ORCAMENTO", responsaveis: ["Aline"],
+  marcacoes: ["SEM_CNPJ", "CONCORRENTE"], reconhecidoAutoos: false, ultimaEntradaEm: "2026-12-22 10:15:00-03",
+  encaminhadaEm: "2026-12-22 10:16:00-03", pendentes: 0,
+};
+const encerrada: PortariaSessaoResumo = { ...sessao, id: 42, protocolo: "PT-261221-004", estado: "ENCERRADA", marcacoes: ["FORMULARIO_ABANDONADO"] };
+
+const assunto: PortariaAssunto = {
+  id: 6, empresaId: 10, codigo: "PROJETOS", rotulo: "Projetos", descricao: "RFID e coletor de dados",
+  responsaveis: ["Medeiros"], ordem: 6, ativo: true,
+};
+const concorrente: PortariaConcorrente = { id: 3, empresaId: 10, cnpj: "11444777000161", nome: "Rival SA", observacao: null, criadoEm: "2026-12-01 09:00:00-03" };
+const contato: PortariaContato = {
+  id: 77, empresaId: 10, cnpj: "11222333000181", razaoSocial: "Gráfica Exemplo LTDA", nomeFantasia: null, situacaoCnpj: "ATIVA",
+  nomeContato: "Maria", whatsappContato: "5571988887777", marcacoes: [], verificadoEm: null,
+  criadoEm: "2026-12-20 10:00:00-03", atualizadoEm: "2026-12-22 10:00:00-03",
+};
+const config: PortariaConfig = {
+  empresaId: 10, phoneNumberId: "123456", wabaId: "999", flowId: null, ativa: false, modoObservacao: true,
+  fuso: "America/Bahia", horario: { seg_sex: [["08:00", "12:00"], ["13:00", "17:00"]] }, feriados: ["2026-12-25"],
+  atrasoPrimeiraRespostaS: 20, sessaoExpiraHoras: 24, lembreteAposMin: 30, retencaoMeses: 12,
+  criadoEm: "2026-12-01 09:00:00-03", atualizadoEm: "2026-12-01 09:00:00-03",
+};
+
+function renderizar() {
+  return render(<MemoryRouter><Portaria /></MemoryRouter>);
+}
+
+async function abrirAba(user: ReturnType<typeof userEvent.setup>, nome: string) {
+  await user.click(screen.getByRole("tab", { name: nome }));
+}
+
+beforeAll(() => {
+  HTMLElement.prototype.hasPointerCapture = () => false;
+  HTMLElement.prototype.scrollIntoView = () => undefined;
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  sessionStorage.clear();
+  mocks.permissoes = ["COMMUNICATION_SETTINGS", "DELETE_RECORDS"];
+  mocks.status = { unlocked: true, active_profile_id: 5, active_empresa_id: 10 };
+  mocks.ensure.mockResolvedValue(true);
+  mocks.db.portariaListarSessoes.mockResolvedValue([sessao, encerrada]);
+  mocks.db.portariaEncerrarAtendimento.mockResolvedValue("ENCERRADA");
+  mocks.db.portariaListarAssuntos.mockResolvedValue([assunto]);
+  mocks.db.portariaSalvarAssunto.mockImplementation(async (input) => ({ id: 6, ...input }));
+  mocks.db.portariaListarConcorrentes.mockResolvedValue([concorrente]);
+  mocks.db.portariaAdicionarConcorrente.mockResolvedValue({ ...concorrente, id: 4 });
+  mocks.db.portariaRemoverConcorrente.mockResolvedValue(undefined);
+  mocks.db.portariaListarContatos.mockResolvedValue([contato]);
+  mocks.db.portariaExcluirContato.mockResolvedValue(undefined);
+  mocks.db.portariaObterConfig.mockResolvedValue(config);
+  mocks.db.portariaSalvarConfig.mockImplementation(async (input) => ({ ...config, ...input }));
+});
+
+describe("Portaria Digital", () => {
+  it("mostra as cinco abas e abre em Atendimentos", async () => {
+    renderizar();
+    for (const nome of ["Atendimentos", "Assuntos e responsáveis", "Concorrentes", "Contatos (LGPD)", "Configuração e feriados"]) {
+      expect(screen.getByRole("tab", { name: nome })).toBeInTheDocument();
+    }
+    expect(await screen.findByText("PT-261222-001")).toBeInTheDocument();
+    expect(mocks.db.portariaListarSessoes).toHaveBeenCalledWith(10, undefined, undefined);
+  });
+
+  it("lista sessões com estado, empresa, assunto e marcações (concorrente primeiro)", async () => {
+    renderizar();
+    const linha = (await screen.findByText("PT-261222-001")).closest("tr")!;
+    expect(within(linha).getByText("Encaminhada")).toBeInTheDocument();
+    expect(linha).toHaveTextContent("Gráfica Exemplo LTDA");
+    expect(linha).toHaveTextContent("11.222.333/0001-81");
+    expect(linha).toHaveTextContent("ORCAMENTO");
+    expect(linha).toHaveTextContent("→ Aline");
+    const marcacoes = within(within(linha).getByRole("list", { name: "Marcações" })).getAllByRole("listitem");
+    expect(marcacoes.map((m) => m.textContent)).toEqual(["Concorrente", "Sem CNPJ"]);
+    expect(within(marcacoes[0]).getByText("Concorrente").className).toContain("status-bad");
+    const fechada = screen.getByText("PT-261221-004").closest("tr")!;
+    expect(within(fechada).getByText("Formulário abandonado")).toBeInTheDocument();
+    expect(within(fechada).queryByRole("button", { name: /Encerrar/ })).not.toBeInTheDocument();
+  });
+
+  it("filtra por estado", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("PT-261222-001");
+    await user.click(screen.getByRole("button", { name: "Atendimento humano" }));
+    await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, "EM_ATENDIMENTO_HUMANO", undefined));
+    expect(screen.getByRole("button", { name: "Atendimento humano" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("encerra o atendimento depois da confirmação e recarrega a lista", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await user.click(await screen.findByRole("button", { name: "Encerrar atendimento PT-261222-001" }));
+    const dialogo = await screen.findByRole("alertdialog");
+    expect(dialogo).toHaveTextContent("Encerrar o atendimento PT-261222-001?");
+    await user.click(within(dialogo).getByRole("button", { name: "Encerrar atendimento" }));
+    await waitFor(() => expect(mocks.db.portariaEncerrarAtendimento).toHaveBeenCalledWith(10, 41, 5));
+    await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenCalledTimes(2));
+    expect(mocks.sucesso).toHaveBeenCalledWith("Portaria", expect.stringContaining("PT-261222-001"), "Encerrar atendimento");
+  });
+
+  it("mostra o erro do backend ao falhar o encerramento", async () => {
+    const user = userEvent.setup();
+    mocks.db.portariaEncerrarAtendimento.mockRejectedValue(new Error("Sessão já encerrada"));
+    renderizar();
+    await user.click(await screen.findByRole("button", { name: "Encerrar atendimento PT-261222-001" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Encerrar atendimento" }));
+    await waitFor(() => expect(mocks.erro).toHaveBeenCalledWith("Portaria", "Encerrar atendimento", expect.any(Error)));
+  });
+
+  it("edita um assunto com limite de 24 caracteres no rótulo", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Assuntos e responsáveis");
+    await user.click(await screen.findByRole("button", { name: "Editar assunto Projetos" }));
+    const rotulo = screen.getByLabelText("Rótulo");
+    await user.clear(rotulo);
+    await user.type(rotulo, "Projetos especiais RFID longos");
+    expect(screen.getByRole("button", { name: "Salvar" })).toBeDisabled();
+    expect(screen.getByText("30/24")).toBeInTheDocument();
+    await user.clear(rotulo);
+    await user.type(rotulo, "Projetos RFID");
+    const responsaveis = screen.getByLabelText("Responsáveis");
+    await user.clear(responsaveis);
+    await user.type(responsaveis, "Medeiros, Ivan, medeiros");
+    await user.click(screen.getByRole("switch", { name: "Mostrar no menu" }));
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.db.portariaSalvarAssunto).toHaveBeenCalledWith({
+      empresaId: 10, codigo: "PROJETOS", rotulo: "Projetos RFID", descricao: "RFID e coletor de dados",
+      responsaveis: ["Medeiros", "Ivan"], ordem: 6, ativo: false,
+    }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("sem permissão de comunicação, assuntos ficam só para leitura", async () => {
+    const user = userEvent.setup();
+    mocks.permissoes = [];
+    renderizar();
+    await abrirAba(user, "Assuntos e responsáveis");
+    expect(await screen.findByText("Projetos")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Editar assunto/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Configurar comunicação externa/)).toBeInTheDocument();
+  });
+
+  it("adiciona e remove concorrente", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Concorrentes");
+    expect(await screen.findByText("Rival SA")).toBeInTheDocument();
+    expect(screen.getByText(/O cliente nunca é avisado/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("CNPJ"), "11.222.333/0001-81");
+    await user.type(screen.getByLabelText("Nome (opcional)"), "Outra Gráfica");
+    await user.click(screen.getByRole("button", { name: "Adicionar" }));
+    await waitFor(() => expect(mocks.db.portariaAdicionarConcorrente).toHaveBeenCalledWith(10, "11.222.333/0001-81", "Outra Gráfica", null, 5));
+    await waitFor(() => expect(screen.getByLabelText("CNPJ")).toHaveValue(""));
+
+    await user.click(screen.getByRole("button", { name: "Remover concorrente 11.444.777/0001-61" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remover" }));
+    await waitFor(() => expect(mocks.db.portariaRemoverConcorrente).toHaveBeenCalledWith(10, 3));
+  });
+
+  it("recusa CNPJ incompleto sem chamar o backend", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Concorrentes");
+    await user.type(await screen.findByLabelText("CNPJ"), "1234");
+    await user.click(screen.getByRole("button", { name: "Adicionar" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("14 dígitos");
+    expect(mocks.db.portariaAdicionarConcorrente).not.toHaveBeenCalled();
+  });
+
+  it("exclui contato (LGPD) com PIN e confirmação explícita", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Contatos (LGPD)");
+    await user.click(await screen.findByRole("button", { name: "Excluir contato Gráfica Exemplo LTDA (LGPD)" }));
+    expect(mocks.ensure).toHaveBeenCalledWith(expect.objectContaining({ permission: "DELETE_RECORDS" }));
+    const dialogo = await screen.findByRole("alertdialog");
+    expect(dialogo).toHaveTextContent("não dá para desfazer");
+    await user.click(within(dialogo).getByRole("button", { name: "Excluir definitivamente" }));
+    await waitFor(() => expect(mocks.db.portariaExcluirContato).toHaveBeenCalledWith(10, 77));
+  });
+
+  it("PIN recusado não abre a confirmação nem exclui", async () => {
+    const user = userEvent.setup();
+    mocks.ensure.mockResolvedValue(false);
+    renderizar();
+    await abrirAba(user, "Contatos (LGPD)");
+    await user.click(await screen.findByRole("button", { name: /Excluir contato/ }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(mocks.db.portariaExcluirContato).not.toHaveBeenCalled();
+  });
+
+  it("salva configuração com toggles, horário e feriados", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Configuração e feriados");
+    expect(await screen.findByLabelText("phone_number_id")).toHaveValue("123456");
+    expect(screen.getByText("Desligada")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("switch", { name: "Portaria ativa" }));
+    expect(screen.getByText("Em observação")).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Modo observação" }));
+    expect(screen.getByText("Respondendo clientes")).toBeInTheDocument();
+
+    // Sábado de manhã.
+    await user.click(screen.getByRole("button", { name: "Adicionar faixa em Sábado" }));
+    const inicioSab = screen.getByLabelText("Sábado: início da faixa 1");
+    const fimSab = screen.getByLabelText("Sábado: fim da faixa 1");
+    await user.clear(fimSab);
+    await user.type(fimSab, "12:00");
+    expect(inicioSab).toHaveValue("08:00");
+
+    await user.click(screen.getByRole("button", { name: "Remover feriado 25/12/2026" }));
+    await user.type(screen.getByLabelText("Data"), "01012027");
+    await user.click(screen.getByRole("button", { name: "Adicionar feriado" }));
+    expect(within(screen.getByRole("list", { name: "Feriados" })).getByText("01/01/2027")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
+    await waitFor(() => expect(mocks.db.portariaSalvarConfig).toHaveBeenCalledWith({
+      empresaId: 10, phoneNumberId: "123456", wabaId: "999", flowId: null, ativa: true, modoObservacao: false,
+      fuso: "America/Bahia",
+      horario: { seg_sex: [["08:00", "12:00"], ["13:00", "17:00"]], sab: [["08:00", "12:00"]] },
+      feriados: ["2027-01-01"], atrasoPrimeiraRespostaS: 20, sessaoExpiraHoras: 24, lembreteAposMin: 30, retencaoMeses: 12,
+    }));
+    expect(mocks.sucesso).toHaveBeenCalledWith("Portaria", "Configuração da portaria salva.", "Salvar configuração");
+  });
+
+  it("mostra a mensagem amigável quando o número já é do envio central", async () => {
+    const user = userEvent.setup();
+    mocks.db.portariaSalvarConfig.mockRejectedValue(new Error("Este número já está configurado no envio central ou em outra portaria."));
+    renderizar();
+    await abrirAba(user, "Configuração e feriados");
+    await user.click(await screen.findByRole("button", { name: "Salvar configuração" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("envio central");
+  });
+
+  it("valida o horário antes de salvar", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Configuração e feriados");
+    const fim = await screen.findByLabelText("Segunda: fim da faixa 1");
+    await user.clear(fim);
+    await user.type(fim, "07:00");
+    await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Segunda: o início (08:00) precisa ser antes do fim (07:00).");
+    expect(mocks.db.portariaSalvarConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe("horário comercial", () => {
+  it("chave do dia tem prioridade sobre seg_sex e dias úteis diferentes viram chaves próprias", () => {
+    const dias = horarioParaDias({ seg_sex: [["08:00", "17:00"]], sex: [["08:00", "12:00"]] });
+    expect(dias.seg).toEqual([["08:00", "17:00"]]);
+    expect(dias.sex).toEqual([["08:00", "12:00"]]);
+    expect(dias.sab).toEqual([]);
+    expect(diasParaHorario(dias)).toEqual({
+      seg: [["08:00", "17:00"]], ter: [["08:00", "17:00"]], qua: [["08:00", "17:00"]], qui: [["08:00", "17:00"]], sex: [["08:00", "12:00"]],
+    });
+    expect(validarHorario({ ...dias, dom: [["10:00", "24:00"]] })).toBeNull();
+  });
+});

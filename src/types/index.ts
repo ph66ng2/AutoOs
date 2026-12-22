@@ -454,7 +454,9 @@ export interface AlertaPortal {
     | "NEGOCIACAO_SOLICITADA" | "CORRECAO_SOLICITADA" | "DUVIDA_RECEBIDA"
     | "CODIGO_NAO_ENTREGUE"
     /** Mensagem do cliente no WhatsApp do envio central (webhook, 0069). */
-    | "WHATSAPP_RECEBIDO";
+    | "WHATSAPP_RECEBIDO"
+    /** Portaria Digital (0074): conversa passada a um responsável, formulário abandonado e número desconectado da Meta. */
+    | "PORTARIA_ENCAMINHADA" | "PORTARIA_ABANDONADA" | "PORTARIA_DESCONECTADA";
   titulo: string;
   detalhe?: string | null;
   criadoEm: string;

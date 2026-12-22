@@ -20,7 +20,9 @@ import {
   CheckCheck,
   CircleAlert,
   CircleX,
+  ClipboardX,
   Copy,
+  DoorOpen,
   Headphones,
   Hourglass,
   MailX,
@@ -30,6 +32,7 @@ import {
   RotateCcw,
   TriangleAlert,
   Undo2,
+  Unplug,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -93,6 +96,12 @@ export function visualDoAlerta(alerta: Pick<AlertaPortal, "tipo" | "decisao">): 
       return { Icone: MessageCircleQuestion, ...CONVERSA };
     case "WHATSAPP_RECEBIDO":
       return { Icone: MessageCircle, ...CONVERSA };
+    case "PORTARIA_ENCAMINHADA":
+      return { Icone: DoorOpen, ...CONVERSA };
+    case "PORTARIA_ABANDONADA":
+      return { Icone: ClipboardX, ...AMBAR };
+    case "PORTARIA_DESCONECTADA":
+      return { Icone: Unplug, ...VERMELHO };
     case "CORRECAO_SOLICITADA":
       return { Icone: RotateCcw, ...AMBAR };
     case "CODIGO_NAO_ENTREGUE":
@@ -101,6 +110,11 @@ export function visualDoAlerta(alerta: Pick<AlertaPortal, "tipo" | "decisao">): 
     default:
       return { Icone: TriangleAlert, ...VERMELHO };
   }
+}
+
+/** Alertas da Portaria Digital não têm OS: abrem a tela /portaria. */
+export function alertaDaPortaria(alerta: Pick<AlertaPortal, "tipo">): boolean {
+  return alerta.tipo.startsWith("PORTARIA_");
 }
 
 function quando(value: string) {
@@ -235,6 +249,10 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
     setAberto(false);
     navegar.current("/equipamentos", { state: { equipamentoId } });
   }, []);
+  const abrirPortaria = useCallback(() => {
+    setAberto(false);
+    navegar.current("/portaria");
+  }, []);
 
   /** Avisos internos: contam no sino; os que aparecem depois da primeira consulta viram aviso rápido. */
   const verificarAvisos = useCallback(async () => {
@@ -316,7 +334,8 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
             notificar(alerta, () => {
               // "Ver" conta como leitura, igual a abrir pelo painel.
               void db.marcarAlertasPortalLidos(alerta.id).then(() => verificarRef.current()).catch(() => undefined);
-              if (alerta.equipamentoId) abrirAtendimento(alerta.equipamentoId);
+              if (alertaDaPortaria(alerta)) abrirPortaria();
+              else if (alerta.equipamentoId) abrirAtendimento(alerta.equipamentoId);
               else abrirSinoRef.current();
             });
           });
@@ -331,7 +350,7 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
       setNaoLidosPortal(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- as funções do `visto` são estáveis
-  }, [abrirAtendimento, verificarAvisos]);
+  }, [abrirAtendimento, abrirPortaria, verificarAvisos]);
   const verificarRef = useRef(verificar);
   verificarRef.current = verificar;
 
@@ -434,6 +453,7 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
           encaixe={encaixe}
           onFechar={() => setAberto(false)}
           onAbrirAtendimento={abrirAtendimento}
+          onAbrirPortaria={abrirPortaria}
           onChanged={() => void verificar()}
         />,
         document.body,
@@ -458,12 +478,14 @@ type PainelProps = {
   encaixe: CSSProperties;
   onFechar: () => void;
   onAbrirAtendimento: (equipamentoId: number) => void;
+  /** Alertas da Portaria Digital abrem /portaria. */
+  onAbrirPortaria?: () => void;
   onChanged: () => void;
 };
 
 const ROTULO_ABA: Record<Aba, string> = { avisos: "Avisos", sistema: "Sistema" };
 
-export const PortalAlertasPainel = forwardRef<HTMLDivElement, PainelProps>(function PortalAlertasPainel({ erros, portalDesligado = false, avisos, onAbrirAviso, encaixe, onFechar, onAbrirAtendimento, onChanged }, ref) {
+export const PortalAlertasPainel = forwardRef<HTMLDivElement, PainelProps>(function PortalAlertasPainel({ erros, portalDesligado = false, avisos, onAbrirAviso, encaixe, onFechar, onAbrirAtendimento, onAbrirPortaria, onChanged }, ref) {
   const [aba, setAba] = useState<Aba>("avisos");
   const [historico, setHistorico] = useState(false);
   const [alertas, setAlertas] = useState<AlertaPortal[]>([]);
@@ -497,6 +519,11 @@ export const PortalAlertasPainel = forwardRef<HTMLDivElement, PainelProps>(funct
   };
 
   const abrir = async (alerta: AlertaPortal) => {
+    if (alertaDaPortaria(alerta)) {
+      if (!alerta.lidoEm) await marcar(alerta.id);
+      onAbrirPortaria?.();
+      return;
+    }
     if (!alerta.equipamentoId) return;
     if (!alerta.lidoEm) await marcar(alerta.id);
     onAbrirAtendimento(alerta.equipamentoId);
@@ -614,7 +641,7 @@ export const PortalAlertasPainel = forwardRef<HTMLDivElement, PainelProps>(funct
             ? <ItemAviso key={item.chave} aviso={item.aviso} onAbrir={() => onAbrirAviso(item.aviso)} onMarcar={() => void marcarAvisos([item.aviso.chave])} />
             : <ItemErro key={item.chave} registro={item.registro} />)}
       </div>
-      {aba === "avisos" && itens.some((item) => item.tipo === "portal") && (
+      {aba === "avisos" && itens.some((item) => item.tipo === "portal" && !alertaDaPortaria(item.alerta)) && (
         <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
           Portal: “confirma às…” significa que o cliente ainda pode desfazer. Só inicie o serviço depois.
         </p>
@@ -625,6 +652,7 @@ export const PortalAlertasPainel = forwardRef<HTMLDivElement, PainelProps>(funct
 
 function ItemPortal({ alerta, onAbrir, onMarcar }: { alerta: AlertaPortal; onAbrir: () => void; onMarcar: () => void }) {
   const visual = visualDoAlerta(alerta);
+  const portaria = alertaDaPortaria(alerta);
   return (
     <article className={cn("flex gap-3 border-t px-4 py-3.5", alerta.lidoEm && "opacity-[.78]")}>
       <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]", visual.chip)} aria-hidden="true">
@@ -642,10 +670,10 @@ function ItemPortal({ alerta, onAbrir, onMarcar }: { alerta: AlertaPortal; onAbr
           <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-[13px] leading-relaxed text-muted-foreground">{alerta.detalhe}</p>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1">
-          <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">Portal</span>
-          {alerta.equipamentoId && (
+          <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">{portaria ? "Portaria" : "Portal"}</span>
+          {(portaria || alerta.equipamentoId) && (
             <button type="button" className="text-[13px] font-semibold text-primary hover:underline" onClick={onAbrir}>
-              Abrir atendimento
+              {portaria ? "Abrir portaria" : "Abrir atendimento"}
             </button>
           )}
           {!alerta.lidoEm ? (

@@ -28,6 +28,7 @@ import {
   PanelLeftOpen,
   Store,
   Download,
+  DoorOpen,
 } from "lucide-react";
 import { InicioIcon, EquipamentosIcon, ClientesIcon, VendasIcon, InsumosIcon, ServicosIcon, FinancasIcon, NotasFiscaisIcon, EquipeIcon, SuporteIcon } from "@/components/icones-autoos";
 import { pedirModoAoNavegar, setAppMode, type AppMode } from "@/lib/app-mode";
@@ -79,6 +80,7 @@ const navGroups: { titulo?: string; itens: NavItem[] }[] = [
       { label: "Equipamentos", path: "/equipamentos", icon: EquipamentosIcon },
       { label: "Clientes", path: "/clientes", icon: ClientesIcon },
       { label: "Venda de consumíveis", path: "/vendas", icon: VendasIcon },
+      { label: "Portaria Digital", path: "/portaria", icon: DoorOpen },
     ],
   },
   {

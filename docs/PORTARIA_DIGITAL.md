@@ -2,7 +2,7 @@
 
 Bot de triagem no número do suporte, que fica em coexistência com o app WhatsApp Business: identifica quem escreve, pergunta o assunto e passa a conversa para a pessoa certa, com alerta no sino. Quando alguém da equipe responde pelo app ou pelo WhatsApp Web, o bot se cala.
 
-Esta parte (PR 1) é só o banco: migration `src-tauri/migrations/0074_portaria_digital.sql`. O webhook (PR 2), o motor que envia as mensagens (PR 3), a tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
+Esta parte (PR 1) é só o banco: migration `src-tauri/migrations/0074_portaria_digital.sql`. O webhook (PR 2), o motor que envia as mensagens (PR 3) e a ativação na Meta (PR 5) vêm em PRs próprios; a tela no AutoOS (PR 4) está em "Tela no AutoOS" abaixo. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
 
 ## Tabelas
 
@@ -86,7 +86,7 @@ O formulário é marcado como abandonado (`FORMULARIO_ABANDONADO`, com o alerta 
 | Webhook (service_role) | `portaria_empresa_do_numero`, `portaria_registrar_entrada`, `portaria_registrar_eco`, `portaria_registrar_resposta_flow(phone_number_id, wamid, de, wa_user_id, flow_token, resposta, momento)`, `portaria_registrar_botao(phone_number_id, wamid, de, wa_user_id, id_botao, momento)`, `portaria_marcar_offboarded` |
 | Motor (service_role) | `portaria_reservar_acoes(limite, abandono_min)`, `portaria_concluir_acao(acao, estado, wamid, erro)`, `portaria_cnpj_cache_obter`, `portaria_cnpj_cache_gravar`, `portaria_registrar_consulta_cnpj(sessao, cnpj_consultado, resultado, ...)` (a conclusão precisa devolver o CNPJ da ação; resultados de consultas antigas são ignorados) |
 | Manutenção (service_role) | `portaria_expirar_sessoes()`, `portaria_limpar_retencao()` |
-| Tela (dono; o comando Rust confere a permissão e passa a empresa da sessão) | `portaria_encerrar_sessao(empresa, sessao, perfil)`. O CRUD de concorrentes, assuntos e feriados fica para o PR 4 |
+| Tela (dono; o comando Rust confere a sessão e passa a empresa da sessão) | `portaria_encerrar_sessao(empresa, sessao, perfil)`. Concorrentes, assuntos, contatos e configuração são lidos e gravados direto pelos comandos de `commands/portaria.rs` |
 
 As funções de entrada (`portaria_registrar_*`) devolvem o `resultado`, a `sessao_id` e a `acao` enfileirada. Valores de `resultado`: `NUMERO_DESCONHECIDO`, `INVALIDA`, `DUPLICADO`, `HUMANO`, `OBSERVACAO`, `NOVA_SESSAO`, `REGISTRADA`, `ENCAMINHADA` e, só nas respostas de Flow e botões, também `TOKEN_INVALIDO`, `SEM_SESSAO`, `PEDIR_CNPJ`, `CONSULTAR_CNPJ`, `CONFIRMAR_EMPRESA`, `MENU_ASSUNTO` e `REENVIAR_FLOW`.
 
@@ -94,10 +94,23 @@ O `flow_token` é gerado na reserva das ações com Flow e devolvido só ali. A 
 
 Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi revogado de PUBLIC, anon, authenticated e service_role. Só as RPCs de webhook, motor e manutenção são concedidas a service_role. Toda entrada é deduplicada por `wamid` e trava a conversa (empresa + número) com `pg_advisory_xact_lock`. Quando uma operação também trava a sessão, a ordem é advisory da conversa antes da linha da sessão; a reserva trava a ação entre essas duas etapas e mantém `SKIP LOCKED`. Os momentos vindos da Meta são limitados por `LEAST(p_momento, statement_timestamp())`.
 
+## Tela no AutoOS (PR 4)
+
+Menu › Atendimento › **Portaria Digital** (`/portaria`, `src/pages/Portaria.tsx`, abas em `src/components/portaria/`, dados por `src/hooks/usePortaria.ts`, rótulos e horário em `src/lib/portaria.ts`). A rota pede sessão desbloqueada; a empresa e o perfil vêm da sessão e os comandos Rust (`commands/portaria.rs`) conferem os dois de novo.
+
+- **Atendimentos:** filtro por estado ("Abertas" = `NOVA`) e busca por protocolo, empresa, contato, CNPJ ou telefone. Cada linha mostra protocolo, estado, empresa/contato/CNPJ, assunto e responsáveis, as marcações (`CONCORRENTE` primeiro e em vermelho; CNPJ e cadastro em âmbar) e a última atividade. "Encerrar atendimento" (com confirmação) chama `portaria_encerrar_atendimento` para sessões que não estão `ENCERRADA` nem `EXPIRADA`.
+- **Assuntos e responsáveis:** edição em janela com contador do rótulo (24) e da descrição (72), responsáveis separados por vírgula, ordem e "Mostrar no menu".
+- **Concorrentes:** adicionar (CNPJ validado no backend, nome e observação) e remover. Aviso de que o cliente nunca vê a marcação.
+- **Contatos (LGPD):** busca e "Excluir contato (LGPD)", que pede o PIN com `DELETE_RECORDS` e uma confirmação explícita. Apaga a linha de `portaria_contatos`; as sessões ficam com `contato_id` nulo e só o número, até a retenção.
+- **Configuração e feriados:** "Portaria ativa" e "Modo observação" (com a situação resultante), `phone_number_id`, `waba_id`, `flow_id`, fuso, atraso, expiração, lembrete e retenção (mesmos limites da migration), horário por dia da semana (até 6 faixas; dias úteis iguais são gravados como `seg_sex`, senão cada dia com a sua chave) e lista de feriados. Erros do gatilho chegam traduzidos (número do envio central, horário ou fuso inválidos).
+- Editar assuntos, concorrentes e configuração exige `COMMUNICATION_SETTINGS` na tela; sem ela, as abas ficam só para leitura.
+- **Sino:** `PORTARIA_ENCAMINHADA` (porta, cor de conversa), `PORTARIA_ABANDONADA` (âmbar) e `PORTARIA_DESCONECTADA` (vermelho, fica até alguém fechar) levam o rótulo "Portaria"; "Abrir portaria" e o "Ver" do aviso marcam como lido e abrem `/portaria`. Por virem de `portal_alertas`, somem junto quando o perfil desliga os avisos do portal.
+- Testes: `src/pages/Portaria.test.tsx` e `src/components/PortalAlertas.test.tsx`.
+
 ## LGPD e retenção
 
 - O banco não guarda conteúdo de mensagem nenhuma. Dos ecos da equipe ficam só o `wamid`, o número e o horário.
-- `portaria_limpar_retencao()` apaga, por empresa, sessões, eventos e ações com mais de `retencao_meses` (padrão 12), o cache de CNPJ com mais de 30 dias e os contadores de protocolo antigos sem sessão daquele dia. Se um contador antigo já tiver sido removido, a próxima geração recompõe a sequência pelo maior sufixo de protocolo ainda retido. `portaria_contatos` fica enquanto houver relação comercial; a exclusão a pedido será feita pela tela (PR 4).
+- `portaria_limpar_retencao()` apaga, por empresa, sessões, eventos e ações com mais de `retencao_meses` (padrão 12), o cache de CNPJ com mais de 30 dias e os contadores de protocolo antigos sem sessão daquele dia. Se um contador antigo já tiver sido removido, a próxima geração recompõe a sequência pelo maior sufixo de protocolo ainda retido. `portaria_contatos` fica enquanto houver relação comercial; a exclusão a pedido é feita pela tela (aba Contatos).
 - **Agendamento:** nenhuma migration do repositório usa `cron.schedule`, e o ambiente de teste não tem pg_cron. Por isso, a 0074 não agenda nada. O motor (PR 3) chama `portaria_expirar_sessoes()` a cada rodada e `portaria_limpar_retencao()` uma vez por dia. Outra opção é agendar no Supabase com `cron.schedule('portaria-retencao', '17 3 * * *', 'SELECT public.portaria_limpar_retencao()')` e `cron.schedule('portaria-expirar', '*/5 * * * *', 'SELECT public.portaria_expirar_sessoes()')`, o que é uma ação em produção e depende do ok do Paulo.
 
 ## Numeração
