@@ -89,6 +89,24 @@ describe("página do Embedded Signup", () => {
     expect(handlerConectar).not.toContain("carregarSdk(");
     expect(handlerConectar).toContain("window.FB.login(");
   });
+
+  it("reabilita a preparação quando app_id ou versão mudam após o SDK ficar pronto", () => {
+    expect(html).toContain('$(id).addEventListener("input", invalidarPreparacao)');
+    expect(html).toContain('$(id).addEventListener("change", invalidarPreparacao)');
+    expect(html).toMatch(/function invalidarPreparacao\(\)[\s\S]*?\$\("preparar"\)\.disabled = false/);
+    expect(html).toMatch(/if \(appId !== sdkAppId \|\| versao !== sdkVersao\)[\s\S]*?\$\("preparar"\)\.disabled = false/);
+  });
+});
+
+describe("agendamento do motor", () => {
+  it("recomenda um agendador por minuto e limita GitHub Actions à rotina diária", () => {
+    const docs = ler("docs/PORTARIA_DIGITAL_ATIVACAO.md");
+    expect(docs).toContain("Cloudflare Cron Triggers");
+    expect(docs).toContain("intervalo mínimo de cinco minutos");
+    expect(docs).toContain("GitHub Actions pode cuidar somente dessa tarefa diária");
+    const secao = docs.split("## Agendamento sugerido")[1]?.split("## Rollback imediato")[0] ?? "";
+    expect(secao).not.toMatch(/GitHub Actions[^\n]*a cada minuto/i);
+  });
 });
 
 describe("scripts/portaria-assinar-webhook.mjs", () => {

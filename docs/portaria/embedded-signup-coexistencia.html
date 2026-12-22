@@ -58,6 +58,20 @@
 
       function avisar(texto) { estado.textContent = texto; }
 
+      function invalidarPreparacao() {
+        if ($("app-id").value.trim() === sdkAppId && $("versao").value.trim() === sdkVersao) return;
+        $("iniciar").disabled = true;
+        if (sdkAppId || sdkVersao) {
+          $("preparar").disabled = false;
+          avisar("Os dados do app ou a versão mudaram. Prepare o SDK novamente.");
+        }
+      }
+
+      ["app-id", "versao"].forEach(function (id) {
+        $(id).addEventListener("input", invalidarPreparacao);
+        $(id).addEventListener("change", invalidarPreparacao);
+      });
+
       function mostrar() {
         if (!codigo || !ids) return;
         $("r-waba").textContent = ids.waba_id || "";
@@ -139,6 +153,7 @@
         }
         if (appId !== sdkAppId || versao !== sdkVersao) {
           $("iniciar").disabled = true;
+          $("preparar").disabled = false;
           avisar("Os dados do app ou a versão mudaram. Prepare o SDK novamente.");
           return;
         }

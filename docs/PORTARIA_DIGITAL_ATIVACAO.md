@@ -54,8 +54,9 @@ Cada passo só começa depois do anterior.
 
 O motor precisa de uma chamada por minuto; ele já expira sessões a cada rodada.
 
-- **Cron externo** (por exemplo, o agendador do GitHub Actions ou um serviço de cron): a cada minuto, `POST https://<projeto>.supabase.co/functions/v1/portaria-whatsapp` com `Authorization: Bearer <PORTARIA_CRON_SECRET>`, `Content-Type: application/json` e corpo `{}`. Uma vez por dia (madrugada), o mesmo POST com esses headers e corpo `{"limpar_retencao": true}`.
-- **pg_cron**, se a extensão estiver habilitada: `pg_net` para o POST por minuto e, no banco, `cron.schedule('portaria-retencao', '17 3 * * *', 'SELECT public.portaria_limpar_retencao()')` e `cron.schedule('portaria-expirar', '*/5 * * * *', 'SELECT public.portaria_expirar_sessoes()')`. Guarde o segredo no Vault do Supabase, não no texto do comando.
+- **Agendador com intervalo de um minuto**: use `pg_cron` com `pg_net`, um cron/systemd no servidor ou Cloudflare Cron Triggers configurado para cada minuto. Envie a cada minuto `POST https://<projeto>.supabase.co/functions/v1/portaria-whatsapp` com `Authorization: Bearer <PORTARIA_CRON_SECRET>`, `Content-Type: application/json` e corpo `{}`. GitHub Actions não serve para essa frequência: `on.schedule` tem intervalo mínimo de cinco minutos.
+- **Limpeza diária**: agende uma vez de madrugada o mesmo POST com esses headers e corpo `{"limpar_retencao": true}`. Se preferir, GitHub Actions pode cuidar somente dessa tarefa diária. Com `pg_cron`, também é possível executar diretamente `cron.schedule('portaria-retencao', '17 3 * * *', 'SELECT public.portaria_limpar_retencao()')`; guarde o segredo no Vault do Supabase, não no texto do comando.
+- `pg_cron` pode executar `cron.schedule('portaria-expirar', '*/5 * * * *', 'SELECT public.portaria_expirar_sessoes()')` para a expiração complementar de sessões; o motor já expira sessões a cada rodada por minuto.
 - Use um só caminho para a limpeza diária, para não rodá-la em duplicidade.
 
 ## Rollback imediato
