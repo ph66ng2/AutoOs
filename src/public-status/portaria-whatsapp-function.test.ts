@@ -203,8 +203,8 @@ describe("portaria-whatsapp", () => {
     actions = [action("PASSAGEM", {
       protocolo: "PT-261222-043",
       nome_contato: "Carlos",
-      responsaveis: ["Medeiros"],
-      whatsapp_encaminhamento_nome: "Medeiros",
+      responsaveis: ["Equipe"],
+      whatsapp_encaminhamento_nome: null,
       whatsapp_encaminhamento_telefone: null,
       horario: "DENTRO",
     })];
