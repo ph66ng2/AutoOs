@@ -372,9 +372,9 @@ pub async fn portaria_listar_assuntos(empresa_id: i32) -> Result<Vec<PortariaAss
     let p = get_pool().await.map_err(|e| e.to_string())?;
     let a = require_active_session_company_id(&p).await?;
     conferir_empresa(empresa_id, a)?;
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUNAS_ASSUNTO} FROM portaria_assuntos WHERE empresa_id=$1 ORDER BY ordem,codigo"
-    ))
+    )))
     .bind(a)
     .fetch_all(&p)
     .await
@@ -405,7 +405,7 @@ pub async fn portaria_salvar_assunto(
     } else {
         format!("INSERT INTO portaria_assuntos(empresa_id,codigo,rotulo,descricao,responsaveis,whatsapp_encaminhamento_nome,whatsapp_encaminhamento_telefone,ordem,ativo) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(empresa_id,codigo) DO NOTHING RETURNING {COLUNAS_ASSUNTO}")
     };
-    let consulta = sqlx::query_as::<_, PortariaAssunto>(&sql)
+    let consulta = sqlx::query_as::<_, PortariaAssunto>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(a)
         .bind(input.codigo)
         .bind(input.rotulo.trim())
@@ -626,7 +626,7 @@ pub async fn portaria_excluir_contato(empresa_id: i32, contato_id: i64) -> Resul
          WHERE s.id=ac.sessao_id AND s.empresa_id=ac.empresa_id AND s.empresa_id=$1
            AND (s.contato_id=$2 OR s.telefone_chave=$3)"
     );
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(a)
         .bind(contato_id)
         .bind(&chave)
