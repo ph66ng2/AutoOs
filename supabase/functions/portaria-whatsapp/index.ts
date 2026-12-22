@@ -57,9 +57,18 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
     if (action.tipo === "CONSULTAR_CNPJ") {
       const cnpj = String(action.payload?.cnpj ?? "").replace(/\D/g, "");
       const cached = await rpc("portaria_cnpj_cache_obter", { p_cnpj: cnpj });
-      let lookup: any = Array.isArray(cached.data) && cached.data.length ? { resultado: "ENCONTRADO", ...cached.data[0] } : await consultarCnpj(cnpj, fetcher);
-      if (lookup.resultado === "ENCONTRADO" && lookup.fonte) await rpc("portaria_cnpj_cache_gravar", { p_cnpj: cnpj, p_razao_social: lookup.razao_social, p_nome_fantasia: lookup.nome_fantasia, p_situacao: lookup.situacao, p_municipio: lookup.municipio, p_uf: lookup.uf, p_fonte: lookup.fonte });
-      const registered = await rpc("portaria_registrar_consulta_cnpj", { p_sessao: action.sessao_id, p_cnpj_consultado: cnpj, p_resultado: lookup.resultado, p_razao_social: lookup.razao_social ?? null, p_nome_fantasia: lookup.nome_fantasia ?? null, p_situacao: lookup.situacao ?? null, p_municipio: lookup.municipio ?? null, p_uf: lookup.uf ?? null, p_fonte: lookup.fonte ?? null });
+      const cachedRow = Array.isArray(cached.data) && cached.data.length ? cached.data[0] : null;
+      const fromCache = Boolean(cachedRow);
+      const lookup: any = cachedRow ? { resultado: "ENCONTRADO", ...cachedRow } : await consultarCnpj(cnpj, fetcher);
+      if (!fromCache && lookup.resultado === "ENCONTRADO" && lookup.fonte) {
+        await rpc("portaria_cnpj_cache_gravar", { p_cnpj: cnpj, p_razao_social: lookup.razao_social, p_nome_fantasia: lookup.nome_fantasia, p_situacao: lookup.situacao, p_municipio: lookup.municipio, p_uf: lookup.uf, p_fonte: lookup.fonte });
+      }
+      const registered = await rpc("portaria_registrar_consulta_cnpj", {
+        p_sessao: action.sessao_id, p_cnpj_consultado: cnpj, p_resultado: lookup.resultado,
+        p_razao_social: lookup.razao_social ?? null, p_nome_fantasia: lookup.nome_fantasia ?? null,
+        p_situacao: lookup.situacao ?? null, p_municipio: lookup.municipio ?? null, p_uf: lookup.uf ?? null,
+        p_fonte: fromCache ? null : (lookup.fonte ?? null),
+      });
       if (!registered.ok) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "O resultado da consulta de CNPJ não foi gravado." }); result.falhas++; continue; }
       await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "ENVIADA", p_wamid: null, p_erro: null }); result.enviadas++; continue;
     }
@@ -70,6 +79,7 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
       const data = await response.json().catch(() => null); const wamid = response.ok ? idFrom(data) : null;
       const state = response.ok && wamid ? "ENVIADA" : response.ok ? "INCERTA" : "FALHOU";
+      const extraWamids: string[] = [];
       if (state === "ENVIADA") {
         const contactRequest = buildPortariaContactMessage(action);
         if (contactRequest) {
@@ -80,13 +90,23 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
               body: JSON.stringify(contactRequest),
               signal: AbortSignal.timeout(15_000),
             });
+            const contactData = await contactRes.json().catch(() => null);
+            const contactWamid = contactRes.ok ? idFrom(contactData) : null;
+            if (contactWamid) extraWamids.push(contactWamid);
             if (!contactRes.ok) console.error("portaria_whatsapp_contato_falhou", contactRes.status);
           } catch {
             console.error("portaria_whatsapp_contato_timeout");
           }
         }
       }
-      const persisted = await concluirComRetry(rpc, { p_acao: action.acao_id, p_estado: state, p_wamid: wamid, p_erro: state === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${response.status}).` });
+      const concluirArgs: Record<string, unknown> = {
+        p_acao: action.acao_id,
+        p_estado: state,
+        p_wamid: wamid,
+        p_erro: state === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${response.status}).`,
+      };
+      if (extraWamids.length > 0) concluirArgs.p_wamids_extras = extraWamids;
+      const persisted = await concluirComRetry(rpc, concluirArgs);
       if (!persisted) result.falhas++;
       else result[state === "ENVIADA" ? "enviadas" : state === "FALHOU" ? "falhas" : "incertas"]++;
     } catch {

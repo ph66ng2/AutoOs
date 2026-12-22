@@ -69,12 +69,46 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
   }
   const situation = s(p.horario ?? p.situacao_horario);
   const abertura = s(p.abertura_hoje);
+  const proximaAbertura = s(p.proxima_abertura_hoje);
   const hora = (v: string) => { const [h, m] = v.split(":"); return `${Number(h)}h${m && m !== "00" ? m : ""}`; };
-  const retorno = situation === "ALMOCO" ? "Retornaremos a partir das 13h."
+  const formatarFaixas = (faixas: unknown): string | null => {
+    if (!Array.isArray(faixas) || !faixas.length) return null;
+    const partes = faixas
+      .filter((f): f is [string, string] => Array.isArray(f) && typeof f[0] === "string" && typeof f[1] === "string")
+      .map(([ini, fim]) => `das ${hora(ini)} às ${hora(fim)}`);
+    if (!partes.length) return null;
+    return partes.length === 1 ? partes[0] : `${partes.slice(0, -1).join(", ")} e ${partes[partes.length - 1]}`;
+  };
+  const descreverHorario = (cfg: unknown): string | null => {
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return null;
+    const h = cfg as Record<string, unknown>;
+    const segSex = formatarFaixas(h.seg_sex);
+    const diasNome: Array<[string, string]> = [
+      ["seg", "segunda"], ["ter", "terça"], ["qua", "quarta"], ["qui", "quinta"],
+      ["sex", "sexta"], ["sab", "sábado"], ["dom", "domingo"],
+    ];
+    const extras: string[] = [];
+    if (segSex) extras.push(`de segunda a sexta, ${segSex}`);
+    for (const [chave, nome] of diasNome) {
+      if (chave in h) {
+        const f = formatarFaixas(h[chave]);
+        if (f) extras.push(`${nome}, ${f}`);
+      }
+    }
+    return extras.length ? extras.join("; ") : null;
+  };
+  const agenda = descreverHorario(p.horario_config);
+  const fuso = s(p.fuso);
+  const sufixoFuso = fuso === "America/Bahia" ? ", no horário da Bahia" : "";
+  const retorno = situation === "ALMOCO"
+    ? (proximaAbertura ? `Retornaremos a partir das ${hora(proximaAbertura)}.` : "Retornaremos logo após o intervalo.")
     : abertura ? `Retornaremos hoje, a partir das ${hora(abertura)}.`
     : "Retornaremos no início do próximo expediente.";
   const names = Array.isArray(p.responsaveis) ? p.responsaveis.map((v) => s(v)).filter(Boolean).join(" ou ") : s(p.responsaveis, "nossa equipe");
-  const horario = situation === "DENTRO" ? "" : ` Nosso atendimento funciona de segunda a sexta, das 8h às 12h e das 13h às 17h. ${retorno}`;
+  const fraseHorario = agenda
+    ? `Nosso atendimento funciona ${agenda}. ${retorno}`
+    : `No momento estamos fora do horário de atendimento. ${retorno}`;
+  const horario = situation === "DENTRO" ? "" : ` ${fraseHorario}`;
   let body: string;
   if (a.tipo === "PASSAGEM") {
     const protocolo = s(p.protocolo, s(a.protocolo));
@@ -91,6 +125,10 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
       });
       body += `\n\nPara falar direto com ${nomeDestino}, toque no link abaixo ou no cartão de contato a seguir:\n${waLink}`;
     }
-  } else body = `Nosso atendimento humano funciona de segunda a sexta, das 8h às 12h e das 13h às 17h, no horário da Bahia. ${retorno}`;
+  } else {
+    body = agenda
+      ? `Nosso atendimento humano funciona ${agenda}${sufixoFuso}. ${retorno}`
+      : `No momento estamos fora do horário de atendimento humano. ${retorno}`;
+  }
   return { ...common, type: "text", text: { preview_url: false, body } };
 }
