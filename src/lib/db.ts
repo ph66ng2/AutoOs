@@ -1403,6 +1403,17 @@ export const db = {
       profileName: params.profileName,
     });
   },
+  portariaObterConfig: (empresaId:number) => invoke<import("@/types").PortariaConfig|null>("portaria_obter_config", { empresaId }),
+  portariaSalvarConfig: (input:import("@/types").PortariaConfigInput) => invoke<import("@/types").PortariaConfig>("portaria_salvar_config", { input }),
+  portariaListarSessoes: (empresaId:number, estadoFiltro?:string, busca?:string, limite?:number) => invoke<import("@/types").PortariaSessaoResumo[]>("portaria_listar_sessoes", { empresaId, estadoFiltro:estadoFiltro??null, busca:busca??null, limite:limite??null }),
+  portariaEncerrarAtendimento: (empresaId:number, sessaoId:number, profileId:number) => invoke<string>("portaria_encerrar_atendimento", { empresaId, sessaoId, profileId }),
+  portariaListarAssuntos: (empresaId:number) => invoke<import("@/types").PortariaAssunto[]>("portaria_listar_assuntos", { empresaId }),
+  portariaSalvarAssunto: (input:import("@/types").PortariaAssuntoInput) => invoke<import("@/types").PortariaAssunto>("portaria_salvar_assunto", { input }),
+  portariaListarConcorrentes: (empresaId:number) => invoke<import("@/types").PortariaConcorrente[]>("portaria_listar_concorrentes", { empresaId }),
+  portariaAdicionarConcorrente: (empresaId:number, cnpj:string, nome:string|null, observacao:string|null, profileId:number) => invoke<import("@/types").PortariaConcorrente>("portaria_adicionar_concorrente", { empresaId, cnpj, nome, observacao, profileId }),
+  portariaRemoverConcorrente: (empresaId:number,id:number) => invoke<void>("portaria_remover_concorrente", { empresaId,id }),
+  portariaListarContatos: (empresaId:number,busca?:string,limite?:number) => invoke<import("@/types").PortariaContato[]>("portaria_listar_contatos", { empresaId,busca:busca??null,limite:limite??null }),
+  portariaExcluirContato: (empresaId:number,contatoId:number) => invoke<void>("portaria_excluir_contato", { empresaId,contatoId }),
 };
 
 /**
