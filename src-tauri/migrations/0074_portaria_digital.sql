@@ -2,8 +2,8 @@
 --
 -- Só banco: tabelas, roteamento por assunto, fila de ações do bot e as funções que o webhook
 -- (`whatsapp-webhook`, PR 2), o motor (`portaria-whatsapp`, PR 3) e a tela do AutoOS (PR 4) chamam.
--- Nada aqui envia mensagem. O BMIBOT (envio central, 0033–0071) não muda: o número da portaria é
--- outro `phone_number_id`, e um número já usado no envio central é recusado em `portaria_config`.
+-- Nada aqui envia mensagem. A portaria pode operar no mesmo `phone_number_id` do BMIBOT
+-- (envio central, 0033–0071), compartilhando o número sem exigir coexistência.
 --
 -- Regras centrais (ver docs/PORTARIA_DIGITAL.md):
 --   * Desligada por padrão: `ativa = false` e `modo_observacao = true`. Assim, as entradas são
@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS portaria_assuntos (
     rotulo TEXT NOT NULL,
     descricao TEXT,
     responsaveis TEXT[] NOT NULL DEFAULT '{}',
+    whatsapp_encaminhamento_nome TEXT,
+    whatsapp_encaminhamento_telefone TEXT,
     ordem INTEGER NOT NULL DEFAULT 0,
     ativo BOOLEAN NOT NULL DEFAULT true,
     atualizado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -75,7 +77,11 @@ CREATE TABLE IF NOT EXISTS portaria_assuntos (
         'ORCAMENTO', 'INSUMOS', 'COMERCIAL', 'FINANCEIRO', 'TECNICO', 'PROJETOS', 'OUTRO')),
     CONSTRAINT chk_portaria_assuntos_rotulo CHECK (char_length(btrim(rotulo)) BETWEEN 1 AND 24),
     CONSTRAINT chk_portaria_assuntos_descricao CHECK (descricao IS NULL OR char_length(descricao) BETWEEN 1 AND 72),
-    CONSTRAINT chk_portaria_assuntos_responsaveis CHECK (cardinality(responsaveis) <= 10)
+    CONSTRAINT chk_portaria_assuntos_responsaveis CHECK (cardinality(responsaveis) <= 10),
+    CONSTRAINT chk_portaria_assuntos_whatsapp_nome CHECK (
+        whatsapp_encaminhamento_nome IS NULL OR char_length(btrim(whatsapp_encaminhamento_nome)) BETWEEN 1 AND 80),
+    CONSTRAINT chk_portaria_assuntos_whatsapp_telefone CHECK (
+        whatsapp_encaminhamento_telefone IS NULL OR whatsapp_encaminhamento_telefone ~ '^[0-9]{10,15}$')
 );
 
 -- ─── Lista de concorrentes (só a equipe vê) ─────────────────────────────────
@@ -560,13 +566,6 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
-    -- Serializa ambas as direções da configuração pelo número; evita corrida entre triggers.
-    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.phone_number_id, 74001));
-    -- O número da portaria nunca é o do envio central (BMIBOT): os eventos não podem se misturar.
-    IF EXISTS (SELECT 1 FROM public.envio_whatsapp_config_empresa c
-               WHERE c.cloud_phone_number_id = NEW.phone_number_id) THEN
-        RAISE EXCEPTION 'PORTARIA_NUMERO_DO_ENVIO_CENTRAL';
-    END IF;
     IF TG_OP = 'UPDATE' THEN
         NEW.atualizado_em := statement_timestamp();
     END IF;
@@ -579,23 +578,6 @@ CREATE TRIGGER trg_portaria_config_validar
     BEFORE INSERT OR UPDATE ON portaria_config
     FOR EACH ROW EXECUTE FUNCTION public.portaria_validar_config();
 
-CREATE OR REPLACE FUNCTION public.portaria_validar_numero_envio_central()
-RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
-BEGIN
-    IF NEW.cloud_phone_number_id IS NOT NULL THEN
-        PERFORM pg_advisory_xact_lock(hashtextextended(NEW.cloud_phone_number_id, 74001));
-        IF EXISTS (SELECT 1 FROM public.portaria_config p WHERE p.phone_number_id = NEW.cloud_phone_number_id) THEN
-            RAISE EXCEPTION 'PORTARIA_NUMERO_DO_ENVIO_CENTRAL';
-        END IF;
-    END IF;
-    RETURN NEW;
-END;
-$$;
-DROP TRIGGER IF EXISTS trg_envio_central_validar_numero_portaria ON envio_whatsapp_config_empresa;
-CREATE TRIGGER trg_envio_central_validar_numero_portaria
-    BEFORE INSERT OR UPDATE ON envio_whatsapp_config_empresa
-    FOR EACH ROW EXECUTE FUNCTION public.portaria_validar_numero_envio_central();
-
 -- Roteamento inicial (decisão de 16/12/2026). Não sobrescreve o que a empresa já editou.
 CREATE OR REPLACE FUNCTION public.portaria_semear_assuntos(p_empresa INTEGER)
 RETURNS INTEGER
@@ -605,15 +587,18 @@ AS $$
 DECLARE
     v_inseridos INTEGER;
 BEGIN
-    INSERT INTO public.portaria_assuntos (empresa_id, codigo, rotulo, descricao, responsaveis, ordem)
+    INSERT INTO public.portaria_assuntos (
+        empresa_id, codigo, rotulo, descricao, responsaveis,
+        whatsapp_encaminhamento_nome, whatsapp_encaminhamento_telefone, ordem
+    )
     VALUES
-        (p_empresa, 'ORCAMENTO', 'Orçamento', NULL, ARRAY['Aline'], 1),
-        (p_empresa, 'INSUMOS', 'Compra de insumos', NULL, ARRAY['Aline'], 2),
-        (p_empresa, 'COMERCIAL', 'Comercial e vendas', NULL, ARRAY['Aline'], 3),
-        (p_empresa, 'FINANCEIRO', 'Financeiro', NULL, ARRAY['Aline'], 4),
-        (p_empresa, 'TECNICO', 'Suporte técnico', NULL, ARRAY['Ivan', 'Isaías'], 5),
-        (p_empresa, 'PROJETOS', 'Projetos', 'RFID e coletor de dados', ARRAY['Medeiros'], 6),
-        (p_empresa, 'OUTRO', 'Outro assunto', NULL, ARRAY['Aline'], 7)
+        (p_empresa, 'ORCAMENTO', 'Orçamento', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 1),
+        (p_empresa, 'INSUMOS', 'Compra de insumos', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 2),
+        (p_empresa, 'COMERCIAL', 'Comercial e vendas', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 3),
+        (p_empresa, 'FINANCEIRO', 'Financeiro', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 4),
+        (p_empresa, 'TECNICO', 'Suporte técnico', NULL, ARRAY['Ivan', 'Isaías'], 'Suporte BMI', '5571981650801', 5),
+        (p_empresa, 'PROJETOS', 'Projetos', 'RFID e coletor de dados', ARRAY['Medeiros'], 'Medeiros', NULL, 6),
+        (p_empresa, 'OUTRO', 'Outro assunto', NULL, ARRAY['Aline'], 'Aline BMI', '5571984214556', 7)
     ON CONFLICT (empresa_id, codigo) DO NOTHING;
     GET DIAGNOSTICS v_inseridos = ROW_COUNT;
     RETURN v_inseridos;
@@ -950,6 +935,7 @@ DECLARE
     v_assunto public.portaria_assuntos%ROWTYPE;
     v_situacao TEXT;
     v_nome TEXT;
+    v_empresa_nome TEXT;
 BEGIN
     SELECT * INTO v_s FROM public.portaria_sessoes WHERE id = p_sessao;
     SELECT * INTO v_cfg FROM public.portaria_config WHERE empresa_id = v_s.empresa_id;
@@ -976,7 +962,9 @@ BEGIN
     RETURNING * INTO v_s;
 
     PERFORM public.portaria_cancelar_pendentes(p_sessao, 'ENCAMINHADA');
-    SELECT COALESCE(pc.nome_contato, v_s.nome_tratamento, v_s.nome_perfil) INTO v_nome
+    SELECT COALESCE(pc.nome_contato, v_s.nome_tratamento, v_s.nome_perfil),
+           pc.razao_social
+    INTO v_nome, v_empresa_nome
     FROM (SELECT 1) x LEFT JOIN public.portaria_contatos pc ON pc.id = v_s.contato_id;
     PERFORM public.portaria_enfileirar(p_sessao, 'PASSAGEM', jsonb_build_object(
         'protocolo', v_s.protocolo,
@@ -984,6 +972,9 @@ BEGIN
         'assunto_rotulo', v_assunto.rotulo,
         'responsaveis', to_jsonb(v_assunto.responsaveis),
         'nome_contato', v_nome,
+        'empresa_nome', v_empresa_nome,
+        'whatsapp_encaminhamento_nome', v_assunto.whatsapp_encaminhamento_nome,
+        'whatsapp_encaminhamento_telefone', v_assunto.whatsapp_encaminhamento_telefone,
         'horario', v_situacao));
 
     INSERT INTO public.portal_alertas (empresa_id, equipamento_id, tipo, titulo, detalhe)
@@ -1206,6 +1197,27 @@ SET search_path = pg_catalog, public
 AS $$
     SELECT c.empresa_id FROM public.portaria_config c
     WHERE c.phone_number_id = btrim(COALESCE(p_phone_number_id, ''))
+$$;
+
+-- Indica se o wamid citado pertence a um aviso de OS enviado pelo BMIBOT (envio central)
+-- neste mesmo phone_number_id. Permite coexistência lógica no mesmo número.
+CREATE OR REPLACE FUNCTION public.portaria_wamid_do_envio_central(p_phone_number_id TEXT, p_wamid TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+    SELECT CASE
+        WHEN NULLIF(btrim(COALESCE(p_phone_number_id, '')), '') IS NULL
+          OR NULLIF(btrim(COALESCE(p_wamid, '')), '') IS NULL THEN FALSE
+        ELSE EXISTS (
+            SELECT 1
+            FROM public.envios_whatsapp_tentativas t
+            WHERE t.mensagem_externa_id = btrim(p_wamid)
+              AND t.provedor_usado = 'CLOUD_API'
+              AND t.empresa_id = ANY (public.autoos_whatsapp_empresas_do_numero(btrim(p_phone_number_id)))
+        )
+    END
 $$;
 
 -- Mensagem do cliente (texto, mídia, qualquer coisa que não seja resposta do Flow ou botão).
@@ -2429,7 +2441,7 @@ DECLARE
     v_role TEXT;
     v_obj RECORD;
     v_servico CONSTANT TEXT[] := ARRAY[
-        'portaria_empresa_do_numero', 'portaria_registrar_entrada', 'portaria_registrar_eco',
+        'portaria_empresa_do_numero', 'portaria_wamid_do_envio_central', 'portaria_registrar_entrada', 'portaria_registrar_eco',
         'portaria_registrar_resposta_flow', 'portaria_registrar_botao', 'portaria_reservar_acoes',
         'portaria_concluir_acao', 'portaria_cnpj_cache_obter', 'portaria_cnpj_cache_gravar',
         'portaria_registrar_consulta_cnpj', 'portaria_marcar_offboarded', 'portaria_expirar_sessoes',
