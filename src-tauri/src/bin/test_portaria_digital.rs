@@ -296,6 +296,8 @@ async fn main() -> Result<()> {
         cenario_expiracao(&ctx).await.context("expiração")?;
         cenario_eco_dispara_expiracao(&ctx).await.context("eco que dispara a expiração")?;
         cenario_consulta_cnpj_durante_eco_provisorio(&ctx).await.context("consulta CNPJ durante eco provisório")?;
+        cenario_consulta_cnpj_conclui_por_ultimo(&ctx).await.context("consulta CNPJ conclui depois da saudação")?;
+        cenario_sessao_de_eco_sem_sessao_antes_da_conclusao(&ctx).await.context("sessão criada por eco sem sessão")?;
         cenario_eco_preserva_tentativas_invalidas(&ctx).await.context("eco preserva tentativas inválidas")?;
         cenario_corrigir_cnpj_durante_eco_reenvio(&ctx).await.context("corrigir CNPJ durante eco do reenvio")?;
         cenario_lotes_nao_bloqueantes(&ctx).await.context("lotes sem espera pelo lock")?;
@@ -1835,6 +1837,85 @@ async fn cenario_consulta_cnpj_durante_eco_provisorio(ctx: &Ctx) -> Result<()> {
     let conf = ctx.enviar_tudo(sessao).await?.into_iter().find(|r| r.tipo == "CONFIRMAR_EMPRESA").context("confirmação entregue")?;
     ensure!(conf.payload["razao_social"] == "Empresa Teste SA", "payload com a empresa consultada: {}", conf.payload);
     ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_consulta_cnpj_conclui_por_ultimo(ctx: &Ctx) -> Result<()> {
+    let pool = &ctx.pool;
+    let de = "5571999990091";
+    sqlx::query("DELETE FROM portaria_cnpj_cache WHERE cnpj = '00000000000191'").execute(pool).await?;
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "SAUDACAO_FLOW").context("saudação reservada")?;
+    let token = saudacao.flow_token.clone().context("token")?;
+    let resposta = serde_json::json!({"cnpj": "00000000000191", "nome_contato": "Fabio", "whatsapp_contato": de});
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, resposta).await?;
+    ensure!(res == "CONSULTAR_CNPJ", "consulta enfileirada: {res}");
+    let consulta = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "CONSULTAR_CNPJ").context("consulta reservada")?;
+    let w_saudacao = ctx.wamid("saudacao_bot");
+    eco_bot_provisorio(ctx, de, &w_saudacao).await?;
+    // O resultado chega com a sessão humana provisória: o contato é atualizado, sem confirmação.
+    let r: String = sqlx::query_scalar("SELECT portaria_registrar_consulta_cnpj($1, '00000000000191', 'ENCONTRADO', 'Empresa Teste SA', NULL, 'ATIVA', 'Salvador', 'BA', 'BRASILAPI')")
+        .bind(sessao).fetch_one(pool).await?;
+    ensure!(r == "IGNORADA", "consulta com sessão humana: {r}");
+    // A saudação conclui primeiro: restaura a sessão, mas a consulta ainda está ENVIANDO.
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w_saudacao)).await? == "CONCLUIDA", "saudação concluída");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_CONFIRMACAO", "sessão restaurada");
+    ensure!(ctx.pendentes(sessao).await?.is_empty(), "sem confirmação enquanto a consulta está ENVIANDO: {:?}", ctx.acoes(sessao).await?);
+    // A consulta conclui por último: a confirmação nasce aqui.
+    ensure!(ctx.concluir(consulta.acao_id, "ENVIADA", None).await? == "CONCLUIDA", "consulta concluída");
+    ensure!(ctx.pendentes(sessao).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "confirmação recuperada: {:?}", ctx.acoes(sessao).await?);
+    let conf = ctx.enviar_tudo(sessao).await?.into_iter().find(|r| r.tipo == "CONFIRMAR_EMPRESA").context("confirmação entregue")?;
+    ensure!(conf.payload["razao_social"] == "Empresa Teste SA", "payload com a empresa consultada: {}", conf.payload);
+    ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_sessao_de_eco_sem_sessao_antes_da_conclusao(ctx: &Ctx) -> Result<()> {
+    let pool = &ctx.pool;
+    // (a) Eco do bot sem sessão aberta + mensagem do cliente ANTES da conclusão: a sessão substituta
+    // nasce humana provisória e a conclusão a restaura e reprocessa a mensagem (saudação enfileirada).
+    let de = "5571999990092";
+    let (_, antiga, _) = ctx.msg(NUMERO_A, de).await?;
+    let antiga = antiga.context("sessão antiga")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == antiga).context("saudação")?;
+    ctx.encerrar(antiga).await?;
+    let w = ctx.wamid("eco_sem_sessao");
+    let r: String = sqlx::query_scalar("SELECT resultado FROM portaria_registrar_eco($1, $2, $3, NULL, 'text', NULL)")
+        .bind(NUMERO_A).bind(&w).bind(de).fetch_one(pool).await?;
+    ensure!(r == "REGISTRADO", "eco sem sessão: {r}");
+    let (res, nova, acao) = ctx.msg(NUMERO_A, de).await?;
+    let nova = nova.context("substituta")?;
+    ensure!(res == "HUMANO" && acao.is_none() && nova != antiga, "substituta nasce humana: {res}");
+    ensure!(ctx.estado(nova).await? == "EM_ATENDIMENTO_HUMANO", "substituta humana até a conclusão");
+    ensure!(buffer_da_sessao(ctx, nova).await? == 1, "mensagem guardada na substituta");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "conclusão");
+    let origem: String = sqlx::query_scalar("SELECT origem FROM portaria_eventos WHERE wamid = $1").bind(&w).fetch_one(pool).await?;
+    ensure!(origem == "BOT", "eco reclassificado: {origem}");
+    ensure!(ctx.estado(nova).await? != "EM_ATENDIMENTO_HUMANO", "substituta restaurada: {}", ctx.estado(nova).await?);
+    ensure!(ctx.pendentes(nova).await? == vec!["SAUDACAO_FLOW".to_string()], "mensagem reprocessada inicia a conversa: {:?}", ctx.acoes(nova).await?);
+    ensure!(buffer_da_sessao(ctx, nova).await? == 0, "buffer vazio");
+    ctx.encerrar(nova).await?;
+
+    // (b) Eco humano de verdade (outro wamid): a substituta continua humana e o buffer é descartado.
+    let de = "5571999990093";
+    let (_, antiga, _) = ctx.msg(NUMERO_A, de).await?;
+    let antiga = antiga.context("sessão antiga b")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == antiga).context("saudação b")?;
+    ctx.encerrar(antiga).await?;
+    let (w_bot, w_humano) = (ctx.wamid("bot_b"), ctx.wamid("humano_b"));
+    for w in [&w_bot, &w_humano] {
+        let r: String = sqlx::query_scalar("SELECT resultado FROM portaria_registrar_eco($1, $2, $3, NULL, 'text', NULL)")
+            .bind(NUMERO_A).bind(w).bind(de).fetch_one(pool).await?;
+        ensure!(r == "REGISTRADO", "eco sem sessão b: {r}");
+    }
+    let (_, nova, _) = ctx.msg(NUMERO_A, de).await?;
+    let nova = nova.context("substituta b")?;
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w_bot)).await? == "CONCLUIDA", "conclusão b");
+    ensure!(ctx.estado(nova).await? == "EM_ATENDIMENTO_HUMANO", "eco humano mantém a substituta humana");
+    ensure!(ctx.acoes(nova).await?.is_empty(), "nada enfileirado");
+    ensure!(buffer_da_sessao(ctx, nova).await? == 0, "buffer descartado");
+    ctx.encerrar(nova).await?;
     Ok(())
 }
 

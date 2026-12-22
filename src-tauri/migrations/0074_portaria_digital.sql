@@ -1242,6 +1242,8 @@ DECLARE
     v_rec RECORD;
     v_fechada TIMESTAMPTZ;
     v_eco TIMESTAMPTZ;
+    v_eco_anexado BOOLEAN;
+    v_provisoria BOOLEAN;
     v_res RECORD;
 BEGIN
     SELECT * INTO v_cfg FROM public.portaria_config c WHERE c.phone_number_id = btrim(COALESCE(p_phone_number_id, ''));
@@ -1281,12 +1283,19 @@ BEGIN
             nome_perfil = COALESCE(v_nome, s.nome_perfil), atualizado_em = statement_timestamp()
         WHERE s.id = v_sessao;
         UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
-        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sessao AND s.estado = 'EM_ATENDIMENTO_HUMANO') AND EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO') THEN
+        -- Envio em andamento na própria sessão ou, numa sessão substituta humana só por um eco ainda
+        -- não confirmado (estado_antes_eco), em outra sessão da mesma conversa.
+        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sessao AND s.estado = 'EM_ATENDIMENTO_HUMANO')
+           AND EXISTS (SELECT 1 FROM public.portaria_acoes a JOIN public.portaria_sessoes sa ON sa.id = a.sessao_id
+                       WHERE a.estado = 'ENVIANDO'
+                         AND (a.sessao_id = v_sessao
+                              OR (sa.empresa_id = v_cfg.empresa_id AND sa.telefone_chave = v_chave
+                                  AND EXISTS (SELECT 1 FROM public.portaria_sessoes s2
+                                              WHERE s2.id = v_sessao AND s2.estado_antes_eco IS NOT NULL)))) THEN
             INSERT INTO public.portaria_entradas_pendentes_eco
                 (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
             SELECT v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
                     'entrada', jsonb_build_object('nome_perfil', p_nome_perfil, 'tipo', p_tipo), v_momento
-            WHERE EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO')
             ON CONFLICT (wamid) DO NOTHING;
             RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
             RETURN;
@@ -1300,7 +1309,7 @@ BEGIN
     -- encerramento, inclusive eco que chegou antes desta mensagem: a equipe já está conversando.
     SELECT max(s.encerrada_em) INTO v_fechada FROM public.portaria_sessoes s
     WHERE s.empresa_id = v_cfg.empresa_id AND s.telefone_chave = v_chave AND s.estado IN ('ENCERRADA', 'EXPIRADA');
-    SELECT max(e.momento) INTO v_eco FROM public.portaria_eventos e
+    SELECT max(e.momento), bool_or(e.sessao_id IS NOT NULL) INTO v_eco, v_eco_anexado FROM public.portaria_eventos e
     WHERE e.empresa_id = v_cfg.empresa_id AND e.telefone_chave = v_chave AND e.origem = 'EQUIPE_APP'
       AND e.momento >= v_momento - INTERVAL '24 hours'
       AND (v_fechada IS NULL OR e.momento > v_fechada
@@ -1308,13 +1317,18 @@ BEGIN
            -- antes da varredura): ficou sem sessão e foi recebido no instante do encerramento.
            -- Eco antigo da sessão expirada tem sessao_id e não entra por aqui.
            OR (e.sessao_id IS NULL AND e.recebido_em >= v_fechada));
+    -- Sessão humana só por eco sem sessão (talvez o de um envio do próprio bot ainda não concluído):
+    -- provisória. O eco passa a pertencer a ela e a mensagem fica guardada, para a conclusão do
+    -- envio reclassificar o eco, restaurar a sessão e reprocessar a mensagem. Qualquer eco que já
+    -- pertencia a uma sessão é humano de fato e mantém o comportamento anterior.
+    v_provisoria := v_eco IS NOT NULL AND NOT COALESCE(v_eco_anexado, FALSE);
 
     SELECT * INTO v_rec FROM public.portaria_reconhecer(v_cfg.empresa_id, v_chave);
 
     INSERT INTO public.portaria_sessoes AS s
         (empresa_id, telefone_chave, telefone_wa, wa_user_id, nome_perfil, protocolo, estado,
          contato_id, cliente_id, reconhecido_por, reconhecido_autoos, nome_tratamento, marcacoes,
-         primeira_entrada_em, ultima_entrada_em, humano_assumiu_em, ultimo_humano_em)
+         primeira_entrada_em, ultima_entrada_em, humano_assumiu_em, ultimo_humano_em, estado_antes_eco)
     VALUES
         (v_cfg.empresa_id, v_chave, v_de, v_uid, v_nome,
          public.portaria_novo_protocolo(v_cfg.empresa_id, v_cfg.fuso, v_momento),
@@ -1323,10 +1337,20 @@ BEGIN
          COALESCE(v_rec.reconhecido_por IN ('CLIENTE', 'CONTATO_CLIENTE'), FALSE),
          COALESCE(v_rec.nome, v_nome),
          CASE WHEN v_rec.clientes_distintos > 1 THEN ARRAY['CONFERIR_CADASTRO'] ELSE '{}'::TEXT[] END,
-         v_momento, v_momento, v_eco, v_eco)
+         v_momento, v_momento, v_eco, v_eco, CASE WHEN v_provisoria THEN 'NOVA' END)
     RETURNING s.id INTO v_sessao;
     UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
 
+    IF v_provisoria THEN
+        UPDATE public.portaria_eventos e SET sessao_id = v_sessao
+        WHERE e.empresa_id = v_cfg.empresa_id AND e.telefone_chave = v_chave AND e.origem = 'EQUIPE_APP'
+          AND e.sessao_id IS NULL AND e.momento >= v_momento - INTERVAL '24 hours'
+          AND (v_fechada IS NULL OR e.momento > v_fechada OR e.recebido_em >= v_fechada);
+        INSERT INTO public.portaria_entradas_pendentes_eco
+            (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
+        VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
+                'entrada', jsonb_build_object('nome_perfil', p_nome_perfil, 'tipo', p_tipo), v_momento);
+    END IF;
     IF v_eco IS NOT NULL THEN
         RETURN QUERY SELECT 'HUMANO'::TEXT, v_sessao, NULL::TEXT;
         RETURN;
@@ -1916,6 +1940,37 @@ BEGIN
 END;
 $$;
 
+-- Recupera a confirmação da empresa que a consulta de CNPJ não enfileirou porque a sessão estava
+-- humana (provisoriamente) quando ela voltou: portaria_aplicar_consulta atualizou o contato mas
+-- não enfileirou. Chamada com a conversa travada, na restauração da sessão e na conclusão da
+-- própria consulta (que pode ser a última a concluir). Em AGUARDANDO_CONFIRMACAO, com a consulta
+-- concluída e sem nenhuma confirmação pendente, em envio ou já enviada depois da última consulta
+-- (uma confirmação de um envio anterior do formulário não vale), enfileira CONFIRMAR_EMPRESA.
+CREATE OR REPLACE FUNCTION public.portaria_recuperar_confirmacao(p_sessao BIGINT)
+RETURNS VOID
+LANGUAGE plpgsql
+VOLATILE
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
+               WHERE s.id = p_sessao AND s.estado = 'AGUARDANDO_CONFIRMACAO')
+       AND EXISTS (SELECT 1 FROM public.portaria_acoes a
+                   WHERE a.sessao_id = p_sessao AND a.tipo = 'CONSULTAR_CNPJ' AND a.estado = 'ENVIADA')
+       AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes a
+                       WHERE a.sessao_id = p_sessao
+                         AND ((a.tipo = 'CONSULTAR_CNPJ' AND a.estado IN ('PENDENTE', 'ENVIANDO'))
+                              OR (a.tipo IN ('CONFIRMAR_EMPRESA', 'REPETIR_CONFIRMACAO')
+                                  AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA')
+                                  AND a.id > COALESCE((SELECT max(c.id) FROM public.portaria_acoes c
+                                                       WHERE c.sessao_id = p_sessao
+                                                         AND c.tipo = 'CONSULTAR_CNPJ'), 0)))) THEN
+        PERFORM public.portaria_enfileirar(p_sessao, 'CONFIRMAR_EMPRESA',
+                                           public.portaria_payload_confirmacao(p_sessao));
+    END IF;
+END;
+$$;
+
 -- Reconciliação do silêncio provisório de uma sessão (chamada com a conversa travada). Restaura a
 -- sessão quando ela ficou humana só por ecos que viraram BOT; `p_acao_excluida` é a ação que acaba de
 -- concluir (não conta como envio em andamento).
@@ -1966,26 +2021,7 @@ BEGIN
               SELECT 1 FROM public.portaria_acoes p
               WHERE p.sessao_id = a.sessao_id AND p.tipo = 'LEMBRETE'
                 AND p.estado IN ('PENDENTE', 'ENVIANDO')));
-        -- A consulta de CNPJ pode ter voltado enquanto a sessão estava humana
-        -- (provisoriamente): portaria_aplicar_consulta atualizou o contato mas não enfileirou
-        -- a confirmação. Restaurada em AGUARDANDO_CONFIRMACAO, com a consulta concluída e sem
-        -- nenhuma confirmação pendente, em envio ou já enviada depois da última consulta (uma
-        -- confirmação de um envio anterior do formulário não vale), enfileira CONFIRMAR_EMPRESA.
-        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
-                   WHERE s.id = p_sessao AND s.estado = 'AGUARDANDO_CONFIRMACAO')
-           AND EXISTS (SELECT 1 FROM public.portaria_acoes a
-                       WHERE a.sessao_id = p_sessao AND a.tipo = 'CONSULTAR_CNPJ' AND a.estado = 'ENVIADA')
-           AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes a
-                           WHERE a.sessao_id = p_sessao
-                             AND ((a.tipo = 'CONSULTAR_CNPJ' AND a.estado IN ('PENDENTE', 'ENVIANDO'))
-                                  OR (a.tipo IN ('CONFIRMAR_EMPRESA', 'REPETIR_CONFIRMACAO')
-                                      AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA')
-                                      AND a.id > COALESCE((SELECT max(c.id) FROM public.portaria_acoes c
-                                                           WHERE c.sessao_id = p_sessao
-                                                             AND c.tipo = 'CONSULTAR_CNPJ'), 0)))) THEN
-            PERFORM public.portaria_enfileirar(p_sessao, 'CONFIRMAR_EMPRESA',
-                                               public.portaria_payload_confirmacao(p_sessao));
-        END IF;
+        PERFORM public.portaria_recuperar_confirmacao(p_sessao);
         PERFORM public.portaria_reprocessar_entradas_eco(p_sessao);
     END IF;
 END;
@@ -2071,10 +2107,18 @@ BEGIN
     -- restaurada aqui: o estado e as marcas humanas ficam como estão.
     IF v_a.tipo <> 'CONSULTAR_CNPJ' THEN
         PERFORM public.portaria_reconciliar_silencio(v_a.sessao_id, v_a.id);
+    ELSE
+        -- A consulta pode ser a última a concluir: a sessão já foi restaurada por outra ação e a
+        -- confirmação só ficou faltando porque esta consulta ainda estava ENVIANDO.
+        PERFORM public.portaria_recuperar_confirmacao(v_a.sessao_id);
     END IF;
     -- Sessão substituta (conversa reaberta antes da conclusão): restaurada se ficou humana só por esse eco.
     FOREACH v_sub IN ARRAY v_substitutas LOOP
         PERFORM public.portaria_reconciliar_silencio(v_sub, v_a.id);
+        -- Sem outro envio a esperar: se continua humana, as entradas guardadas são descartadas.
+        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s WHERE s.id = v_sub AND s.estado = 'EM_ATENDIMENTO_HUMANO') THEN
+            DELETE FROM public.portaria_entradas_pendentes_eco WHERE sessao_id = v_sub;
+        END IF;
     END LOOP;
     -- Se um eco humano genuíno venceu a corrida, as entradas ficam silenciosas e são
     -- descartadas, mas só depois que nenhum envio da sessão está mais em andamento.
