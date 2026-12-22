@@ -191,7 +191,8 @@ describe("portaria-whatsapp", () => {
     actions = [action("PASSAGEM", {
       protocolo: "PT-261222-042",
       nome_contato: "Maria",
-      empresa_nome: "Empresa Exemplo LTDA",
+      empresa_nome: "BMI TAG Atendimento",
+      cliente_empresa_nome: "Empresa Exemplo LTDA",
       responsaveis: ["Aline"],
       whatsapp_encaminhamento_nome: "Aline BMI",
       whatsapp_encaminhamento_telefone: "5571984214556",
@@ -218,6 +219,43 @@ describe("portaria-whatsapp", () => {
       }],
     });
     expect(concluded()[0].p_wamids_extras).toEqual([expect.stringMatching(/^wamid./)]);
+  });
+
+  it("link wa.me da PASSAGEM usa a empresa do cliente, não a empresa que atende", async () => {
+    actions = [action("PASSAGEM", {
+      protocolo: "PT-261222-044", nome_contato: "Maria", empresa_nome: "BMI TAG Atendimento",
+      cliente_empresa_nome: "Cliente Exemplo LTDA", responsaveis: ["Aline"],
+      whatsapp_encaminhamento_nome: "Aline BMI", whatsapp_encaminhamento_telefone: "5571984214556", horario: "DENTRO",
+    })];
+    await run();
+    const decoded = decodeURIComponent(outbound[0].body.text.body.split("?text=")[1]);
+    expect(decoded).toContain("empresa Cliente Exemplo LTDA");
+    expect(decoded).not.toContain("BMI TAG Atendimento");
+    // Sem empresa do cliente: cai no nome do contato, nunca na empresa que atende.
+    outbound = [];
+    actions = [action("PASSAGEM", {
+      protocolo: "PT-261222-045", nome_contato: "Maria", empresa_nome: "BMI TAG Atendimento",
+      cliente_empresa_nome: null, responsaveis: ["Aline"],
+      whatsapp_encaminhamento_nome: "Aline BMI", whatsapp_encaminhamento_telefone: "5571984214556", horario: "DENTRO",
+    })];
+    await run();
+    const decoded2 = decodeURIComponent(outbound[0].body.text.body.split("?text=")[1]);
+    expect(decoded2).toContain("Maria");
+    expect(decoded2).not.toContain("BMI TAG Atendimento");
+  });
+
+  it("horário descrito respeita overrides de dia da semana, inclusive dia fechado", async () => {
+    actions = [action("AVISO_FORA_HORARIO", { situacao_horario: "FORA", horario_config: { seg_sex: [["08:00", "17:00"]], sex: [] } })];
+    await run();
+    expect(outbound[0].body.text.body).toContain("de segunda a sexta, das 8h às 17h; exceto sexta");
+    outbound = [];
+    actions = [action("AVISO_FORA_HORARIO", { situacao_horario: "FORA", horario_config: { seg_sex: [["08:00", "17:00"]], sex: [["08:00", "12:00"]], sab: [["09:00", "12:00"]] } })];
+    await run();
+    const body = outbound[0].body.text.body as string;
+    expect(body).toContain("segunda, das 8h às 17h");
+    expect(body).toContain("sexta, das 8h às 12h");
+    expect(body).toContain("sábado, das 9h às 12h");
+    expect(body).not.toContain("de segunda a sexta");
   });
 
   it("PASSAGEM sem WhatsApp de encaminhamento envia apenas a mensagem de protocolo, sem cartão nem erro", async () => {
