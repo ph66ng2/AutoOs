@@ -2,7 +2,7 @@
 
 Bot de triagem no número do suporte, que fica em coexistência com o app WhatsApp Business: identifica quem escreve, pergunta o assunto e passa a conversa para a pessoa certa, com alerta no sino. Quando alguém da equipe responde pelo app ou pelo WhatsApp Web, o bot se cala.
 
-Esta parte (PR 1) é só o banco: migration `src-tauri/migrations/0074_portaria_digital.sql`. O webhook (PR 2), o motor que envia as mensagens (PR 3) e a ativação na Meta (PR 5) vêm em PRs próprios; a tela no AutoOS (PR 4) está em "Tela no AutoOS" abaixo. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
+Esta parte começou pelo banco (PR 1), seguida pelo webhook (PR 2) e pelo motor de envio (PR 3). A tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
 
 ## Tabelas
 
@@ -93,6 +93,25 @@ As funções de entrada (`portaria_registrar_*`) devolvem o `resultado`, a `sess
 O `flow_token` é gerado na reserva das ações com Flow e devolvido só ali. A sessão guarda apenas o sha256 dos últimos 5 tokens. A reserva também devolve o destino (o número como veio da Meta), o `phone_number_id`, o `flow_id`, o protocolo e o payload. Nos menus, o payload já vem com a lista de assuntos ativos (`id` = `assunto:<codigo>`).
 
 Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi revogado de PUBLIC, anon, authenticated e service_role. Só as RPCs de webhook, motor e manutenção são concedidas a service_role. Toda entrada é deduplicada por `wamid` e trava a conversa (empresa + número) com `pg_advisory_xact_lock`. Quando uma operação também trava a sessão, a ordem é advisory da conversa antes da linha da sessão; a reserva trava a ação entre essas duas etapas e mantém `SKIP LOCKED`. Os dois lotes (`portaria_reservar_acoes` e `portaria_expirar_sessoes`) percorrem as conversas em ordens diferentes; por isso usam `portaria_tentar_travar_conversa` (`pg_try_advisory_xact_lock`, sem espera) e pulam a conversa ocupada para a próxima rodada, o que evita deadlock entre lotes. As RPCs unitárias (webhook, conclusão, encerramento) continuam esperando pelo lock com `portaria_travar_conversa`. Um eco da equipe que chega após o prazo da sessão aberta (antes da varredura) expira a sessão antiga, mas fica registrado no instante do encerramento e põe a conversa seguinte em atendimento humano. Se a consulta de CNPJ volta enquanto a sessão está humana por um eco provisório do próprio bot, a confirmação é enfileirada quando a saudação conclui e a sessão é restaurada, ou quando a própria consulta conclui por último (`portaria_recuperar_confirmacao`). Se a mensagem do cliente chega depois de um eco sem sessão (a do envio já encerrada) e antes da conclusão desse envio, a sessão substituta nasce humana provisória (`estado_antes_eco = 'NOVA'`), o eco passa a pertencer a ela e a mensagem fica guardada; a conclusão reclassifica o eco, restaura a sessão e reprocessa a mensagem (ou, se sobrou eco humano, descarta o buffer). Os momentos vindos da Meta são limitados por `LEAST(p_momento, statement_timestamp())`.
+
+## Webhook (PR 2)
+
+`supabase/functions/whatsapp-webhook/index.ts` serve os dois números; a lógica da portaria fica em `supabase/functions/_shared/portaria-webhook.ts`.
+
+- **Separação:** para cada `metadata.phone_number_id`, o webhook chama `portaria_empresa_do_numero` (uma vez por pedido). Se o número é da portaria, todo o change vai só para as RPCs `portaria_*`; `whatsapp_webhook_registrar_status` e `_mensagem` do BMIBOT nunca são chamadas. Fora da portaria, o fluxo do BMIBOT é o mesmo de antes.
+- **`messages` (número da portaria):** `statuses[]` é ignorado. `nfm_reply` → `portaria_registrar_resposta_flow` (JSON inválido vira objeto vazio; o banco responde `TOKEN_INVALIDO`). `button_reply`/`list_reply` com id → `portaria_registrar_botao`. O resto (texto, mídia, reação, etc.) → `portaria_registrar_entrada`, só com o tipo normalizado (`[a-z_]`, até 40; senão `outro`). O `wa_user_id` vem de `from_user_id` ou de `contacts[].user_id`.
+- **`smb_message_echoes`:** só para número da portaria (outros são ignorados). Cada eco (`message_echoes[]`, ou `messages[]` como alternativa), inclusive `edit` e `revoke`, vai para `portaria_registrar_eco` com o destinatário em `to`.
+- **`account_update`:** `ACCOUNT_OFFBOARDED` → `portaria_marcar_offboarded` (identificador: `phone_number_id`, `waba_id` ou o id da entrada; motivo curto sem dados pessoais). Outros eventos: 200 sem ação.
+- **`history` e `smb_app_state_sync`:** descartados com 200, sem escrita, sem consulta ao banco e sem log.
+- **Falha:** erro ao consultar o número ou gravar devolve 503 para a Meta reenviar (o banco deduplica por `wamid`). A assinatura `X-Hub-Signature-256` continua obrigatória. Nenhum telefone, texto ou segredo vai para log ou resposta.
+
+## Motor de envio (PR 3)
+
+`supabase/functions/portaria-whatsapp/index.ts` executa a fila da migration 0074. Chamadas POST exigem `Authorization: Bearer` com `PORTARIA_CRON_SECRET` ou `SUPABASE_SERVICE_ROLE_KEY`; as comparações usam SHA-256 em tempo constante. Sem segredo de execução e sem service role, responde 503; token inválido responde 401. O envio usa `WHATSAPP_PORTARIA_ACCESS_TOKEN` (fallback `WHATSAPP_ACCESS_TOKEN`) e `WHATSAPP_GRAPH_VERSION` (padrão `v21.0`).
+
+Cada rodada expira sessões, reserva até 10 ações (configurável no JSON `limite`, máximo 50) e processa as reservas em sequência. `limpar_retencao: true` pede a limpeza de retenção nessa rodada. Consultas CNPJ usam o cache de 30 dias, BrasilAPI e ReceitaWS como fallback; os resultados são registrados pelas RPCs próprias. Mensagens são montadas em `supabase/functions/_shared/portaria-textos.ts` sem emojis. Falhas HTTP são concluídas como `FALHOU`; falhas de rede durante o envio ficam `INCERTA` para não duplicar uma mensagem possivelmente enviada. O JSON de resposta contém apenas contadores, sem números ou tokens.
+
+O deploy fica fora da seleção automática do workflow. A função só é publicada quando o nome `portaria-whatsapp` é pedido no disparo manual, depois das migrations necessárias. O teste `src/public-status/portaria-whatsapp-function.test.ts` cobre autorização, fila, textos, consultas e estados de envio.
 
 ## Tela no AutoOS (PR 4)
 
