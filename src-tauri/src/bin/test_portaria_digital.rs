@@ -296,6 +296,8 @@ async fn main() -> Result<()> {
         cenario_expiracao(&ctx).await.context("expiração")?;
         cenario_eco_dispara_expiracao(&ctx).await.context("eco que dispara a expiração")?;
         cenario_consulta_cnpj_durante_eco_provisorio(&ctx).await.context("consulta CNPJ durante eco provisório")?;
+        cenario_eco_preserva_tentativas_invalidas(&ctx).await.context("eco preserva tentativas inválidas")?;
+        cenario_corrigir_cnpj_durante_eco_reenvio(&ctx).await.context("corrigir CNPJ durante eco do reenvio")?;
         cenario_lotes_nao_bloqueantes(&ctx).await.context("lotes sem espera pelo lock")?;
         cenario_protocolo_e_isolamento(&ctx).await.context("protocolo e isolamento")?;
         cenario_interativas_user_id(&ctx).await.context("Flow/botão por wa_user_id")?;
@@ -1701,6 +1703,66 @@ async fn cenario_consulta_cnpj_durante_eco_provisorio(ctx: &Ctx) -> Result<()> {
     ensure!(ctx.pendentes(sessao).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "confirmação enfileirada: {:?}", ctx.acoes(sessao).await?);
     let conf = ctx.enviar_tudo(sessao).await?.into_iter().find(|r| r.tipo == "CONFIRMAR_EMPRESA").context("confirmação entregue")?;
     ensure!(conf.payload["razao_social"] == "Empresa Teste SA", "payload com a empresa consultada: {}", conf.payload);
+    ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_eco_preserva_tentativas_invalidas(ctx: &Ctx) -> Result<()> {
+    let de = "5571999990350";
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao).context("saudação")?;
+    let token = saudacao.flow_token.clone().context("token")?;
+    ctx.flow(NUMERO_A, de, &token, serde_json::json!({"sem_cnpj": true})).await?;
+    ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&ctx.wamid("bot"))).await?;
+    ctx.enviar_tudo(sessao).await?;
+    let (res, _, _) = ctx.botao(NUMERO_A, de, "Confirmo").await?;
+    ensure!(res == "MENU_ASSUNTO", "confirmo: {res}");
+    ctx.enviar_tudo(sessao).await?;
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "aguarda assunto");
+    let (res, _, acao) = ctx.msg(NUMERO_A, de).await?;
+    ensure!(res == "REGISTRADA" && acao.as_deref() == Some("REPETIR_MENU"), "1ª resposta inválida repete o menu: {res} {acao:?}");
+    let repetir = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "REPETIR_MENU").context("repetição reservada")?;
+    let w = ctx.wamid("eco_repetir_menu");
+    eco_bot_provisorio(ctx, de, &w).await?;
+    ensure!(ctx.concluir(repetir.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "repetição concluída");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "estado restaurado");
+    let t: i16 = sqlx::query_scalar("SELECT tentativas_invalidas FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(&ctx.pool).await?;
+    ensure!(t == 1, "contador preservado: {t}");
+    let (res, _, _) = ctx.msg(NUMERO_A, de).await?;
+    ensure!(res == "ENCAMINHADA", "2ª resposta inválida encaminha: {res}");
+    ensure!(ctx.marcacoes(sessao).await?.contains(&"ASSUNTO_NAO_ESCOLHIDO".to_string()), "marca ASSUNTO_NAO_ESCOLHIDO");
+    ctx.encerrar(sessao).await?;
+    Ok(())
+}
+
+async fn cenario_corrigir_cnpj_durante_eco_reenvio(ctx: &Ctx) -> Result<()> {
+    let de = "5571999990351";
+    sqlx::query("DELETE FROM portaria_cnpj_cache WHERE cnpj = '00000000000191'").execute(&ctx.pool).await?;
+    let (_, sessao, _) = ctx.msg(NUMERO_A, de).await?;
+    let sessao = sessao.context("sessão")?;
+    let saudacao = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao).context("saudação")?;
+    let token = saudacao.flow_token.clone().context("token")?;
+    ctx.flow(NUMERO_A, de, &token, serde_json::json!({"sem_cnpj": true})).await?;
+    ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&ctx.wamid("bot"))).await?;
+    ctx.enviar_tudo(sessao).await?;
+    let (res, _, acao) = ctx.botao(NUMERO_A, de, "corrigir").await?;
+    ensure!(res == "REENVIAR_FLOW" && acao.as_deref() == Some("REENVIAR_FLOW"), "corrigir: {res}");
+    let reenvio = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "REENVIAR_FLOW").context("reenvio reservado")?;
+    let token = reenvio.flow_token.clone().context("token do reenvio")?;
+    let resposta = serde_json::json!({"cnpj": "00000000000191", "nome_contato": "Fabio", "whatsapp_contato": de});
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, resposta).await?;
+    ensure!(res == "CONSULTAR_CNPJ", "nova consulta: {res}");
+    let consulta = ctx.reservar().await?.into_iter().find(|r| r.sessao_id == sessao && r.tipo == "CONSULTAR_CNPJ").context("consulta reservada")?;
+    let w = ctx.wamid("eco_reenvio");
+    eco_bot_provisorio(ctx, de, &w).await?;
+    let r: String = sqlx::query_scalar("SELECT portaria_registrar_consulta_cnpj($1, '00000000000191', 'ENCONTRADO', 'Empresa Teste SA', NULL, 'ATIVA', 'Salvador', 'BA', 'BRASILAPI')")
+        .bind(sessao).fetch_one(&ctx.pool).await?;
+    ensure!(r == "IGNORADA", "consulta com sessão humana: {r}");
+    ensure!(ctx.concluir(consulta.acao_id, "ENVIADA", None).await? == "CONCLUIDA", "consulta concluída");
+    ensure!(ctx.concluir(reenvio.acao_id, "ENVIADA", Some(&w)).await? == "CONCLUIDA", "reenvio concluído");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_CONFIRMACAO", "restaurada");
+    ensure!(ctx.pendentes(sessao).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "nova confirmação: {:?}", ctx.acoes(sessao).await?);
     ctx.encerrar(sessao).await?;
     Ok(())
 }

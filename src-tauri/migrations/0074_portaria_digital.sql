@@ -1366,7 +1366,6 @@ BEGIN
         estado = 'EM_ATENDIMENTO_HUMANO',
         humano_assumiu_em = COALESCE(s.humano_assumiu_em, v_momento),
         ultimo_humano_em = GREATEST(COALESCE(s.ultimo_humano_em, v_momento), v_momento),
-        tentativas_invalidas = 0,
         atualizado_em = statement_timestamp()
     WHERE s.id = v_sessao;
     UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
@@ -1957,7 +1956,8 @@ BEGIN
         -- A consulta de CNPJ pode ter voltado enquanto a sessão estava humana
         -- (provisoriamente): portaria_aplicar_consulta atualizou o contato mas não enfileirou
         -- a confirmação. Restaurada em AGUARDANDO_CONFIRMACAO, com a consulta concluída e sem
-        -- nenhuma confirmação pendente, em envio ou já enviada, enfileira CONFIRMAR_EMPRESA.
+        -- nenhuma confirmação pendente, em envio ou já enviada depois da última consulta (uma
+        -- confirmação de um envio anterior do formulário não vale), enfileira CONFIRMAR_EMPRESA.
         IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
                    WHERE s.id = v_a.sessao_id AND s.estado = 'AGUARDANDO_CONFIRMACAO')
            AND EXISTS (SELECT 1 FROM public.portaria_acoes a
@@ -1966,7 +1966,10 @@ BEGIN
                            WHERE a.sessao_id = v_a.sessao_id
                              AND ((a.tipo = 'CONSULTAR_CNPJ' AND a.estado IN ('PENDENTE', 'ENVIANDO'))
                                   OR (a.tipo IN ('CONFIRMAR_EMPRESA', 'REPETIR_CONFIRMACAO')
-                                      AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA')))) THEN
+                                      AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA')
+                                      AND a.id > COALESCE((SELECT max(c.id) FROM public.portaria_acoes c
+                                                           WHERE c.sessao_id = v_a.sessao_id
+                                                             AND c.tipo = 'CONSULTAR_CNPJ'), 0)))) THEN
             PERFORM public.portaria_enfileirar(v_a.sessao_id, 'CONFIRMAR_EMPRESA',
                                                public.portaria_payload_confirmacao(v_a.sessao_id));
         END IF;
