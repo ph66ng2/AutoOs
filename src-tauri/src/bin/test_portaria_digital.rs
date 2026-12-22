@@ -250,8 +250,9 @@ async fn limpar(pool: &PgPool) -> Result<()> {
 }
 
 async fn criar_empresa(pool: &PgPool, nome: &str) -> Result<i32> {
+    let titulo = if nome == "a" { "BMI portaria a".to_string() } else { format!("Empresa portaria {nome}") };
     Ok(sqlx::query_scalar("INSERT INTO empresas (nome, email, status) VALUES ($1, $2, 'ativo') RETURNING id")
-        .bind(format!("Empresa portaria {nome}"))
+        .bind(titulo)
         .bind(format!("{PREFIXO_EMAIL}{nome}@example.test"))
         .fetch_one(pool)
         .await?)
@@ -387,6 +388,7 @@ async fn cenario_seeds(ctx: &Ctx) -> Result<()> {
     .bind(ctx.empresa_a)
     .fetch_all(pool)
     .await?;
+    // Empresa BMI recebe o pré-preenchimento com Aline BMI, Suporte BMI e Medeiros.
     let destinos_esperados = vec![
         ("ORCAMENTO", Some("Aline BMI"), Some("5571984214556")),
         ("INSUMOS", Some("Aline BMI"), Some("5571984214556")),
@@ -397,8 +399,22 @@ async fn cenario_seeds(ctx: &Ctx) -> Result<()> {
         ("OUTRO", Some("Aline BMI"), Some("5571984214556")),
     ];
     for ((cod, nome, tel), (ec, en, et)) in destinos.iter().zip(&destinos_esperados) {
-        ensure!(cod == ec && nome.as_deref() == *en && tel.as_deref() == *et, "destino whatsapp {cod}: {nome:?} {tel:?}");
+        ensure!(cod == ec && nome.as_deref() == *en && tel.as_deref() == *et, "destino whatsapp BMI {cod}: {nome:?} {tel:?}");
     }
+
+    // Empresa genérica (não-BMI) recebe assuntos genéricos sem telefones/nomes da BMI TAG.
+    sqlx::query("SELECT portaria_semear_assuntos($1)").bind(ctx.empresa_b).execute(pool).await?;
+    let destinos_b: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT codigo, whatsapp_encaminhamento_nome, whatsapp_encaminhamento_telefone FROM portaria_assuntos WHERE empresa_id = $1 ORDER BY ordem",
+    )
+    .bind(ctx.empresa_b)
+    .fetch_all(pool)
+    .await?;
+    ensure!(destinos_b.len() == 7, "7 assuntos genéricos semeados na empresa B");
+    for (cod, nome, tel) in &destinos_b {
+        ensure!(nome.is_none() && tel.is_none(), "empresa genérica deve nascer sem encaminhamento: {cod}: {nome:?} {tel:?}");
+    }
+    sqlx::query("DELETE FROM portaria_assuntos WHERE empresa_id = $1").bind(ctx.empresa_b).execute(pool).await?;
 
     // Idempotente: semear de novo não duplica nem sobrescreve edição.
     sqlx::query("UPDATE portaria_assuntos SET responsaveis = '{Paula}' WHERE empresa_id = $1 AND codigo = 'FINANCEIRO'")
@@ -1239,7 +1255,7 @@ async fn cenario_rodada_final(ctx: &Ctx) -> Result<()> {
     let tem_chave: bool = sqlx::query_scalar("SELECT portaria_payload_confirmacao($1) ? 'whatsapp_contato'").bind(sessao).fetch_one(pool).await?;
     ensure!(tem_chave, "payload de confirmação sem whatsapp_contato");
     for r in [&saudacao, &confirmacao] {
-        ensure!(r.payload.get("empresa_nome").and_then(|v| v.as_str()) == Some("Empresa portaria a"), "empresa_nome: {}", r.payload);
+        ensure!(r.payload.get("empresa_nome").and_then(|v| v.as_str()) == Some("BMI portaria a"), "empresa_nome: {}", r.payload);
         ensure!(r.payload.get("abertura_hoje").is_some(), "abertura_hoje ausente: {}", r.payload);
     }
     ctx.encerrar(sessao).await?;
