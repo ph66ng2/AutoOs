@@ -14,6 +14,7 @@ Tudo aqui mexe em produção ou na Meta e **só começa com o ok explícito do P
 - Número do BMIBOT já ativo na WhatsApp Cloud API (`envio_whatsapp_config_empresa.cloud_phone_number_id`) com webhook apontando para `whatsapp-webhook`.
 - Política de privacidade publicada e informada no app da Meta. Ela deve dizer que a portaria usa CNPJ, nome e WhatsApp do contato apenas para o atendimento, sem guardar o conteúdo das mensagens.
 - Acesso ao Supabase de produção e ao painel da Meta (WhatsApp Manager da WABA do BMIBOT) com a conta administradora.
+- Versão do AutoOS desktop com a tela **Portaria** (abas Configuração e **Assuntos e responsáveis**, PR 4 da pilha) já instalada, necessária para configurar a portaria antes da observação ou da ativação.
 
 ## Ordem de publicação
 
