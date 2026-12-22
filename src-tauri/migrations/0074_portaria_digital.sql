@@ -640,6 +640,18 @@ AS $$
     SELECT pg_advisory_xact_lock(hashtext('portaria:' || p_empresa || ':' || p_chave))
 $$;
 
+-- Versão não bloqueante para os lotes (portaria_reservar_acoes e portaria_expirar_sessoes):
+-- eles percorrem conversas em ordens diferentes (enviar_apos/id x id da sessão), então esperar
+-- pelo lock poderia gerar deadlock entre dois lotes. Conversa ocupada fica para a próxima
+-- rodada (coerente com SKIP LOCKED). RPCs unitárias continuam com portaria_travar_conversa.
+CREATE OR REPLACE FUNCTION public.portaria_tentar_travar_conversa(p_empresa INTEGER, p_chave TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+SET search_path = pg_catalog
+AS $$
+    SELECT pg_try_advisory_xact_lock(hashtext('portaria:' || p_empresa || ':' || p_chave))
+$$;
+
 CREATE OR REPLACE FUNCTION public.portaria_cancelar_pendentes(p_sessao BIGINT, p_motivo TEXT, p_tipos TEXT[] DEFAULT NULL)
 RETURNS INTEGER
 LANGUAGE plpgsql
@@ -1248,7 +1260,11 @@ BEGIN
     SELECT max(e.momento) INTO v_eco FROM public.portaria_eventos e
     WHERE e.empresa_id = v_cfg.empresa_id AND e.telefone_chave = v_chave AND e.origem = 'EQUIPE_APP'
       AND e.momento >= v_momento - INTERVAL '24 hours'
-      AND (v_fechada IS NULL OR e.momento > v_fechada);
+      AND (v_fechada IS NULL OR e.momento > v_fechada
+           -- Eco que ele mesmo disparou a expiração da sessão anterior (chegou depois do prazo,
+           -- antes da varredura): ficou sem sessão e foi recebido no instante do encerramento.
+           -- Eco antigo da sessão expirada tem sessao_id e não entra por aqui.
+           OR (e.sessao_id IS NULL AND e.recebido_em >= v_fechada));
 
     SELECT * INTO v_rec FROM public.portaria_reconhecer(v_cfg.empresa_id, v_chave);
 
@@ -1328,8 +1344,10 @@ BEGIN
 
     PERFORM public.portaria_travar_conversa(v_cfg.empresa_id, v_chave);
 
-    INSERT INTO public.portaria_eventos (wamid, empresa_id, telefone_chave, origem, tipo, momento)
-    VALUES (v_wamid, v_cfg.empresa_id, v_chave, 'EQUIPE_APP', v_tipo, v_momento)
+    -- recebido_em explícito (instante da instrução): se este eco expirar a sessão antiga em
+    -- portaria_sessao_aberta, encerrada_em recebe o mesmo instante e a nova conversa ainda o enxerga.
+    INSERT INTO public.portaria_eventos (wamid, empresa_id, telefone_chave, origem, tipo, momento, recebido_em)
+    VALUES (v_wamid, v_cfg.empresa_id, v_chave, 'EQUIPE_APP', v_tipo, v_momento, statement_timestamp())
     ON CONFLICT (wamid) DO NOTHING
     RETURNING wamid INTO v_inserido;
     IF v_inserido IS NULL THEN
@@ -1761,7 +1779,9 @@ BEGIN
         SELECT s.telefone_chave INTO v_chave FROM public.portaria_sessoes s WHERE s.id = v_a.sessao_id;
         IF NOT FOUND THEN CONTINUE; END IF;
         -- Ordem global: advisory da conversa, ação e linha da sessão; SKIP LOCKED permanece.
-        PERFORM public.portaria_travar_conversa(v_a.empresa_id, v_chave);
+        IF NOT public.portaria_tentar_travar_conversa(v_a.empresa_id, v_chave) THEN
+            CONTINUE;
+        END IF;
         SELECT * INTO v_a FROM public.portaria_acoes a
         WHERE a.id = v_a.id AND a.estado = 'PENDENTE' FOR UPDATE SKIP LOCKED;
         IF NOT FOUND THEN CONTINUE; END IF;
@@ -1934,6 +1954,22 @@ BEGIN
                   SELECT 1 FROM public.portaria_acoes p
                   WHERE p.sessao_id = a.sessao_id AND p.tipo = 'LEMBRETE'
                     AND p.estado IN ('PENDENTE', 'ENVIANDO')));
+            -- A consulta de CNPJ pode ter voltado enquanto a sessão estava humana
+            -- (provisoriamente): portaria_aplicar_consulta atualizou o contato mas não enfileirou
+            -- a confirmação. Restaurada em AGUARDANDO_CONFIRMACAO, com a consulta concluída e sem
+            -- nenhuma confirmação pendente, em envio ou já enviada, enfileira CONFIRMAR_EMPRESA.
+            IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
+                       WHERE s.id = v_a.sessao_id AND s.estado = 'AGUARDANDO_CONFIRMACAO')
+               AND EXISTS (SELECT 1 FROM public.portaria_acoes a
+                           WHERE a.sessao_id = v_a.sessao_id AND a.tipo = 'CONSULTAR_CNPJ' AND a.estado = 'ENVIADA')
+               AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes a
+                               WHERE a.sessao_id = v_a.sessao_id
+                                 AND ((a.tipo = 'CONSULTAR_CNPJ' AND a.estado IN ('PENDENTE', 'ENVIANDO'))
+                                      OR (a.tipo IN ('CONFIRMAR_EMPRESA', 'REPETIR_CONFIRMACAO')
+                                          AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA')))) THEN
+                PERFORM public.portaria_enfileirar(v_a.sessao_id, 'CONFIRMAR_EMPRESA',
+                                                   public.portaria_payload_confirmacao(v_a.sessao_id));
+            END IF;
             PERFORM public.portaria_reprocessar_entradas_eco(v_a.sessao_id);
         END IF;
     END IF;
@@ -2108,8 +2144,11 @@ BEGIN
         WHERE s.estado NOT IN ('ENCERRADA', 'EXPIRADA')
         ORDER BY s.id
     LOOP
-        -- Mesma ordem das entradas: advisory da conversa e depois linha da sessão.
-        PERFORM public.portaria_travar_conversa(v_s.empresa_id, v_s.telefone_chave);
+        -- Advisory da conversa sem esperar (a reserva percorre em outra ordem; esperar poderia
+        -- gerar deadlock entre os lotes). Conversa ocupada fica para a próxima varredura.
+        IF NOT public.portaria_tentar_travar_conversa(v_s.empresa_id, v_s.telefone_chave) THEN
+            CONTINUE;
+        END IF;
         SELECT s.id, s.estado, s.marcacoes,
                GREATEST(s.ultima_entrada_em, COALESCE(s.ultimo_humano_em, s.ultima_entrada_em))
                    < statement_timestamp() - make_interval(hours => c.sessao_expira_horas) AS vencida,
