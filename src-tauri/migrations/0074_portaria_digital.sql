@@ -1199,6 +1199,27 @@ AS $$
     WHERE c.phone_number_id = btrim(COALESCE(p_phone_number_id, ''))
 $$;
 
+-- Indica se o wamid citado pertence a um aviso de OS enviado pelo BMIBOT (envio central)
+-- neste mesmo phone_number_id. Permite coexistência lógica no mesmo número.
+CREATE OR REPLACE FUNCTION public.portaria_wamid_do_envio_central(p_phone_number_id TEXT, p_wamid TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+    SELECT CASE
+        WHEN NULLIF(btrim(COALESCE(p_phone_number_id, '')), '') IS NULL
+          OR NULLIF(btrim(COALESCE(p_wamid, '')), '') IS NULL THEN FALSE
+        ELSE EXISTS (
+            SELECT 1
+            FROM public.envios_whatsapp_tentativas t
+            WHERE t.mensagem_externa_id = btrim(p_wamid)
+              AND t.provedor_usado = 'CLOUD_API'
+              AND t.empresa_id = ANY (public.autoos_whatsapp_empresas_do_numero(btrim(p_phone_number_id)))
+        )
+    END
+$$;
+
 -- Mensagem do cliente (texto, mídia, qualquer coisa que não seja resposta do Flow ou botão).
 -- resultado: NUMERO_DESCONHECIDO, INVALIDA, DUPLICADO, HUMANO (equipe atende; bot calado),
 --            OBSERVACAO (registrada e classificada, nada na fila), NOVA_SESSAO, REGISTRADA, ENCAMINHADA.
@@ -2420,7 +2441,7 @@ DECLARE
     v_role TEXT;
     v_obj RECORD;
     v_servico CONSTANT TEXT[] := ARRAY[
-        'portaria_empresa_do_numero', 'portaria_registrar_entrada', 'portaria_registrar_eco',
+        'portaria_empresa_do_numero', 'portaria_wamid_do_envio_central', 'portaria_registrar_entrada', 'portaria_registrar_eco',
         'portaria_registrar_resposta_flow', 'portaria_registrar_botao', 'portaria_reservar_acoes',
         'portaria_concluir_acao', 'portaria_cnpj_cache_obter', 'portaria_cnpj_cache_gravar',
         'portaria_registrar_consulta_cnpj', 'portaria_marcar_offboarded', 'portaria_expirar_sessoes',
