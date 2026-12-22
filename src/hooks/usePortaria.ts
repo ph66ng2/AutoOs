@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { db } from "@/lib/db";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
+import { useAtualizacaoAoVivo } from "@/hooks/useAtualizacaoAoVivo";
 import type {
   PortariaAssunto,
   PortariaAssuntoInput,
@@ -27,31 +28,40 @@ export function useSessaoPortaria() {
   return { empresaId, perfilId };
 }
 
+interface OpcoesLeitura {
+  /** Sem esqueleto (depois de uma ação ou numa recarga ao vivo). */
+  silencioso?: boolean;
+  /** Recarga ao vivo/foco: não renova a sessão e uma falha mantém os dados na tela. */
+  segundoPlano?: boolean;
+}
+
 /**
  * Leitura genérica com descarte de respostas atrasadas: a última chamada vence. Recarregar em
  * silêncio (depois de uma ação) não pisca o esqueleto.
  */
-function useLeitura<T>(ler: (() => Promise<T>) | null, inicial: T) {
+function useLeitura<T>(ler: ((segundoPlano: boolean) => Promise<T>) | null, inicial: T) {
   const [data, setData] = useState<T>(inicial);
   const [loading, setLoading] = useState(Boolean(ler));
   const [error, setError] = useState<string | null>(null);
   const pedido = useRef(0);
 
-  const carregar = useCallback(async (opcoes?: { silencioso?: boolean }) => {
+  const carregar = useCallback(async (opcoes?: OpcoesLeitura) => {
     const meu = ++pedido.current;
     if (!ler) {
       setLoading(false);
       return;
     }
-    if (!opcoes?.silencioso) setLoading(true);
+    const segundoPlano = Boolean(opcoes?.segundoPlano);
+    if (!opcoes?.silencioso && !segundoPlano) setLoading(true);
     try {
-      const resultado = await ler();
+      const resultado = await ler(segundoPlano);
       if (meu !== pedido.current) return;
       setData(resultado);
       setError(null);
     } catch (cause) {
       if (meu !== pedido.current) return;
-      setError(mensagem(cause));
+      // Recarga automática que falhou (sessão bloqueada, rede): a lista fica como estava.
+      if (!segundoPlano) setError(mensagem(cause));
     } finally {
       if (meu === pedido.current) setLoading(false);
     }
@@ -64,14 +74,26 @@ function useLeitura<T>(ler: (() => Promise<T>) | null, inicial: T) {
   return { data, setData, loading, error, carregar };
 }
 
+/** Atendimentos e contatos mudam por fora (webhook, motor, eco da equipe, outro computador). */
+const TABELAS_AO_VIVO = ["portaria_sessoes", "portaria_contatos"];
+
+function useRecargaAoVivo(ativo: boolean, carregar: (opcoes?: OpcoesLeitura) => Promise<void>) {
+  useAtualizacaoAoVivo(TABELAS_AO_VIVO, () => {
+    if (ativo) void carregar({ silencioso: true, segundoPlano: true });
+  });
+}
+
 export function usePortariaSessoes(estado: string | null, busca: string) {
   const { empresaId, perfilId } = useSessaoPortaria();
   const termo = busca.trim();
   const ler = useCallback(
-    () => db.portariaListarSessoes(empresaId!, estado ?? undefined, termo || undefined),
+    (segundoPlano: boolean) => segundoPlano
+      ? db.portariaListarSessoes(empresaId!, estado ?? undefined, termo || undefined, undefined, true)
+      : db.portariaListarSessoes(empresaId!, estado ?? undefined, termo || undefined),
     [empresaId, estado, termo],
   );
   const { data, loading, error, carregar } = useLeitura<PortariaSessaoResumo[]>(empresaId ? ler : null, []);
+  useRecargaAoVivo(Boolean(empresaId), carregar);
 
   const encerrar = useCallback(async (sessaoId: number) => {
     if (!empresaId || !perfilId) throw new Error("Acesso sensível bloqueado. Informe o PIN para continuar.");
@@ -122,8 +144,14 @@ export function usePortariaConcorrentes() {
 export function usePortariaContatos(busca: string) {
   const { empresaId } = useSessaoPortaria();
   const termo = busca.trim();
-  const ler = useCallback(() => db.portariaListarContatos(empresaId!, termo || undefined), [empresaId, termo]);
+  const ler = useCallback(
+    (segundoPlano: boolean) => segundoPlano
+      ? db.portariaListarContatos(empresaId!, termo || undefined, undefined, true)
+      : db.portariaListarContatos(empresaId!, termo || undefined),
+    [empresaId, termo],
+  );
   const { data, loading, error, carregar } = useLeitura<PortariaContato[]>(empresaId ? ler : null, []);
+  useRecargaAoVivo(Boolean(empresaId), carregar);
 
   const excluir = useCallback(async (contatoId: number) => {
     if (!empresaId) throw new Error("Acesso sensível bloqueado. Informe o PIN para continuar.");
@@ -139,6 +167,7 @@ export function usePortariaConfig() {
   const ler = useCallback(() => db.portariaObterConfig(empresaId!), [empresaId]);
   const { data, setData, loading, error, carregar } = useLeitura<PortariaConfig | null>(empresaId ? ler : null, null);
 
+  /** `input.atualizadoEm` é o token da configuração que o formulário carregou. */
   const salvar = useCallback(async (input: Omit<PortariaConfigInput, "empresaId">) => {
     if (!empresaId) throw new Error("Acesso sensível bloqueado. Informe o PIN para continuar.");
     const salva = await db.portariaSalvarConfig({ ...input, empresaId });

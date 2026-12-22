@@ -14,6 +14,8 @@ import { PortariaContatos } from "@/components/portaria/PortariaContatos";
 import { PortariaConfiguracao } from "@/components/portaria/PortariaConfiguracao";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { useEstadoLembrado } from "@/hooks/useEstadoLembrado";
+import { EscopoAvisoAoSair, useAvisoAoSair } from "@/hooks/useAvisoAoSair";
+import { useEscSai } from "@/hooks/useEscSai";
 import { SENSITIVE_PERMISSIONS } from "@/types";
 
 const ABAS = [
@@ -38,14 +40,26 @@ export default function Portaria() {
     permission: SENSITIVE_PERMISSIONS.DELETE_RECORDS,
   }), [ensureSensitiveAccess]);
 
+  // Um aviso só para a página: a configuração informa se está pela metade pelo escopo. Menu,
+  // Ctrl+K e voltar perguntam pelo bloqueio; trocar de aba (que desmonta o formulário) e Esc
+  // passam por `sairComAviso`.
+  const avisoAoSair = useAvisoAoSair(false);
+  const { sairComAviso } = avisoAoSair;
+  const trocarDeAba = useCallback((proxima: Aba) => {
+    sairComAviso(() => setAba(proxima));
+  }, [sairComAviso, setAba]);
+  useEscSai(avisoAoSair.algoNaoSalvo, () => trocarDeAba("atendimentos"));
+
   const somenteLeitura = !podeConfigurar && aba !== "atendimentos" && aba !== "contatos";
 
   return (
+    <EscopoAvisoAoSair aviso={avisoAoSair}>
     <div className="space-y-secao">
       <PageHeader titulo="Portaria Digital" />
+      {avisoAoSair.dialogo}
       <Card className="rounded-2xl">
         <CardContent className="space-y-4 p-borda">
-          <Tabs value={aba} onValueChange={(valor) => setAba(valor as Aba)}>
+          <Tabs value={aba} onValueChange={(valor) => trocarDeAba(valor as Aba)}>
             <TabsList className="h-auto flex-wrap justify-start">
               {ABAS.map(([valor, rotulo]) => (
                 <TabsTrigger key={valor} value={valor}>{rotulo}</TabsTrigger>
@@ -66,5 +80,6 @@ export default function Portaria() {
         </CardContent>
       </Card>
     </div>
+    </EscopoAvisoAoSair>
   );
 }

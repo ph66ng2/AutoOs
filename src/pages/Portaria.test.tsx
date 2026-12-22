@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { PortariaAssunto, PortariaConcorrente, PortariaConfig, PortariaContato, PortariaSessaoResumo, SensitivePermission } from "@/types";
 import { diasParaHorario, horarioParaDias, validarHorario } from "@/lib/portaria";
+import { distribuirMudancas, recarregarTodas } from "@/lib/ao-vivo";
 
 const mocks = vi.hoisted(() => ({
   db: {
@@ -268,6 +269,7 @@ describe("Portaria Digital", () => {
       fuso: "America/Bahia",
       horario: { seg_sex: [["08:00", "12:00"], ["13:00", "17:00"]], sab: [["08:00", "12:00"]] },
       feriados: ["2027-01-01"], atrasoPrimeiraRespostaS: 20, sessaoExpiraHoras: 24, lembreteAposMin: 30, retencaoMeses: 12,
+      atualizadoEm: "2026-12-01 09:00:00-03",
     }));
     expect(mocks.sucesso).toHaveBeenCalledWith("Portaria", "Configuração da portaria salva.", "Salvar configuração");
   });
@@ -291,6 +293,111 @@ describe("Portaria Digital", () => {
     await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Segunda: o início (08:00) precisa ser antes do fim (07:00).");
     expect(mocks.db.portariaSalvarConfig).not.toHaveBeenCalled();
+  });
+
+  it("primeira gravação da configuração vai sem token de concorrência", async () => {
+    const user = userEvent.setup();
+    mocks.db.portariaObterConfig.mockResolvedValue(null);
+    renderizar();
+    await abrirAba(user, "Configuração e feriados");
+    await user.type(await screen.findByLabelText("phone_number_id"), "555");
+    await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
+    await waitFor(() => expect(mocks.db.portariaSalvarConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ phoneNumberId: "555", atualizadoEm: null }),
+    ));
+  });
+
+  it("conflito de concorrência mostra o erro e recarrega a configuração ao pedir", async () => {
+    const user = userEvent.setup();
+    mocks.db.portariaSalvarConfig.mockRejectedValue(new Error(
+      "Conflito de concorrência: a configuração da portaria foi alterada em outro computador. Recarregue a configuração antes de salvar novamente.",
+    ));
+    renderizar();
+    await abrirAba(user, "Configuração e feriados");
+    await user.click(await screen.findByRole("switch", { name: "Portaria ativa" }));
+    await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("alterada em outro computador");
+    mocks.db.portariaObterConfig.mockResolvedValue({ ...config, ativa: false, atualizadoEm: "2026-12-22 11:00:00-03" });
+    await user.click(screen.getByRole("button", { name: "Recarregar configuração" }));
+    await waitFor(() => expect(mocks.db.portariaObterConfig).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Desligada")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
+    await waitFor(() => expect(mocks.db.portariaSalvarConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ atualizadoEm: "2026-12-22 11:00:00-03" }),
+    ));
+  });
+
+  it("trocar de aba com a configuração pela metade pergunta antes de descartar", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Configuração e feriados");
+    await user.click(await screen.findByRole("switch", { name: "Portaria ativa" }));
+
+    await abrirAba(user, "Concorrentes");
+    const dialogo = await screen.findByRole("alertdialog");
+    expect(dialogo).toHaveTextContent("Sair sem salvar?");
+    await user.click(within(dialogo).getByRole("button", { name: "Continuar editando" }));
+    expect(screen.getByRole("tab", { name: "Configuração e feriados" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Em observação")).toBeInTheDocument();
+
+    await abrirAba(user, "Concorrentes");
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Sair sem salvar" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Concorrentes" })).toHaveAttribute("aria-selected", "true"));
+    expect(await screen.findByText("Rival SA")).toBeInTheDocument();
+
+    await abrirAba(user, "Configuração e feriados");
+    expect(await screen.findByText("Desligada")).toBeInTheDocument();
+    expect(mocks.db.portariaSalvarConfig).not.toHaveBeenCalled();
+  });
+
+  it("trocar de aba com a configuração limpa não pergunta", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Configuração e feriados");
+    await screen.findByLabelText("phone_number_id");
+    await abrirAba(user, "Concorrentes");
+    expect(await screen.findByText("Rival SA")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("atendimentos recarregam em segundo plano quando uma sessão muda por fora", async () => {
+    renderizar();
+    expect(await screen.findByText("PT-261222-001")).toBeInTheDocument();
+    const nova: PortariaSessaoResumo = { ...sessao, id: 43, protocolo: "PT-261222-002", estado: "AGUARDANDO_ASSUNTO" };
+    mocks.db.portariaListarSessoes.mockResolvedValue([nova, sessao, encerrada]);
+    distribuirMudancas([{ tabela: "portaria_sessoes", id: 43, referencia: null, operacao: "I" }]);
+    expect(await screen.findByText("PT-261222-002")).toBeInTheDocument();
+    expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, undefined, undefined, undefined, true);
+  });
+
+  it("falha na recarga ao vivo mantém a lista de atendimentos", async () => {
+    renderizar();
+    expect(await screen.findByText("PT-261222-001")).toBeInTheDocument();
+    mocks.db.portariaListarSessoes.mockRejectedValue(new Error("Acesso sensível bloqueado. Informe o PIN para continuar."));
+    recarregarTodas();
+    await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("PT-261222-001")).toBeInTheDocument();
+    expect(screen.queryByText(/Acesso sensível bloqueado/)).not.toBeInTheDocument();
+  });
+
+  it("mudança de outra tabela não recarrega os atendimentos", async () => {
+    renderizar();
+    expect(await screen.findByText("PT-261222-001")).toBeInTheDocument();
+    distribuirMudancas([{ tabela: "equipamentos", id: 1, referencia: null, operacao: "U" }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mocks.db.portariaListarSessoes).toHaveBeenCalledTimes(1);
+  });
+
+  it("contatos recarregam em segundo plano quando um contato muda por fora", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Contatos (LGPD)");
+    const excluir = { name: "Excluir contato Gráfica Exemplo LTDA (LGPD)" };
+    expect(await screen.findByRole("button", excluir)).toBeInTheDocument();
+    mocks.db.portariaListarContatos.mockResolvedValue([]);
+    distribuirMudancas([{ tabela: "portaria_contatos", id: 77, referencia: null, operacao: "D" }]);
+    await waitFor(() => expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, undefined, undefined, true));
+    await waitFor(() => expect(screen.queryByRole("button", excluir)).not.toBeInTheDocument());
   });
 });
 

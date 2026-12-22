@@ -1,5 +1,5 @@
 /** Aba Configuração: liga/desliga, modo observação, números da Meta, tempos, horário e feriados. */
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,7 @@ import { CarregandoSkeleton, SkeletonFormulario } from "@/components/ui/skeleton
 import { ErroDaLista } from "@/components/portaria/Etiquetas";
 import { usePortariaConfig } from "@/hooks/usePortaria";
 import { useNotification } from "@/hooks/useNotification";
+import { useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import { formatDatePtBr } from "@/lib/date-utils";
 import {
   DATA_ISO,
@@ -93,17 +94,38 @@ function validar(f: Formulario): string | null {
   return validarHorario(f.dias);
 }
 
+function mesmoFormulario(a: Formulario, b: Formulario): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function ehConflito(mensagem: string): boolean {
+  return mensagem.includes("Conflito de concorrência");
+}
+
 export function PortariaConfiguracao({ podeEditar }: { podeEditar: boolean }) {
   const { config, loading, error, salvar, recarregar } = usePortariaConfig();
-  const [form, setForm] = useState<Formulario>(() => paraFormulario(null));
+  // `base` é o que veio do banco; o formulário está "sujo" quando difere dela.
+  const [base, setBase] = useState<Formulario>(() => paraFormulario(null));
+  const [form, setForm] = useState<Formulario>(base);
   const [novoFeriado, setNovoFeriado] = useState("");
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const notificacao = useNotification();
 
   useEffect(() => {
-    if (!loading) setForm(paraFormulario(config));
+    if (loading) return;
+    const carregado = paraFormulario(config);
+    setBase(carregado);
+    setForm(carregado);
+    setNovoFeriado("");
   }, [config, loading]);
+
+  const sujo = useMemo(
+    () => podeEditar && (!mesmoFormulario(form, base) || novoFeriado !== ""),
+    [podeEditar, form, base, novoFeriado],
+  );
+  // Dentro do escopo da página: só informa; trocar de aba, menu e voltar perguntam antes.
+  useAvisoAoSair(sujo);
 
   if (loading) return <CarregandoSkeleton rotulo="Carregando configuração"><SkeletonFormulario /></CarregandoSkeleton>;
   if (error) return <ErroDaLista titulo="Não foi possível carregar a configuração" erro={error} onTentar={() => void recarregar()} />;
@@ -140,6 +162,9 @@ export function PortariaConfiguracao({ podeEditar }: { podeEditar: boolean }) {
         sessaoExpiraHoras: Number(form.expira),
         lembreteAposMin: Number(form.lembrete),
         retencaoMeses: Number(form.retencao),
+        // Token da configuração que este formulário carregou: outro computador que salvou antes
+        // faz o backend recusar em vez de sobrescrever (ex.: religar uma portaria desligada).
+        atualizadoEm: config?.atualizadoEm ?? null,
       });
       notificacao.success("Portaria", "Configuração da portaria salva.", "Salvar configuração");
     } catch (cause) {
@@ -240,7 +265,16 @@ export function PortariaConfiguracao({ podeEditar }: { podeEditar: boolean }) {
         </section>
       </fieldset>
 
-      {erro && <p role="alert" className="text-sm text-destructive">{erro}</p>}
+      {erro && (
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+          <span className="whitespace-pre-line">{erro}</span>
+          {ehConflito(erro) && (
+            <Button type="button" variant="outline" size="sm" onClick={() => { setErro(null); void recarregar(); }}>
+              Recarregar configuração
+            </Button>
+          )}
+        </div>
+      )}
       {podeEditar && (
         <div className="flex justify-end">
           <Button type="submit" disabled={salvando}>Salvar configuração</Button>
