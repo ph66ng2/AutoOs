@@ -1,5 +1,5 @@
 import { consultarCnpj } from "../_shared/portaria-cnpj.ts";
-import { buildPortariaMessage } from "../_shared/portaria-textos.ts";
+import { buildPortariaContactMessage, buildPortariaMessage } from "../_shared/portaria-textos.ts";
 
 type Env = (name: string) => string | undefined;
 type Rpc = (name: string, args: Record<string, unknown>) => Promise<{ ok: boolean; data?: any }>;
@@ -70,6 +70,22 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
       const data = await response.json().catch(() => null); const wamid = response.ok ? idFrom(data) : null;
       const state = response.ok && wamid ? "ENVIADA" : response.ok ? "INCERTA" : "FALHOU";
+      if (state === "ENVIADA") {
+        const contactRequest = buildPortariaContactMessage(action);
+        if (contactRequest) {
+          try {
+            const contactRes = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
+              body: JSON.stringify(contactRequest),
+              signal: AbortSignal.timeout(15_000),
+            });
+            if (!contactRes.ok) console.error("portaria_whatsapp_contato_falhou", contactRes.status);
+          } catch {
+            console.error("portaria_whatsapp_contato_timeout");
+          }
+        }
+      }
       const persisted = await concluirComRetry(rpc, { p_acao: action.acao_id, p_estado: state, p_wamid: wamid, p_erro: state === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${response.status}).` });
       if (!persisted) result.falhas++;
       else result[state === "ENVIADA" ? "enviadas" : state === "FALHOU" ? "falhas" : "incertas"]++;
