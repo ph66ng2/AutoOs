@@ -393,7 +393,7 @@ async fn cenario_seeds(ctx: &Ctx) -> Result<()> {
         ("COMERCIAL", Some("Aline BMI"), Some("5571984214556")),
         ("FINANCEIRO", Some("Aline BMI"), Some("5571984214556")),
         ("TECNICO", Some("Suporte BMI"), Some("5571981650801")),
-        ("PROJETOS", Some("Medeiros"), None),
+        ("PROJETOS", Some("Medeiros"), Some("5571982235050")),
         ("OUTRO", Some("Aline BMI"), Some("5571984214556")),
     ];
     for ((cod, nome, tel), (ec, en, et)) in destinos.iter().zip(&destinos_esperados) {
