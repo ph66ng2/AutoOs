@@ -82,20 +82,31 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
   const descreverHorario = (cfg: unknown): string | null => {
     if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return null;
     const h = cfg as Record<string, unknown>;
-    const segSex = formatarFaixas(h.seg_sex);
     const diasNome: Array<[string, string]> = [
       ["seg", "segunda"], ["ter", "terça"], ["qua", "quarta"], ["qui", "quinta"],
       ["sex", "sexta"], ["sab", "sábado"], ["dom", "domingo"],
     ];
-    const extras: string[] = [];
-    if (segSex) extras.push(`de segunda a sexta, ${segSex}`);
-    for (const [chave, nome] of diasNome) {
-      if (chave in h) {
-        const f = formatarFaixas(h[chave]);
-        if (f) extras.push(`${nome}, ${f}`);
-      }
+    // Mesma regra de portaria_situacao_horario: a chave do dia tem prioridade sobre seg_sex.
+    const efetivos = diasNome.map(([chave, nome], i) => ({
+      nome,
+      util: i < 5,
+      faixas: chave in h ? formatarFaixas(h[chave]) : (i < 5 ? formatarFaixas(h.seg_sex) : null),
+    }));
+    const partes: string[] = [];
+    const uteis = efetivos.filter((d) => d.util);
+    const comuns = uteis.filter((d) => d.faixas);
+    const mesmoHorario = comuns.length > 0 && comuns.every((d) => d.faixas === comuns[0].faixas);
+    const fechados = uteis.filter((d) => !d.faixas).map((d) => d.nome);
+    const agruparUteis = mesmoHorario && (fechados.length === 0 ? uteis.length === 5 : comuns.length >= 3);
+    if (agruparUteis) {
+      partes.push(`de segunda a sexta, ${comuns[0].faixas}`);
+      if (fechados.length) partes.push(`exceto ${fechados.length === 1 ? fechados[0] : `${fechados.slice(0, -1).join(", ")} e ${fechados[fechados.length - 1]}`}`);
     }
-    return extras.length ? extras.join("; ") : null;
+    for (const d of efetivos) {
+      if (agruparUteis && d.util) continue;
+      if (d.faixas) partes.push(`${d.nome}, ${d.faixas}`);
+    }
+    return partes.length ? partes.join("; ") : null;
   };
   const agenda = descreverHorario(p.horario_config);
   const fuso = s(p.fuso);
@@ -120,7 +131,8 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
       const waLink = buildWaMeLink(telEncaminhamento, {
         destinoNome: nomeDestino,
         protocolo,
-        empresaNome: empresa,
+        // Empresa do cliente, nunca a empresa que atende (empresa_nome pode ser o padrão dela).
+        empresaNome: s(p.cliente_empresa_nome) || s(p.razao_social),
         nomeContato,
       });
       body += `\n\nPara falar direto com ${nomeDestino}, toque no link abaixo ou no cartão de contato a seguir:\n${waLink}`;

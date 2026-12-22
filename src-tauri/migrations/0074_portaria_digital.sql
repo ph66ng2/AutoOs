@@ -1414,7 +1414,13 @@ BEGIN
          v_rec.contato_id, v_rec.cliente_id, v_rec.reconhecido_por,
          COALESCE(v_rec.reconhecido_por IN ('CLIENTE', 'CONTATO_CLIENTE'), FALSE),
          COALESCE(v_rec.nome, v_nome),
-         CASE WHEN v_rec.clientes_distintos > 1 THEN ARRAY['CONFERIR_CADASTRO'] ELSE '{}'::TEXT[] END,
+         (CASE WHEN v_rec.clientes_distintos > 1 THEN ARRAY['CONFERIR_CADASTRO'] ELSE '{}'::TEXT[] END)
+         -- Contato recorrente pula o formulário: reavalia CONCORRENTE pelo CNPJ salvo do contato.
+         || CASE WHEN EXISTS (SELECT 1 FROM public.portaria_contatos pc
+                              JOIN public.portaria_concorrentes k
+                                ON k.empresa_id = pc.empresa_id AND k.cnpj = pc.cnpj
+                              WHERE pc.id = v_rec.contato_id AND pc.empresa_id = v_cfg.empresa_id)
+                 THEN ARRAY['CONCORRENTE'] ELSE '{}'::TEXT[] END,
          v_momento, v_momento, v_eco, v_eco, CASE WHEN v_provisoria THEN 'NOVA' END)
     RETURNING s.id INTO v_sessao;
     UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
@@ -1824,7 +1830,14 @@ BEGIN
         END IF;
     END IF;
 
-    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO' AND EXISTS (SELECT 1 FROM public.portaria_acoes a WHERE a.sessao_id = v_sessao AND a.estado = 'ENVIANDO') THEN
+    -- Mesma checagem da entrada: na sessão ou, numa sessão substituta humana só por eco ainda
+    -- não confirmado (estado_antes_eco), em outra sessão da mesma conversa.
+    IF v_s.estado = 'EM_ATENDIMENTO_HUMANO'
+       AND EXISTS (SELECT 1 FROM public.portaria_acoes a JOIN public.portaria_sessoes sa ON sa.id = a.sessao_id
+                   WHERE a.estado = 'ENVIANDO'
+                     AND (a.sessao_id = v_sessao
+                          OR (sa.empresa_id = v_cfg.empresa_id AND sa.telefone_chave = v_chave
+                              AND v_s.estado_antes_eco IS NOT NULL))) THEN
         INSERT INTO public.portaria_entradas_pendentes_eco
             (wamid, empresa_id, sessao_id, phone_number_id, de, wa_user_id, tipo, argumento, momento)
         VALUES (v_wamid, v_cfg.empresa_id, v_sessao, btrim(p_phone_number_id), v_de, p_wa_user_id,
@@ -2001,7 +2014,14 @@ BEGIN
             'abertura_hoje', public.portaria_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
             'proxima_abertura_hoje', public.portaria_proxima_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
             'horario_config', v_cfg.horario,
-            'fuso', v_cfg.fuso);
+            'fuso', v_cfg.fuso)
+        -- Empresa do cliente (não a empresa que atende), para o link wa.me da PASSAGEM.
+        || CASE WHEN v_a.tipo = 'PASSAGEM' THEN jsonb_build_object('cliente_empresa_nome', (
+                SELECT COALESCE(NULLIF(btrim(pc.razao_social), ''), NULLIF(btrim(pc.nome_fantasia), ''))
+                FROM public.portaria_sessoes sx
+                LEFT JOIN public.portaria_contatos pc ON pc.id = sx.contato_id AND pc.empresa_id = sx.empresa_id
+                WHERE sx.id = v_a.sessao_id))
+           ELSE '{}'::JSONB END;
 
         UPDATE public.portaria_acoes SET estado = 'ENVIANDO', reservada_em = statement_timestamp() WHERE id = v_a.id;
         v_reservadas := v_reservadas + 1;
