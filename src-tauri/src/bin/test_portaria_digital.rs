@@ -1175,6 +1175,23 @@ async fn cenario_eco_duas_acoes_buffer_e_reabertura(ctx: &Ctx) -> Result<()> {
     let depois: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as("SELECT humano_assumiu_em, ultimo_humano_em FROM portaria_sessoes WHERE id = $1").bind(sessao).fetch_one(&ctx.pool).await?;
     ensure!(depois == antes, "marcas humanas intactas: {antes:?} → {depois:?}");
     ctx.encerrar(sessao).await?;
+
+    // (d) Saudação ENVIADA reclassifica o eco e adia a restauração; a confirmação FALHA:
+    // a sessão é restaurada e a entrada guardada é reprocessada (não apagada).
+    let de = "5571999990343";
+    let (sessao, saudacao, confirmacao) = duas_acoes_enviando(ctx, de).await?;
+    let w1 = ctx.wamid("falha_saudacao");
+    eco_bot_provisorio(ctx, de, &w1).await?;
+    let (res, _, acao) = ctx.botao(NUMERO_A, de, "Confirmo").await?;
+    ensure!(res == "HUMANO" && acao.is_none(), "botão guardado: {res}");
+    ensure!(ctx.concluir(saudacao.acao_id, "ENVIADA", Some(&w1)).await? == "CONCLUIDA", "saudação conclui");
+    ensure!(ctx.estado(sessao).await? == "EM_ATENDIMENTO_HUMANO", "restauração adiada");
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 1, "buffer preservado enquanto a confirmação envia");
+    ensure!(ctx.concluir(confirmacao.acao_id, "FALHOU", None).await? == "CONCLUIDA", "confirmação falha");
+    ensure!(ctx.estado(sessao).await? != "EM_ATENDIMENTO_HUMANO", "sessão restaurada após falha: {}", ctx.estado(sessao).await?);
+    ensure!(buffer_da_sessao(ctx, sessao).await? == 0, "buffer reprocessado");
+    ensure!(ctx.estado(sessao).await? == "AGUARDANDO_ASSUNTO", "entrada reprocessada: {}", ctx.estado(sessao).await?);
+    ctx.encerrar(sessao).await?;
     Ok(())
 }
 
