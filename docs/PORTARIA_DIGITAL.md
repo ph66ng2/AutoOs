@@ -2,7 +2,7 @@
 
 Bot de triagem no número do suporte, que fica em coexistência com o app WhatsApp Business: identifica quem escreve, pergunta o assunto e passa a conversa para a pessoa certa, com alerta no sino. Quando alguém da equipe responde pelo app ou pelo WhatsApp Web, o bot se cala.
 
-Esta parte (PR 1) é só o banco: migration `src-tauri/migrations/0074_portaria_digital.sql`. O webhook (PR 2), o motor que envia as mensagens (PR 3), a tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
+Esta parte começou pelo banco (PR 1), seguida pelo webhook (PR 2) e pelo motor de envio (PR 3). A tela no AutoOS (PR 4) e a ativação na Meta (PR 5) vêm depois. O BMIBOT (envio central, 0033–0071) não muda. O número da portaria tem outro `phone_number_id`; triggers nas duas configurações recusam o mesmo número, serializando a validação por advisory lock.
 
 ## Tabelas
 
@@ -104,6 +104,14 @@ Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi re
 - **`account_update`:** `ACCOUNT_OFFBOARDED` → `portaria_marcar_offboarded` (identificador: `phone_number_id`, `waba_id` ou o id da entrada; motivo curto sem dados pessoais). Outros eventos: 200 sem ação.
 - **`history` e `smb_app_state_sync`:** descartados com 200, sem escrita, sem consulta ao banco e sem log.
 - **Falha:** erro ao consultar o número ou gravar devolve 503 para a Meta reenviar (o banco deduplica por `wamid`). A assinatura `X-Hub-Signature-256` continua obrigatória. Nenhum telefone, texto ou segredo vai para log ou resposta.
+
+## Motor de envio (PR 3)
+
+`supabase/functions/portaria-whatsapp/index.ts` executa a fila da migration 0074. Chamadas POST exigem `Authorization: Bearer` com `PORTARIA_CRON_SECRET` ou `SUPABASE_SERVICE_ROLE_KEY`; as comparações usam SHA-256 em tempo constante. Sem segredo de execução e sem service role, responde 503; token inválido responde 401. O envio usa `WHATSAPP_PORTARIA_ACCESS_TOKEN` (fallback `WHATSAPP_ACCESS_TOKEN`) e `WHATSAPP_GRAPH_VERSION` (padrão `v21.0`).
+
+Cada rodada expira sessões, reserva até 10 ações (configurável no JSON `limite`, máximo 50) e processa as reservas em sequência. `limpar_retencao: true` pede a limpeza de retenção nessa rodada. Consultas CNPJ usam o cache de 30 dias, BrasilAPI e ReceitaWS como fallback; os resultados são registrados pelas RPCs próprias. Mensagens são montadas em `supabase/functions/_shared/portaria-textos.ts` sem emojis. Falhas HTTP são concluídas como `FALHOU`; falhas de rede durante o envio ficam `INCERTA` para não duplicar uma mensagem possivelmente enviada. O JSON de resposta contém apenas contadores, sem números ou tokens.
+
+O deploy fica fora da seleção automática do workflow. A função só é publicada quando o nome `portaria-whatsapp` é pedido no disparo manual, depois das migrations necessárias. O teste `src/public-status/portaria-whatsapp-function.test.ts` cobre autorização, fila, textos, consultas e estados de envio.
 
 ## LGPD e retenção
 
