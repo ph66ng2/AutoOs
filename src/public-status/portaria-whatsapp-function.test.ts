@@ -58,10 +58,17 @@ describe("portaria-whatsapp", () => {
     expect(outbound[0].body.interactive.action).toMatchObject({ name: "flow", parameters: { flow_id: "67890", flow_token: "pt-token-secret", flow_cta: "Preencher identificação", flow_action: "navigate" } });
     expect(concluded()[0]).toMatchObject({ p_estado: "ENVIADA", p_wamid: "wamid.test" });
   });
-  it("envia lembrete com o texto aprovado e sem emojis", async () => {
+  it("envia lembrete com Flow interativo quando há ID e token", async () => {
     actions = [action("LEMBRETE")]; await run();
-    expect(outbound[0].body.text.body).toContain("Para agilizar o seu atendimento");
-    expect(outbound[0].body.text.body).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect(outbound[0].body).toMatchObject({ type: "interactive", interactive: { type: "flow", action: { name: "flow", parameters: { flow_id: "67890", flow_token: "pt-token-secret", flow_cta: "Preencher identificação", flow_action: "navigate", flow_action_payload: { screen: "EMPRESA" } } } } });
+    expect(outbound[0].body.interactive.body.text).toContain("Para agilizar o seu atendimento");
+    expect(outbound[0].body.interactive.body.text).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+  it("lembrete sem ID ou token remete ao botão da mensagem anterior", async () => {
+    actions = [{ ...action("LEMBRETE"), flow_token: null }]; await run();
+    expect(outbound[0].body.type).toBe("text");
+    expect(outbound[0].body.text.body).toContain("botão da mensagem anterior");
+    expect(outbound[0].body.text.body).not.toContain("botão abaixo");
   });
   it.each(["CONFIRMAR_EMPRESA", "REPETIR_CONFIRMACAO"]) ("envia confirmação %s", async (tipo) => {
     actions = [action(tipo, { razao_social: "BMI Exemplo", cnpj: "12345678000199", situacao: "ATIVA", nome_contato: "Ana", whatsapp_contato: "5571999990000" })]; await run();
