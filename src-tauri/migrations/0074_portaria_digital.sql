@@ -640,6 +640,18 @@ AS $$
     SELECT pg_advisory_xact_lock(hashtext('portaria:' || p_empresa || ':' || p_chave))
 $$;
 
+-- Versão não bloqueante para os lotes (portaria_reservar_acoes e portaria_expirar_sessoes):
+-- eles percorrem conversas em ordens diferentes (enviar_apos/id x id da sessão), então esperar
+-- pelo lock poderia gerar deadlock entre dois lotes. Conversa ocupada fica para a próxima
+-- rodada (coerente com SKIP LOCKED). RPCs unitárias continuam com portaria_travar_conversa.
+CREATE OR REPLACE FUNCTION public.portaria_tentar_travar_conversa(p_empresa INTEGER, p_chave TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+SET search_path = pg_catalog
+AS $$
+    SELECT pg_try_advisory_xact_lock(hashtext('portaria:' || p_empresa || ':' || p_chave))
+$$;
+
 CREATE OR REPLACE FUNCTION public.portaria_cancelar_pendentes(p_sessao BIGINT, p_motivo TEXT, p_tipos TEXT[] DEFAULT NULL)
 RETURNS INTEGER
 LANGUAGE plpgsql
@@ -1248,7 +1260,11 @@ BEGIN
     SELECT max(e.momento) INTO v_eco FROM public.portaria_eventos e
     WHERE e.empresa_id = v_cfg.empresa_id AND e.telefone_chave = v_chave AND e.origem = 'EQUIPE_APP'
       AND e.momento >= v_momento - INTERVAL '24 hours'
-      AND (v_fechada IS NULL OR e.momento > v_fechada);
+      AND (v_fechada IS NULL OR e.momento > v_fechada
+           -- Eco que ele mesmo disparou a expiração da sessão anterior (chegou depois do prazo,
+           -- antes da varredura): ficou sem sessão e foi recebido no instante do encerramento.
+           -- Eco antigo da sessão expirada tem sessao_id e não entra por aqui.
+           OR (e.sessao_id IS NULL AND e.recebido_em >= v_fechada));
 
     SELECT * INTO v_rec FROM public.portaria_reconhecer(v_cfg.empresa_id, v_chave);
 
@@ -1328,8 +1344,10 @@ BEGIN
 
     PERFORM public.portaria_travar_conversa(v_cfg.empresa_id, v_chave);
 
-    INSERT INTO public.portaria_eventos (wamid, empresa_id, telefone_chave, origem, tipo, momento)
-    VALUES (v_wamid, v_cfg.empresa_id, v_chave, 'EQUIPE_APP', v_tipo, v_momento)
+    -- recebido_em explícito (instante da instrução): se este eco expirar a sessão antiga em
+    -- portaria_sessao_aberta, encerrada_em recebe o mesmo instante e a nova conversa ainda o enxerga.
+    INSERT INTO public.portaria_eventos (wamid, empresa_id, telefone_chave, origem, tipo, momento, recebido_em)
+    VALUES (v_wamid, v_cfg.empresa_id, v_chave, 'EQUIPE_APP', v_tipo, v_momento, statement_timestamp())
     ON CONFLICT (wamid) DO NOTHING
     RETURNING wamid INTO v_inserido;
     IF v_inserido IS NULL THEN
@@ -1348,7 +1366,6 @@ BEGIN
         estado = 'EM_ATENDIMENTO_HUMANO',
         humano_assumiu_em = COALESCE(s.humano_assumiu_em, v_momento),
         ultimo_humano_em = GREATEST(COALESCE(s.ultimo_humano_em, v_momento), v_momento),
-        tentativas_invalidas = 0,
         atualizado_em = statement_timestamp()
     WHERE s.id = v_sessao;
     UPDATE public.portaria_eventos e SET sessao_id = v_sessao WHERE e.wamid = v_wamid;
@@ -1743,6 +1760,10 @@ BEGIN
         RAISE EXCEPTION 'ABANDONO_INVALIDO';
     END IF;
 
+    -- Ação ENVIANDO abandonada (motor interrompido): o buffer é descartado e a ação vira INCERTA
+    -- sem passar por portaria_concluir_acao. Uma sessão ainda em silêncio provisório não é
+    -- restaurada aqui; a expiração da sessão a encerra e uma entrada nova do cliente é tratada
+    -- normalmente. A reconciliação de FALHOU/INCERTA concluídas pelo motor está em portaria_concluir_acao.
     DELETE FROM public.portaria_entradas_pendentes_eco e USING public.portaria_acoes a
     WHERE e.sessao_id = a.sessao_id AND a.estado = 'ENVIANDO'
       AND a.reservada_em < statement_timestamp() - make_interval(mins => p_abandono_minutos);
@@ -1761,7 +1782,9 @@ BEGIN
         SELECT s.telefone_chave INTO v_chave FROM public.portaria_sessoes s WHERE s.id = v_a.sessao_id;
         IF NOT FOUND THEN CONTINUE; END IF;
         -- Ordem global: advisory da conversa, ação e linha da sessão; SKIP LOCKED permanece.
-        PERFORM public.portaria_travar_conversa(v_a.empresa_id, v_chave);
+        IF NOT public.portaria_tentar_travar_conversa(v_a.empresa_id, v_chave) THEN
+            CONTINUE;
+        END IF;
         SELECT * INTO v_a FROM public.portaria_acoes a
         WHERE a.id = v_a.id AND a.estado = 'PENDENTE' FOR UPDATE SKIP LOCKED;
         IF NOT FOUND THEN CONTINUE; END IF;
@@ -1871,14 +1894,6 @@ BEGIN
         motivo = CASE WHEN p_estado = 'ENVIADA' THEN NULL ELSE public.portaria_texto(p_erro, 300) END
     WHERE id = p_acao;
 
-    -- Enquanto outra ação que envia mensagem (tudo menos CONSULTAR_CNPJ, LEMBRETE incluído)
-    -- ainda está ENVIANDO, o silêncio humano é provisório: o buffer de entradas fica.
-    IF p_estado <> 'ENVIADA' AND NOT EXISTS (
-        SELECT 1 FROM public.portaria_acoes a
-        WHERE a.sessao_id = v_a.sessao_id AND a.id <> v_a.id
-          AND a.estado = 'ENVIANDO' AND a.tipo <> 'CONSULTAR_CNPJ') THEN
-        DELETE FROM public.portaria_entradas_pendentes_eco WHERE sessao_id = v_a.sessao_id;
-    END IF;
     IF p_estado = 'ENVIADA' AND v_wamid IS NOT NULL THEN
         UPDATE public.portaria_sessoes SET ultimo_bot_em = statement_timestamp(), atualizado_em = statement_timestamp()
         WHERE id = v_a.sessao_id
@@ -1890,52 +1905,75 @@ BEGIN
         -- confirmado; aguarda outras ações ENVIANDO antes de decidir se sobrou humano.
         UPDATE public.portaria_eventos SET origem = 'BOT', tipo = lower(v_a.tipo)
         WHERE wamid = v_wamid AND sessao_id = v_a.sessao_id AND origem = 'EQUIPE_APP';
-        -- Só restaura quando a sessão ficou humana por um eco provisório (estado_antes_eco
-        -- gravado), sem eco EQUIPE_APP restante e sem outro envio em andamento. Uma sessão
-        -- que nasceu humana (eco anterior à sessão) não tem estado_antes_eco e nunca é
-        -- restaurada aqui: o estado e as marcas humanas ficam como estão.
-        IF NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
-                       WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP')
+    END IF;
+    -- Reconciliação do silêncio provisório: roda em qualquer conclusão de mensagem
+    -- (ENVIADA, FALHOU ou INCERTA), não só na ENVIADA; o buffer só é apagado depois.
+    -- Só restaura quando a sessão ficou humana por um eco provisório (estado_antes_eco
+    -- gravado), sem eco EQUIPE_APP restante e sem outro envio em andamento. Uma sessão
+    -- que nasceu humana (eco anterior à sessão) não tem estado_antes_eco e nunca é
+    -- restaurada aqui: o estado e as marcas humanas ficam como estão.
+    IF v_a.tipo <> 'CONSULTAR_CNPJ'
+       AND NOT EXISTS (SELECT 1 FROM public.portaria_eventos e
+                   WHERE e.sessao_id = v_a.sessao_id AND e.origem = 'EQUIPE_APP')
+       AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes a
+                       WHERE a.sessao_id = v_a.sessao_id AND a.id <> v_a.id
+                         AND a.estado = 'ENVIANDO' AND a.tipo <> 'CONSULTAR_CNPJ')
+       AND EXISTS (SELECT 1 FROM public.portaria_sessoes s
+                   WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO'
+                     AND s.estado_antes_eco IS NOT NULL) THEN
+        -- As marcas são derivadas dos ecos EQUIPE_APP restantes da sessão; assim
+        -- um eco reclassificado não contamina a janela de 24 h, e ecos genuínos ficam.
+        UPDATE public.portaria_sessoes s
+        SET humano_assumiu_em = (SELECT min(e.momento) FROM public.portaria_eventos e
+                                 WHERE e.sessao_id = s.id AND e.origem = 'EQUIPE_APP'),
+            ultimo_humano_em = (SELECT max(e.momento) FROM public.portaria_eventos e
+                                WHERE e.sessao_id = s.id AND e.origem = 'EQUIPE_APP')
+        WHERE s.id = v_a.sessao_id;
+        UPDATE public.portaria_sessoes s
+        SET estado = s.estado_antes_eco,
+            estado_antes_eco = NULL,
+            atualizado_em = statement_timestamp()
+        WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO';
+        -- Reabre o que qualquer eco já reclassificado como BOT cancelou, se a ação
+        -- ainda vale no estado restaurado (um formulário já recebido encerra a etapa
+        -- e a deixa de fora); lembrete enviado ou já pendente nunca volta.
+        UPDATE public.portaria_acoes a
+        SET estado = 'PENDENTE', motivo = NULL, concluida_em = NULL,
+            eco_cancelamento_wamid = NULL
+        FROM public.portaria_sessoes s
+        WHERE a.sessao_id = v_a.sessao_id AND s.id = a.sessao_id
+          AND a.estado = 'CANCELADA'
+          AND a.eco_cancelamento_wamid IS NOT NULL
+          AND EXISTS (SELECT 1 FROM public.portaria_eventos e
+                      WHERE e.wamid = a.eco_cancelamento_wamid
+                        AND e.sessao_id = a.sessao_id AND e.origem = 'BOT')
+          AND public.portaria_acao_vale_no_estado(a.tipo, s.estado)
+          AND NOT (a.tipo = 'LEMBRETE' AND s.lembrete_enviado)
+          AND (a.tipo <> 'LEMBRETE' OR NOT EXISTS (
+              SELECT 1 FROM public.portaria_acoes p
+              WHERE p.sessao_id = a.sessao_id AND p.tipo = 'LEMBRETE'
+                AND p.estado IN ('PENDENTE', 'ENVIANDO')));
+        -- A consulta de CNPJ pode ter voltado enquanto a sessão estava humana
+        -- (provisoriamente): portaria_aplicar_consulta atualizou o contato mas não enfileirou
+        -- a confirmação. Restaurada em AGUARDANDO_CONFIRMACAO, com a consulta concluída e sem
+        -- nenhuma confirmação pendente, em envio ou já enviada depois da última consulta (uma
+        -- confirmação de um envio anterior do formulário não vale), enfileira CONFIRMAR_EMPRESA.
+        IF EXISTS (SELECT 1 FROM public.portaria_sessoes s
+                   WHERE s.id = v_a.sessao_id AND s.estado = 'AGUARDANDO_CONFIRMACAO')
+           AND EXISTS (SELECT 1 FROM public.portaria_acoes a
+                       WHERE a.sessao_id = v_a.sessao_id AND a.tipo = 'CONSULTAR_CNPJ' AND a.estado = 'ENVIADA')
            AND NOT EXISTS (SELECT 1 FROM public.portaria_acoes a
-                           WHERE a.sessao_id = v_a.sessao_id AND a.id <> v_a.id
-                             AND a.estado = 'ENVIANDO' AND a.tipo <> 'CONSULTAR_CNPJ')
-           AND EXISTS (SELECT 1 FROM public.portaria_sessoes s
-                       WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO'
-                         AND s.estado_antes_eco IS NOT NULL) THEN
-            -- As marcas são derivadas dos ecos EQUIPE_APP restantes da sessão; assim
-            -- um eco reclassificado não contamina a janela de 24 h, e ecos genuínos ficam.
-            UPDATE public.portaria_sessoes s
-            SET humano_assumiu_em = (SELECT min(e.momento) FROM public.portaria_eventos e
-                                     WHERE e.sessao_id = s.id AND e.origem = 'EQUIPE_APP'),
-                ultimo_humano_em = (SELECT max(e.momento) FROM public.portaria_eventos e
-                                    WHERE e.sessao_id = s.id AND e.origem = 'EQUIPE_APP')
-            WHERE s.id = v_a.sessao_id;
-            UPDATE public.portaria_sessoes s
-            SET estado = s.estado_antes_eco,
-                estado_antes_eco = NULL,
-                atualizado_em = statement_timestamp()
-            WHERE s.id = v_a.sessao_id AND s.estado = 'EM_ATENDIMENTO_HUMANO';
-            -- Reabre o que qualquer eco já reclassificado como BOT cancelou, se a ação
-            -- ainda vale no estado restaurado (um formulário já recebido encerra a etapa
-            -- e a deixa de fora); lembrete enviado ou já pendente nunca volta.
-            UPDATE public.portaria_acoes a
-            SET estado = 'PENDENTE', motivo = NULL, concluida_em = NULL,
-                eco_cancelamento_wamid = NULL
-            FROM public.portaria_sessoes s
-            WHERE a.sessao_id = v_a.sessao_id AND s.id = a.sessao_id
-              AND a.estado = 'CANCELADA'
-              AND a.eco_cancelamento_wamid IS NOT NULL
-              AND EXISTS (SELECT 1 FROM public.portaria_eventos e
-                          WHERE e.wamid = a.eco_cancelamento_wamid
-                            AND e.sessao_id = a.sessao_id AND e.origem = 'BOT')
-              AND public.portaria_acao_vale_no_estado(a.tipo, s.estado)
-              AND NOT (a.tipo = 'LEMBRETE' AND s.lembrete_enviado)
-              AND (a.tipo <> 'LEMBRETE' OR NOT EXISTS (
-                  SELECT 1 FROM public.portaria_acoes p
-                  WHERE p.sessao_id = a.sessao_id AND p.tipo = 'LEMBRETE'
-                    AND p.estado IN ('PENDENTE', 'ENVIANDO')));
-            PERFORM public.portaria_reprocessar_entradas_eco(v_a.sessao_id);
+                           WHERE a.sessao_id = v_a.sessao_id
+                             AND ((a.tipo = 'CONSULTAR_CNPJ' AND a.estado IN ('PENDENTE', 'ENVIANDO'))
+                                  OR (a.tipo IN ('CONFIRMAR_EMPRESA', 'REPETIR_CONFIRMACAO')
+                                      AND a.estado IN ('PENDENTE', 'ENVIANDO', 'ENVIADA')
+                                      AND a.id > COALESCE((SELECT max(c.id) FROM public.portaria_acoes c
+                                                           WHERE c.sessao_id = v_a.sessao_id
+                                                             AND c.tipo = 'CONSULTAR_CNPJ'), 0)))) THEN
+            PERFORM public.portaria_enfileirar(v_a.sessao_id, 'CONFIRMAR_EMPRESA',
+                                               public.portaria_payload_confirmacao(v_a.sessao_id));
         END IF;
+        PERFORM public.portaria_reprocessar_entradas_eco(v_a.sessao_id);
     END IF;
     -- Se um eco humano genuíno venceu a corrida, as entradas ficam silenciosas e são
     -- descartadas, mas só depois que nenhum envio da sessão está mais em andamento.
@@ -2108,8 +2146,11 @@ BEGIN
         WHERE s.estado NOT IN ('ENCERRADA', 'EXPIRADA')
         ORDER BY s.id
     LOOP
-        -- Mesma ordem das entradas: advisory da conversa e depois linha da sessão.
-        PERFORM public.portaria_travar_conversa(v_s.empresa_id, v_s.telefone_chave);
+        -- Advisory da conversa sem esperar (a reserva percorre em outra ordem; esperar poderia
+        -- gerar deadlock entre os lotes). Conversa ocupada fica para a próxima varredura.
+        IF NOT public.portaria_tentar_travar_conversa(v_s.empresa_id, v_s.telefone_chave) THEN
+            CONTINUE;
+        END IF;
         SELECT s.id, s.estado, s.marcacoes,
                GREATEST(s.ultima_entrada_em, COALESCE(s.ultimo_humano_em, s.ultima_entrada_em))
                    < statement_timestamp() - make_interval(hours => c.sessao_expira_horas) AS vencida,
