@@ -221,6 +221,31 @@ function describeMessage(message: MessageEvent): { texto: string; contexto: stri
 type NumeroDaPortaria = (phoneNumberId: string) => Promise<{ ok: true; portaria: boolean } | { ok: false }>;
 type VerificadorContextoBmibot = (phoneNumberId: string, wamid: string) => Promise<{ ok: true; bmibot: boolean } | { ok: false }>;
 
+/** Atualiza apenas a janela de entrada de 24h (whatsapp_ultima_entrada) sem encaminhar texto para OS. */
+async function registrarJanelaEntradaBmibot(
+  message: MessageEvent,
+  phoneNumberId: string,
+  context: Context,
+): Promise<boolean> {
+  const wamid = str(message?.id);
+  const from = typeof message?.from === "string" ? message.from.replace(/\D/g, "") : "";
+  if (!wamid || from.length < 8) return true;
+  const result = await callRpc(context, "whatsapp_webhook_registrar_mensagem", {
+    p_phone_number_id: phoneNumberId,
+    p_wamid: wamid,
+    p_de: from,
+    p_nome_perfil: null,
+    p_contexto_wamid: null,
+    p_texto: null,
+    p_momento: isoFromUnix(message.timestamp),
+  });
+  if (!result.ok) {
+    console.error("whatsapp_webhook_janela_falhou", result.code);
+    return false;
+  }
+  return true;
+}
+
 async function registrarMensagemBmibot(
   message: MessageEvent,
   value: ChangeValue,
@@ -309,6 +334,9 @@ async function processChange(
         if (!(await registrarMensagemBmibot(message, value, phoneNumberId, context))) return false;
         continue;
       }
+    }
+    if (!(await registrarJanelaEntradaBmibot(message, phoneNumberId, context))) {
+      return false;
     }
     if (!(await processarMensagemDaPortaria(message as Record<string, unknown>, (value as PortariaValue).contacts, phoneNumberId, rpc))) {
       return false;
