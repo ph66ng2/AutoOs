@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const databaseUrl = process.env.AUTOOS_MIGRATION_DATABASE_URL;
 const minimumAppliedVersion = 28;
-// A 0069 foi aplicada antes da 0068 em produção; autorize somente essa pendência.
-const outOfOrderPendingVersions = new Set([68]);
+// A 0069 foi aplicada antes da 0068 e a 0074 (Portaria Digital) ficou reservada enquanto 0075+ entraram em produção.
+const outOfOrderPendingVersions = new Set([68, 74]);
 if (!databaseUrl) {
   console.error("Defina AUTOOS_MIGRATION_DATABASE_URL para conferir o histórico antes de migrar.");
   process.exit(2);
