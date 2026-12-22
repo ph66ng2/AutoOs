@@ -2,6 +2,46 @@ type Action = { tipo: string; flow_id?: string | null; flow_token?: string | nul
 
 const s = (v: unknown, fallback = ""): string => typeof v === "string" ? v.trim() : fallback;
 
+function normalizarTelefoneEncaminhamento(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const digits = v.replace(/\D/g, "");
+  return /^\d{10,15}$/.test(digits) ? digits : null;
+}
+
+export function buildWaMeLink(
+  telefone: string,
+  opts: { destinoNome?: string; protocolo?: string; empresaNome?: string; nomeContato?: string },
+): string {
+  const saudacao = opts.destinoNome ? `Olá ${opts.destinoNome}` : "Olá";
+  const partes = [saudacao];
+  if (opts.protocolo) partes.push(`protocolo ${opts.protocolo}`);
+  if (opts.empresaNome) partes.push(`empresa ${opts.empresaNome}`);
+  else if (opts.nomeContato) partes.push(opts.nomeContato);
+  return `https://wa.me/${telefone}?text=${encodeURIComponent(`${partes.join(", ")}.` )}`;
+}
+
+/** Cartão de contato nativo (WhatsApp Cloud API type: "contacts") enviado após a PASSAGEM quando o assunto tem WhatsApp configurado. */
+export function buildPortariaContactMessage(a: Action): Record<string, unknown> | null {
+  if (a.tipo !== "PASSAGEM") return null;
+  const p = a.payload ?? {};
+  const telefone = normalizarTelefoneEncaminhamento(p.whatsapp_encaminhamento_telefone);
+  if (!telefone) return null;
+  const fallbackResp = Array.isArray(p.responsaveis) ? s(p.responsaveis[0]) : s(p.responsaveis);
+  const nome = s(p.whatsapp_encaminhamento_nome) || fallbackResp || "Atendimento";
+  const firstName = nome.split(/\s+/)[0] || nome;
+  const common = { messaging_product: "whatsapp", ...(a.destino ? { to: a.destino } : { recipient: a.wa_user_id }) };
+  return {
+    ...common,
+    type: "contacts",
+    contacts: [
+      {
+        name: { formatted_name: nome, first_name: firstName },
+        phones: [{ phone: `+${telefone}`, wa_id: telefone, type: "WORK" }],
+      },
+    ],
+  };
+}
+
 export function buildPortariaMessage(a: Action): Record<string, unknown> {
   const p = a.payload ?? {};
   const common = { messaging_product: "whatsapp", ...(a.destino ? { to: a.destino } : { recipient: a.wa_user_id }) };
@@ -36,7 +76,21 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
   const names = Array.isArray(p.responsaveis) ? p.responsaveis.map((v) => s(v)).filter(Boolean).join(" ou ") : s(p.responsaveis, "nossa equipe");
   const horario = situation === "DENTRO" ? "" : ` Nosso atendimento funciona de segunda a sexta, das 8h às 12h e das 13h às 17h. ${retorno}`;
   let body: string;
-  if (a.tipo === "PASSAGEM") body = `Obrigado, ${s(p.nome_contato, "")} . Você será atendido por ${names}. Protocolo ${s(p.protocolo, s(a.protocolo))}.${horario}`.replace(" .", ".");
-  else body = `Nosso atendimento humano funciona de segunda a sexta, das 8h às 12h e das 13h às 17h, no horário da Bahia. ${retorno}`;
+  if (a.tipo === "PASSAGEM") {
+    const protocolo = s(p.protocolo, s(a.protocolo));
+    const nomeContato = s(p.nome_contato, "");
+    body = `Obrigado, ${nomeContato} . Você será atendido por ${names}. Protocolo ${protocolo}.${horario}`.replace(" .", ".");
+    const telEncaminhamento = normalizarTelefoneEncaminhamento(p.whatsapp_encaminhamento_telefone);
+    if (telEncaminhamento) {
+      const nomeDestino = s(p.whatsapp_encaminhamento_nome) || names;
+      const waLink = buildWaMeLink(telEncaminhamento, {
+        destinoNome: nomeDestino,
+        protocolo,
+        empresaNome: empresa,
+        nomeContato,
+      });
+      body += `\n\nPara falar direto com ${nomeDestino}, toque no link abaixo ou no cartão de contato a seguir:\n${waLink}`;
+    }
+  } else body = `Nosso atendimento humano funciona de segunda a sexta, das 8h às 12h e das 13h às 17h, no horário da Bahia. ${retorno}`;
   return { ...common, type: "text", text: { preview_url: false, body } };
 }

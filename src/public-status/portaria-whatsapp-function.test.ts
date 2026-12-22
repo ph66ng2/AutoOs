@@ -167,6 +167,56 @@ describe("portaria-whatsapp", () => {
     const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("/rpc/")) return fetchMock(input, init); if (sent++ === 0) return new Response("bad", { status: 400 }); throw new DOMException("timeout", "TimeoutError"); };
     const { body } = await run({ fetcher: f }); expect(body).toMatchObject({ falhas: 1, incertas: 1 }); expect(concluded().map((x) => x.p_estado)).toEqual(["FALHOU", "INCERTA"]);
   });
+  it("PASSAGEM com WhatsApp de encaminhamento envia protocolo + link wa.me e cartão de contato nativo", async () => {
+    actions = [action("PASSAGEM", {
+      protocolo: "PT-261222-042",
+      nome_contato: "Maria",
+      empresa_nome: "Empresa Exemplo LTDA",
+      responsaveis: ["Aline"],
+      whatsapp_encaminhamento_nome: "Aline BMI",
+      whatsapp_encaminhamento_telefone: "5571984214556",
+      horario: "DENTRO",
+    })];
+    const { response, body } = await run();
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ processadas: 1, enviadas: 1, falhas: 0 });
+    expect(outbound).toHaveLength(2);
+    expect(outbound[0].body.type).toBe("text");
+    expect(outbound[0].body.text.body).toContain("PT-261222-042");
+    expect(outbound[0].body.text.body).toContain("https://wa.me/5571984214556?text=");
+    const decoded = decodeURIComponent(outbound[0].body.text.body.split("?text=")[1]);
+    expect(decoded).toContain("Aline BMI");
+    expect(decoded).toContain("PT-261222-042");
+    expect(decoded).toContain("Empresa Exemplo LTDA");
+    expect(outbound[1].body).toEqual({
+      messaging_product: "whatsapp",
+      to: "5571999990000",
+      type: "contacts",
+      contacts: [{
+        name: { formatted_name: "Aline BMI", first_name: "Aline" },
+        phones: [{ phone: "+5571984214556", wa_id: "5571984214556", type: "WORK" }],
+      }],
+    });
+  });
+
+  it("PASSAGEM sem WhatsApp de encaminhamento envia apenas a mensagem de protocolo, sem cartão nem erro", async () => {
+    actions = [action("PASSAGEM", {
+      protocolo: "PT-261222-043",
+      nome_contato: "Carlos",
+      responsaveis: ["Medeiros"],
+      whatsapp_encaminhamento_nome: "Medeiros",
+      whatsapp_encaminhamento_telefone: null,
+      horario: "DENTRO",
+    })];
+    const { response, body } = await run();
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ processadas: 1, enviadas: 1, falhas: 0 });
+    expect(outbound).toHaveLength(1);
+    expect(outbound[0].body.type).toBe("text");
+    expect(outbound[0].body.text.body).toContain("PT-261222-043");
+    expect(outbound[0].body.text.body).not.toContain("https://wa.me/");
+  });
+
   it("não inclui número, token ou payload sensível no resumo", async () => {
     actions = [action("LEMBRETE")]; const { body } = await run(); const text = JSON.stringify(body); expect(text).not.toContain("5571999990000"); expect(text).not.toContain("wa-secret-token"); expect(text).not.toContain("pt-token-secret");
   });
