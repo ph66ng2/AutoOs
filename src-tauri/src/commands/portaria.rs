@@ -299,7 +299,7 @@ WHERE $3::text IS NULL
    OR concat_ws(' ',b.protocolo,b.telefone_wa,b.nome_perfil,b.c_cnpj,b.c_razao,b.c_nome,b.nome_tratamento,b.cl_razao,b.cl_fantasia,b.cl_nome,b.cl_doc) ILIKE '%'||$3||'%'
    OR (length(regexp_replace($3,'[^0-9]','','g'))>=3
        AND concat_ws(' ',b.c_cnpj,b.cl_doc) LIKE '%'||regexp_replace($3,'[^0-9]','','g')||'%')
-ORDER BY b.ultima_entrada_em DESC LIMIT $4 OFFSET $5";
+ORDER BY b.ultima_entrada_em DESC, b.id DESC LIMIT $4 OFFSET $5";
 
 /// `segundo_plano` = recarga ao vivo/foco: exige sessão desbloqueada, mas não a renova.
 fn sessao_para_leitura(segundo_plano: Option<bool>) -> Result<SecurityProfileSummary, String> {
