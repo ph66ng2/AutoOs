@@ -468,7 +468,7 @@ BEGIN
     END IF;
     RETURN NULL;
 END;
-$;
+$$;
 
 -- Próxima abertura ainda hoje (antes do expediente ou durante intervalo/almoço):
 -- devolve o início da próxima faixa de hoje estritamente posterior ao horário local (HH24:MI), ou NULL.
@@ -481,7 +481,7 @@ CREATE OR REPLACE FUNCTION public.portaria_proxima_abertura_hoje(
 RETURNS TEXT
 LANGUAGE plpgsql STABLE
 SET search_path = pg_catalog
-AS $
+AS $$
 DECLARE
     v_local TIMESTAMP;
     v_hora TIME;
@@ -512,7 +512,7 @@ BEGIN
     END IF;
     RETURN NULL;
 END;
-$;
+$$;
 
 -- Ação compatível com o estado da sessão (conferido na reserva).
 CREATE OR REPLACE FUNCTION public.portaria_acao_vale_no_estado(p_tipo TEXT, p_estado TEXT)
@@ -627,7 +627,7 @@ CREATE OR REPLACE FUNCTION public.portaria_semear_assuntos(p_empresa INTEGER)
 RETURNS INTEGER
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
-AS $
+AS $$
 DECLARE
     v_inseridos INTEGER;
     v_eh_bmi BOOLEAN := FALSE;
@@ -669,7 +669,7 @@ BEGIN
     GET DIAGNOSTICS v_inseridos = ROW_COUNT;
     RETURN v_inseridos;
 END;
-$;
+$$;
 
 CREATE OR REPLACE FUNCTION public.portaria_config_semear()
 RETURNS TRIGGER
@@ -1995,8 +1995,9 @@ BEGIN
                 WHERE x.empresa_id = v_a.empresa_id AND x.ativo), '[]'::JSONB));
         END IF;
 
-        v_payload := v_payload || jsonb_build_object(
-            'empresa_nome', (SELECT em.nome FROM public.empresas em WHERE em.id = v_a.empresa_id),
+        v_payload := jsonb_build_object(
+            'empresa_nome', (SELECT em.nome FROM public.empresas em WHERE em.id = v_a.empresa_id)
+        ) || v_payload || jsonb_build_object(
             'abertura_hoje', public.portaria_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
             'proxima_abertura_hoje', public.portaria_proxima_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()),
             'horario_config', v_cfg.horario,
@@ -2124,7 +2125,7 @@ LANGUAGE plpgsql
 VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, public
-AS $
+AS $$
 DECLARE
     v_a public.portaria_acoes%ROWTYPE;
     v_wamid TEXT := NULLIF(btrim(COALESCE(p_wamid, '')), '');
