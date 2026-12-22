@@ -207,3 +207,29 @@ export function validarHorario(dias: HorarioPorDia): string | null {
 }
 
 export const DATA_ISO = /^\d{4}-\d{2}-\d{2}$/;
+
+export const LIMITE_NOME_WHATSAPP_ENCAMINHAMENTO = 80;
+
+/** Normaliza o WhatsApp de encaminhamento: aceita vazio (opcional), completa DDI 55 em números BR (10–11 dígitos) e valida 10–15 dígitos. */
+export function normalizarTelefoneWhatsappEncaminhamento(valor: string): { valor: string | null; erro: string | null } {
+  const digits = valor.replace(/\D/g, "");
+  if (!digits) return { valor: null, erro: null };
+  const comDdi = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+  if (comDdi.length < 10 || comDdi.length > 15) {
+    return { valor: null, erro: "Informe o WhatsApp com DDD (ou DDI 55), entre 10 e 15 dígitos." };
+  }
+  return { valor: comDdi, erro: null };
+}
+
+/** Formata número WhatsApp (ex.: 5571984214556 -> +55 71 98421-4556) para exibição na tabela. */
+export function formatarTelefoneWhatsapp(telefone: string | null | undefined): string {
+  if (!telefone) return "";
+  const d = telefone.replace(/\D/g, "");
+  if (d.length === 13 && d.startsWith("55")) {
+    return `+55 ${d.slice(2, 4)} ${d.slice(4, 9)}-${d.slice(9)}`;
+  }
+  if (d.length === 12 && d.startsWith("55")) {
+    return `+55 ${d.slice(2, 4)} ${d.slice(4, 8)}-${d.slice(8)}`;
+  }
+  return `+${d}`;
+}

@@ -11,7 +11,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ErroDaLista } from "@/components/portaria/Etiquetas";
 import { usePortariaAssuntos } from "@/hooks/usePortaria";
 import { useNotification } from "@/hooks/useNotification";
-import { LIMITE_DESCRICAO_ASSUNTO, LIMITE_ROTULO_ASSUNTO, lerResponsaveis } from "@/lib/portaria";
+import {
+  LIMITE_DESCRICAO_ASSUNTO,
+  LIMITE_NOME_WHATSAPP_ENCAMINHAMENTO,
+  LIMITE_ROTULO_ASSUNTO,
+  formatarTelefoneWhatsapp,
+  lerResponsaveis,
+  normalizarTelefoneWhatsappEncaminhamento,
+} from "@/lib/portaria";
 import { cn } from "@/lib/utils";
 import type { PortariaAssunto } from "@/types";
 
@@ -53,6 +60,7 @@ export function PortariaAssuntos({ podeEditar }: { podeEditar: boolean }) {
                 <TableHead className="w-14">Ordem</TableHead>
                 <TableHead>Assunto</TableHead>
                 <TableHead>Responsáveis</TableHead>
+                <TableHead>Encaminhamento WhatsApp</TableHead>
                 <TableHead>Situação</TableHead>
                 <TableHead className="text-right"><span className="sr-only">Ações</span></TableHead>
               </TableRow>
@@ -61,7 +69,7 @@ export function PortariaAssuntos({ podeEditar }: { podeEditar: boolean }) {
               {loading
                 ? Array.from({ length: 4 }, (_, linha) => (
                     <TableRow key={`carregando-${linha}`} className="h-14 hover:bg-transparent">
-                      {Array.from({ length: 5 }, (__, coluna) => (
+                      {Array.from({ length: 6 }, (__, coluna) => (
                         <TableCell key={coluna}><Skeleton className={cn("h-3 rounded-full", coluna === 0 ? "w-6" : "w-24")} /></TableCell>
                       ))}
                     </TableRow>
@@ -76,6 +84,16 @@ export function PortariaAssuntos({ podeEditar }: { podeEditar: boolean }) {
                         </p>
                       </TableCell>
                       <TableCell className="text-sm">{assunto.responsaveis.join(", ") || "—"}</TableCell>
+                      <TableCell className="text-sm">
+                        {assunto.whatsappEncaminhamentoTelefone ? (
+                          <div>
+                            <p className="font-medium">{assunto.whatsappEncaminhamentoNome || "Contato WhatsApp"}</p>
+                            <p className="font-mono text-xs text-muted-foreground">{formatarTelefoneWhatsapp(assunto.whatsappEncaminhamentoTelefone)}</p>
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">{assunto.whatsappEncaminhamentoNome ? `${assunto.whatsappEncaminhamentoNome} (sem número)` : "—"}</span>
+                        )}
+                      </TableCell>
                       <TableCell className="text-sm text-muted-foreground">{assunto.ativo ? "No menu" : "Fora do menu"}</TableCell>
                       <TableCell className="text-right">
                         {podeEditar && (
@@ -109,6 +127,8 @@ function EditarAssuntoDialog({
   const [rotulo, setRotulo] = useState("");
   const [descricao, setDescricao] = useState("");
   const [responsaveis, setResponsaveis] = useState("");
+  const [whatsappNome, setWhatsappNome] = useState("");
+  const [whatsappTelefone, setWhatsappTelefone] = useState("");
   const [ordem, setOrdem] = useState("1");
   const [ativo, setAtivo] = useState(true);
   const [salvando, setSalvando] = useState(false);
@@ -120,12 +140,16 @@ function EditarAssuntoDialog({
     setRotulo(assunto.rotulo);
     setDescricao(assunto.descricao ?? "");
     setResponsaveis(assunto.responsaveis.join(", "));
+    setWhatsappNome(assunto.whatsappEncaminhamentoNome ?? "");
+    setWhatsappTelefone(assunto.whatsappEncaminhamentoTelefone ?? "");
     setOrdem(String(assunto.ordem));
     setAtivo(assunto.ativo);
     setErro(null);
   }, [assunto]);
 
   const rotuloLimpo = rotulo.trim();
+  const whatsappNomeLimpo = whatsappNome.trim();
+  const telefoneNormalizado = normalizarTelefoneWhatsappEncaminhamento(whatsappTelefone);
   const ordemNumero = Number(ordem);
   const invalido = !rotuloLimpo
     ? "Informe o rótulo."
@@ -133,9 +157,13 @@ function EditarAssuntoDialog({
       ? `O rótulo tem no máximo ${LIMITE_ROTULO_ASSUNTO} caracteres.`
       : descricao.trim().length > LIMITE_DESCRICAO_ASSUNTO
         ? `A descrição tem no máximo ${LIMITE_DESCRICAO_ASSUNTO} caracteres.`
-        : !Number.isInteger(ordemNumero) || ordemNumero < 0
-          ? "A ordem é um número inteiro."
-          : null;
+        : whatsappNomeLimpo.length > LIMITE_NOME_WHATSAPP_ENCAMINHAMENTO
+          ? `O nome do contato WhatsApp tem no máximo ${LIMITE_NOME_WHATSAPP_ENCAMINHAMENTO} caracteres.`
+          : telefoneNormalizado.erro
+            ? telefoneNormalizado.erro
+            : !Number.isInteger(ordemNumero) || ordemNumero < 0
+              ? "A ordem é um número inteiro."
+              : null;
 
   async function enviar(evento: FormEvent) {
     evento.preventDefault();
@@ -151,6 +179,8 @@ function EditarAssuntoDialog({
         rotulo: rotuloLimpo,
         descricao: descricao.trim() || null,
         responsaveis: lerResponsaveis(responsaveis),
+        whatsappEncaminhamentoNome: whatsappNomeLimpo || null,
+        whatsappEncaminhamentoTelefone: telefoneNormalizado.valor,
         ordem: ordemNumero,
         ativo,
         esperadoAtualizadoEm: assunto.atualizadoEm ?? null,
@@ -178,6 +208,32 @@ function EditarAssuntoDialog({
             <Label htmlFor="assunto-responsaveis">Responsáveis</Label>
             <Input id="assunto-responsaveis" value={responsaveis} onChange={(e) => setResponsaveis(e.target.value)} placeholder="Separe os nomes por vírgula" />
           </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="assunto-whatsapp-nome">Nome do contato WhatsApp (opcional)</Label>
+              <Input
+                id="assunto-whatsapp-nome"
+                value={whatsappNome}
+                maxLength={LIMITE_NOME_WHATSAPP_ENCAMINHAMENTO + 10}
+                onChange={(e) => setWhatsappNome(e.target.value)}
+                placeholder="Ex.: Aline BMI, Suporte BMI"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="assunto-whatsapp-telefone">WhatsApp de encaminhamento (opcional)</Label>
+              <Input
+                id="assunto-whatsapp-telefone"
+                value={whatsappTelefone}
+                onChange={(e) => setWhatsappTelefone(e.target.value)}
+                placeholder="Ex.: 5571984214556"
+                className="font-mono"
+                aria-invalid={Boolean(telefoneNormalizado.erro) || undefined}
+              />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Quando preenchido, o BMIBOT envia o cartão de contato nativo e o link wa.me com o protocolo para esse WhatsApp.
+          </p>
           <div className="flex items-end gap-4">
             <div className="w-24 space-y-2">
               <Label htmlFor="assunto-ordem">Ordem</Label>

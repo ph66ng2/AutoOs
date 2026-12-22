@@ -20,10 +20,12 @@ fn conferir_empresa(solicitada: i32, ativa: i32) -> Result<(), String> {
 /// Frase para o operador a partir do erro original do banco (antes de sanitizar): os gatilhos da
 /// 0074 sobem `RAISE EXCEPTION 'PORTARIA_…'` (SQLSTATE P0001), que o mapeador genérico esconde.
 fn frase_portaria(mensagem: &str, constraint: Option<&str>) -> Option<&'static str> {
-    if mensagem.contains("PORTARIA_NUMERO_DO_ENVIO_CENTRAL")
-        || constraint == Some("uq_portaria_config_numero")
-    {
-        Some("Este número já está configurado no envio central ou em outra portaria.")
+    if constraint == Some("uq_portaria_config_numero") {
+        Some("Este número já está configurado em outra portaria.")
+    } else if constraint == Some("chk_portaria_assuntos_whatsapp_telefone") {
+        Some("Informe o WhatsApp de encaminhamento com DDI e DDD (10 a 15 dígitos, ex.: 5571984214556).")
+    } else if constraint == Some("chk_portaria_assuntos_whatsapp_nome") {
+        Some("O nome do contato WhatsApp deve ter até 80 caracteres.")
     } else if mensagem.contains("PORTARIA_HORARIO_INVALIDO") {
         Some("O horário informado é inválido.")
     } else if mensagem.contains("PORTARIA_FUSO_INVALIDO") {
@@ -48,7 +50,7 @@ fn erro_portaria(e: sqlx::Error) -> String {
 
 const CONFLITO_ASSUNTO: &str = "Conflito de concorrência: o assunto foi alterado em outro computador (ou já existe com este código). Recarregue a lista antes de salvar novamente.";
 const COLUNAS_ASSUNTO: &str =
-    "id,empresa_id,codigo,rotulo,descricao,responsaveis,ordem,ativo,atualizado_em::text";
+    "id,empresa_id,codigo,rotulo,descricao,responsaveis,whatsapp_encaminhamento_nome,whatsapp_encaminhamento_telefone,ordem,ativo,atualizado_em::text";
 const CONFLITO_CONFIG: &str = "Conflito de concorrência: a configuração da portaria foi alterada em outro computador. Recarregue a configuração antes de salvar novamente.";
 
 fn token_de_concorrencia(token: Option<&str>) -> Option<&str> {
@@ -122,6 +124,8 @@ pub struct PortariaAssunto {
     pub rotulo: String,
     pub descricao: Option<String>,
     pub responsaveis: Vec<String>,
+    pub whatsapp_encaminhamento_nome: Option<String>,
+    pub whatsapp_encaminhamento_telefone: Option<String>,
     pub ordem: i32,
     pub ativo: bool,
     pub atualizado_em: String,
@@ -134,6 +138,10 @@ pub struct PortariaAssuntoInput {
     pub rotulo: String,
     pub descricao: Option<String>,
     pub responsaveis: Vec<String>,
+    #[serde(default)]
+    pub whatsapp_encaminhamento_nome: Option<String>,
+    #[serde(default)]
+    pub whatsapp_encaminhamento_telefone: Option<String>,
     pub ordem: i32,
     pub ativo: bool,
     /// Token do assunto carregado (`atualizado_em`); `None` só para assunto novo.
@@ -380,11 +388,22 @@ pub async fn portaria_salvar_assunto(
     let p = get_pool().await.map_err(|e| e.to_string())?;
     let a = require_active_session_company_id(&p).await?;
     conferir_empresa(input.empresa_id, a)?;
+    let whatsapp_nome = input
+        .whatsapp_encaminhamento_nome
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let whatsapp_telefone = input
+        .whatsapp_encaminhamento_telefone
+        .as_deref()
+        .map(|s| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
+        .filter(|s| !s.is_empty());
     let token = token_de_concorrencia(input.esperado_atualizado_em.as_deref());
     let sql = if token.is_some() {
-        format!("UPDATE portaria_assuntos SET rotulo=$3,descricao=$4,responsaveis=$5,ordem=$6,ativo=$7,atualizado_em=now() WHERE empresa_id=$1 AND codigo=$2 AND atualizado_em=$8::timestamptz RETURNING {COLUNAS_ASSUNTO}")
+        format!("UPDATE portaria_assuntos SET rotulo=$3,descricao=$4,responsaveis=$5,whatsapp_encaminhamento_nome=$6,whatsapp_encaminhamento_telefone=$7,ordem=$8,ativo=$9,atualizado_em=now() WHERE empresa_id=$1 AND codigo=$2 AND atualizado_em=$10::timestamptz RETURNING {COLUNAS_ASSUNTO}")
     } else {
-        format!("INSERT INTO portaria_assuntos(empresa_id,codigo,rotulo,descricao,responsaveis,ordem,ativo) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(empresa_id,codigo) DO NOTHING RETURNING {COLUNAS_ASSUNTO}")
+        format!("INSERT INTO portaria_assuntos(empresa_id,codigo,rotulo,descricao,responsaveis,whatsapp_encaminhamento_nome,whatsapp_encaminhamento_telefone,ordem,ativo) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(empresa_id,codigo) DO NOTHING RETURNING {COLUNAS_ASSUNTO}")
     };
     let consulta = sqlx::query_as::<_, PortariaAssunto>(&sql)
         .bind(a)
@@ -392,6 +411,8 @@ pub async fn portaria_salvar_assunto(
         .bind(input.rotulo.trim())
         .bind(input.descricao)
         .bind(input.responsaveis)
+        .bind(whatsapp_nome)
+        .bind(whatsapp_telefone)
         .bind(input.ordem)
         .bind(input.ativo);
     let consulta = match token {
@@ -626,8 +647,12 @@ mod tests {
             Some("O horário informado é inválido.")
         );
         assert_eq!(
-            frase_portaria("PORTARIA_NUMERO_DO_ENVIO_CENTRAL", None),
-            Some("Este número já está configurado no envio central ou em outra portaria.")
+            frase_portaria("duplicate key", Some("uq_portaria_config_numero")),
+            Some("Este número já está configurado em outra portaria.")
+        );
+        assert_eq!(
+            frase_portaria("check", Some("chk_portaria_assuntos_whatsapp_telefone")),
+            Some("Informe o WhatsApp de encaminhamento com DDI e DDD (10 a 15 dígitos, ex.: 5571984214556).")
         );
         assert_eq!(
             frase_portaria("duplicate key value", Some("uq_portaria_config_numero")),

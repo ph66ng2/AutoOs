@@ -1675,7 +1675,7 @@ export interface ConteudoArquivoNota {
 export interface PortariaConfig { empresaId:number; phoneNumberId:string; wabaId:string|null; flowId:string|null; ativa:boolean; modoObservacao:boolean; fuso:string; horario:unknown; feriados:string[]; atrasoPrimeiraRespostaS:number; sessaoExpiraHoras:number; lembreteAposMin:number; retencaoMeses:number; criadoEm:string; atualizadoEm:string }
 /** `atualizadoEm` = token da configuração carregada (null só na primeira gravação). */
 export type PortariaConfigInput = Omit<PortariaConfig, "criadoEm"|"atualizadoEm"> & { atualizadoEm: string|null };
-export interface PortariaAssunto { id:number; empresaId:number; codigo:string; rotulo:string; descricao:string|null; responsaveis:string[]; ordem:number; ativo:boolean; atualizadoEm?:string }
+export interface PortariaAssunto { id:number; empresaId:number; codigo:string; rotulo:string; descricao:string|null; responsaveis:string[]; whatsappEncaminhamentoNome:string|null; whatsappEncaminhamentoTelefone:string|null; ordem:number; ativo:boolean; atualizadoEm?:string }
 /** `esperadoAtualizadoEm` = token do assunto carregado; `null` só para assunto novo. */
 export type PortariaAssuntoInput = Omit<PortariaAssunto,"id"|"atualizadoEm"> & { esperadoAtualizadoEm?:string|null };
 export interface PortariaConcorrente { id:number; empresaId:number; cnpj:string; nome:string|null; observacao:string|null; criadoEm:string }
