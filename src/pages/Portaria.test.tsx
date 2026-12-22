@@ -51,7 +51,7 @@ const encerrada: PortariaSessaoResumo = { ...sessao, id: 42, protocolo: "PT-2612
 
 const assunto: PortariaAssunto = {
   id: 6, empresaId: 10, codigo: "PROJETOS", rotulo: "Projetos", descricao: "RFID e coletor de dados",
-  responsaveis: ["Medeiros"], whatsappEncaminhamentoNome: "Medeiros", whatsappEncaminhamentoTelefone: null,
+  responsaveis: ["Medeiros"], whatsappEncaminhamentoNome: "Medeiros", whatsappEncaminhamentoTelefone: "5571982235050",
   ordem: 6, ativo: true, atualizadoEm: "2026-12-20 09:00:00-03",
 };
 const concorrente: PortariaConcorrente = { id: 3, empresaId: 10, cnpj: "11444777000161", nome: "Rival SA", observacao: null, criadoEm: "2026-12-01 09:00:00-03" };
@@ -170,7 +170,10 @@ describe("Portaria Digital", () => {
     const responsaveis = screen.getByLabelText("Responsáveis");
     await user.clear(responsaveis);
     await user.type(responsaveis, "Medeiros, Ivan, medeiros");
-    await user.type(screen.getByLabelText("WhatsApp de encaminhamento (opcional)"), "(71) 98421-4556");
+    const whatsapp = screen.getByLabelText("WhatsApp de encaminhamento (opcional)");
+    expect(whatsapp).toHaveValue("5571982235050");
+    await user.clear(whatsapp);
+    await user.type(whatsapp, "(71) 98421-4556");
     await user.click(screen.getByRole("switch", { name: "Mostrar no menu" }));
     await user.click(screen.getByRole("button", { name: "Salvar" }));
     await waitFor(() => expect(mocks.db.portariaSalvarAssunto).toHaveBeenCalledWith({
