@@ -16,7 +16,9 @@ let environment: Record<string, string | undefined>;
 let calls: Array<{ name: string; args: Record<string, any> }>;
 let lookups: string[];
 let numerosDaPortaria: Set<string>;
+let wamidsBmibot: Set<string>;
 let lookupFalha: boolean;
+let contextoFalha: boolean;
 let rpcReply: (name: string, args: Record<string, any>) => Response;
 
 const json = (body: unknown, status = 200) =>
@@ -70,7 +72,9 @@ beforeEach(() => {
   calls = [];
   lookups = [];
   numerosDaPortaria = new Set();
+  wamidsBmibot = new Set();
   lookupFalha = false;
+  contextoFalha = false;
   rpcReply = (name) => json(name === "whatsapp_webhook_registrar_status" ? "ATUALIZADO" : [{ resultado: "LIGADA_CONTEXTO", equipamento_id: 28 }]);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -83,6 +87,10 @@ beforeEach(() => {
       lookups.push(args.p_phone_number_id);
       if (lookupFalha) return json({ message: "erro" }, 500);
       return json(numerosDaPortaria.has(args.p_phone_number_id) ? 7 : null);
+    }
+    if (name === "portaria_wamid_do_envio_central") {
+      if (contextoFalha) return json({ message: "erro" }, 500);
+      return json(wamidsBmibot.has(args.p_wamid));
     }
     calls.push({ name, args });
     return rpcReply(name, args);
@@ -331,14 +339,45 @@ describe("whatsapp-webhook: Portaria Digital", () => {
     rpcReply = () => json([{ resultado: "REGISTRADA", sessao_id: 1, acao: null }]);
   });
 
-  it("número da portaria nunca chama as RPCs do BMIBOT; status é ignorado", async () => {
+  it("no mesmo número do BMIBOT: status vai para o BMIBOT e mensagem comum vai para a Portaria", async () => {
     const { response } = await post(envelopePortaria("messages", {
       ...textMessage(),
       statuses: [{ id: "wamid.OUT1", status: "read", timestamp: "1767000000" }],
     }));
     expect(response.status).toBe(200);
-    expect(calls.map((c) => c.name)).toEqual(["portaria_registrar_entrada"]);
-    expect(calls.some((c) => c.name.startsWith("whatsapp_webhook_"))).toBe(false);
+    expect(calls.map((c) => c.name)).toEqual(["whatsapp_webhook_registrar_status", "portaria_registrar_entrada"]);
+  });
+
+  it("coexistência lógica no mesmo número: resposta citando aviso de OS vai para o BMIBOT; resposta a outra mensagem ou Flow vai para a Portaria", async () => {
+    wamidsBmibot = new Set(["wamid.OS_BMIBOT_1"]);
+    const { response } = await post(envelopePortaria("messages", {
+      contacts: [{ wa_id: CLIENTE, profile: { name: "Maria" } }],
+      messages: [
+        { id: "wamid.R1", from: CLIENTE, timestamp: "1767000000", type: "text", context: { id: "wamid.OS_BMIBOT_1" }, text: { body: TEXTO } },
+        { id: "wamid.R2", from: CLIENTE, timestamp: "1767000001", type: "text", context: { id: "wamid.PORTARIA_MSG" }, text: { body: "Oi" } },
+        {
+          id: "wamid.R3", from: CLIENTE, timestamp: "1767000002", type: "interactive",
+          context: { id: "wamid.OS_BMIBOT_1" },
+          interactive: { type: "nfm_reply", nfm_reply: { name: "flow", response_json: JSON.stringify({ flow_token: "tok1", cnpj: "00000000000191" }) } },
+        },
+      ],
+    }));
+    expect(response.status).toBe(200);
+    expect(calls.map((c) => [c.name, c.args.p_wamid])).toEqual([
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R1"],
+      ["portaria_registrar_entrada", "wamid.R2"],
+      ["portaria_registrar_resposta_flow", "wamid.R3"],
+    ]);
+    expect(calls[0].args.p_contexto_wamid).toBe("wamid.OS_BMIBOT_1");
+  });
+
+  it("falha ao consultar contexto do BMIBOT devolve 503 para a Meta reenviar", async () => {
+    contextoFalha = true;
+    const { response } = await post(envelopePortaria("messages", {
+      messages: [{ id: "wamid.R9", from: CLIENTE, timestamp: "1767000000", type: "text", context: { id: "wamid.CTX" }, text: { body: "Ok" } }],
+    }));
+    expect(response.status).toBe(503);
+    expect(calls).toEqual([]);
   });
 
   it("notificação type system não vira entrada do cliente", async () => {

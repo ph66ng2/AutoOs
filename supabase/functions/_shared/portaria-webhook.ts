@@ -1,6 +1,6 @@
-// Portaria Digital (número de suporte em coexistência): eventos do webhook da Meta → RPCs `portaria_*`
-// (migration 0074). Fica separado do fluxo de OS do BMIBOT: um número da portaria nunca passa pelas
-// funções `whatsapp_webhook_registrar_*`.
+// Portaria Digital (no mesmo número do BMIBOT ou em número dedicado): eventos do webhook da Meta → RPCs `portaria_*`
+// (migration 0074). No número compartilhado, status de entrega e respostas citando aviso de OS
+// seguem para o BMIBOT; todo o resto vai para a Portaria Digital.
 //
 // LGPD: nenhum conteúdo de mensagem (do cliente ou da equipe) é lido, guardado ou logado aqui.
 // Só vão ao banco ids, números, tipo normalizado e horário. A exceção é a resposta estruturada do
@@ -76,58 +76,85 @@ export function criarResolvedorDePortaria(callRpc: CallRpc) {
   };
 }
 
-function usuarioDoContato(value: PortariaValue, from: string | null): string | null {
+/** Cache por requisição: verifica se um wamid citado pertence a um aviso de OS do BMIBOT. */
+export function criarVerificadorContextoBmibot(callRpc: CallRpc) {
+  const cache = new Map<string, Promise<{ ok: true; bmibot: boolean } | { ok: false }>>();
+  return (phoneNumberId: string, wamid: string) => {
+    const chave = `${phoneNumberId}:${wamid}`;
+    let pendente = cache.get(chave);
+    if (!pendente) {
+      pendente = callRpc("portaria_wamid_do_envio_central", { p_phone_number_id: phoneNumberId, p_wamid: wamid }).then((result) => {
+        if (!result.ok) return { ok: false as const };
+        return { ok: true as const, bmibot: result.data === true };
+      });
+      cache.set(chave, pendente);
+    }
+    return pendente;
+  };
+}
+
+function usuarioDoContato(contacts: PortariaValue["contacts"], from: string | null): string | null {
   if (!from) return null;
-  const contato = value.contacts?.find((item) => typeof item?.wa_id === "string" && item.wa_id.replace(/\D/g, "") === from);
+  const contato = contacts?.find((item) => typeof item?.wa_id === "string" && item.wa_id.replace(/\D/g, "") === from);
   return str(contato?.user_id, 100);
+}
+
+/** Uma mensagem do cliente direcionada à Portaria Digital. Devolve false se a gravação falhou. */
+export async function processarMensagemDaPortaria(
+  message: Json,
+  contacts: PortariaValue["contacts"],
+  phoneNumberId: string,
+  callRpc: CallRpc,
+): Promise<boolean> {
+  const wamid = str(message?.id);
+  if (!wamid) return true;
+  if (message.type === "system") return true; // Aviso da Meta (ex.: troca de número), não é mensagem do cliente.
+  const de = digits(message.from);
+  const waUserId = str(message.from_user_id, 100) ?? usuarioDoContato(contacts, de);
+  if (!de && !waUserId) return true;
+  const momento = isoFromUnix(message.timestamp);
+  const base = { p_phone_number_id: phoneNumberId, p_wamid: wamid, p_de: de, p_wa_user_id: waUserId };
+  const interactive = message.interactive as
+    | { type?: unknown; nfm_reply?: { response_json?: unknown; flow_token?: unknown }; button_reply?: { id?: unknown }; list_reply?: { id?: unknown } }
+    | undefined;
+
+  let name: string;
+  let args: Record<string, unknown>;
+  if (message.type === "interactive" && interactive?.type === "nfm_reply") {
+    let resposta: Json = {};
+    try {
+      const parsed: unknown = typeof interactive.nfm_reply?.response_json === "string" ? JSON.parse(interactive.nfm_reply.response_json) : interactive.nfm_reply?.response_json;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) resposta = parsed as Json;
+    } catch {
+      // JSON inválido: segue com objeto vazio (o banco responde TOKEN_INVALIDO).
+    }
+    name = "portaria_registrar_resposta_flow";
+    args = {
+      ...base,
+      p_flow_token: str(resposta.flow_token, 200) ?? str(interactive.nfm_reply?.flow_token, 200),
+      p_resposta: resposta,
+      p_momento: momento,
+    };
+  } else if (message.type === "interactive" && (str(interactive?.button_reply?.id) || str(interactive?.list_reply?.id))) {
+    name = "portaria_registrar_botao";
+    args = { ...base, p_id_botao: str(interactive?.button_reply?.id) ?? str(interactive?.list_reply?.id), p_momento: momento };
+  } else {
+    const contato = contacts?.find((item) => typeof item?.wa_id === "string" && item.wa_id.replace(/\D/g, "") === de);
+    name = "portaria_registrar_entrada";
+    args = { ...base, p_nome_perfil: str(contato?.profile?.name, 80), p_tipo: normalizarTipo(message.type), p_momento: momento };
+  }
+  const result = await callRpc(name, args);
+  if (!result.ok) {
+    console.error("portaria_webhook_falhou", name, result.code);
+    return false;
+  }
+  return true;
 }
 
 /** Mensagens do cliente (field `messages` de um número da portaria). Devolve false se a gravação falhou. */
 export async function processarMensagensDaPortaria(value: PortariaValue, phoneNumberId: string, callRpc: CallRpc): Promise<boolean> {
-  // `statuses[]` é ignorado de propósito: a portaria não acompanha entrega.
   for (const message of value.messages ?? []) {
-    const wamid = str(message?.id);
-    if (!wamid) continue;
-    if (message.type === "system") continue; // Aviso da Meta (ex.: troca de número), não é mensagem do cliente.
-    const de = digits(message.from);
-    const waUserId = str(message.from_user_id, 100) ?? usuarioDoContato(value, de);
-    if (!de && !waUserId) continue;
-    const momento = isoFromUnix(message.timestamp);
-    const base = { p_phone_number_id: phoneNumberId, p_wamid: wamid, p_de: de, p_wa_user_id: waUserId };
-    const interactive = message.interactive as
-      | { type?: unknown; nfm_reply?: { response_json?: unknown; flow_token?: unknown }; button_reply?: { id?: unknown }; list_reply?: { id?: unknown } }
-      | undefined;
-
-    let name: string;
-    let args: Record<string, unknown>;
-    if (message.type === "interactive" && interactive?.type === "nfm_reply") {
-      let resposta: Json = {};
-      try {
-        const parsed: unknown = typeof interactive.nfm_reply?.response_json === "string" ? JSON.parse(interactive.nfm_reply.response_json) : interactive.nfm_reply?.response_json;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) resposta = parsed as Json;
-      } catch {
-        // JSON inválido: segue com objeto vazio (o banco responde TOKEN_INVALIDO).
-      }
-      name = "portaria_registrar_resposta_flow";
-      args = {
-        ...base,
-        p_flow_token: str(resposta.flow_token, 200) ?? str(interactive.nfm_reply?.flow_token, 200),
-        p_resposta: resposta,
-        p_momento: momento,
-      };
-    } else if (message.type === "interactive" && (str(interactive?.button_reply?.id) || str(interactive?.list_reply?.id))) {
-      name = "portaria_registrar_botao";
-      args = { ...base, p_id_botao: str(interactive?.button_reply?.id) ?? str(interactive?.list_reply?.id), p_momento: momento };
-    } else {
-      const contato = value.contacts?.find((item) => typeof item?.wa_id === "string" && item.wa_id.replace(/\D/g, "") === de);
-      name = "portaria_registrar_entrada";
-      args = { ...base, p_nome_perfil: str(contato?.profile?.name, 80), p_tipo: normalizarTipo(message.type), p_momento: momento };
-    }
-    const result = await callRpc(name, args);
-    if (!result.ok) {
-      console.error("portaria_webhook_falhou", name, result.code);
-      return false;
-    }
+    if (!(await processarMensagemDaPortaria(message, value.contacts, phoneNumberId, callRpc))) return false;
   }
   return true;
 }

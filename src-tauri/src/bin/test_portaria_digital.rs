@@ -320,39 +320,33 @@ async fn main() -> Result<()> {
 
 async fn cenario_seeds(ctx: &Ctx) -> Result<()> {
     let pool = &ctx.pool;
-    // Número do BMIBOT na empresa B: a portaria nunca pode usar o mesmo número.
+    // A portaria pode compartilhar o mesmo phone_number_id do BMIBOT (envio central).
     sqlx::query("INSERT INTO envio_whatsapp_config_empresa (empresa_id, provedor, cloud_phone_number_id) VALUES ($1, 'CLOUD_API', $2)")
         .bind(ctx.empresa_b)
         .bind(NUMERO_BMIBOT)
         .execute(pool)
         .await
         .context("config do envio central")?;
-    let erro = sqlx::query("INSERT INTO portaria_config (empresa_id, phone_number_id) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO portaria_config (empresa_id, phone_number_id, waba_id) VALUES ($1, $2, $3)")
         .bind(ctx.empresa_b)
         .bind(NUMERO_BMIBOT)
+        .bind(format!("77{NUMERO_BMIBOT}"))
         .execute(pool)
         .await
-        .expect_err("número do BMIBOT recusado");
-    ensure!(erro.to_string().contains("PORTARIA_NUMERO_DO_ENVIO_CENTRAL"), "erro inesperado: {erro}");
-
-    for (empresa, numero) in [(ctx.empresa_a, NUMERO_A), (ctx.empresa_b, NUMERO_B)] {
-        sqlx::query("INSERT INTO portaria_config (empresa_id, phone_number_id, waba_id) VALUES ($1, $2, $3)")
-            .bind(empresa)
-            .bind(numero)
-            .bind(format!("77{numero}"))
-            .execute(pool)
-            .await?;
-    }
-    // A mesma exclusão vale na direção inversa, sem restringir números não usados pela portaria.
-    let erro = sqlx::query("INSERT INTO envio_whatsapp_config_empresa (empresa_id, provedor, cloud_phone_number_id) VALUES ($1, 'CLOUD_API', $2)")
-        .bind(ctx.empresa_a).bind(NUMERO_A).execute(pool).await.expect_err("central não pode tomar número da portaria");
-    ensure!(erro.to_string().contains("PORTARIA_NUMERO_DO_ENVIO_CENTRAL"), "trigger inverso: {erro}");
-    let erro = sqlx::query("UPDATE envio_whatsapp_config_empresa SET cloud_phone_number_id = $2 WHERE empresa_id = $1")
-        .bind(ctx.empresa_b).bind(NUMERO_A).execute(pool).await.expect_err("update central não pode tomar número da portaria");
-    ensure!(erro.to_string().contains("PORTARIA_NUMERO_DO_ENVIO_CENTRAL"), "trigger inverso no update: {erro}");
-    let erro = sqlx::query("UPDATE portaria_config SET phone_number_id = $2 WHERE empresa_id = $1")
-        .bind(ctx.empresa_b).bind(NUMERO_BMIBOT).execute(pool).await.expect_err("update da portaria não pode tomar número central");
-    ensure!(erro.to_string().contains("PORTARIA_NUMERO_DO_ENVIO_CENTRAL"), "trigger da portaria no update: {erro}");
+        .context("portaria compartilhando número do BMIBOT")?;
+    // Restaura NUMERO_B na empresa_b para manter os cenários seguintes isolados de NUMERO_BMIBOT (número sem portaria).
+    sqlx::query("UPDATE portaria_config SET phone_number_id = $2, waba_id = $3 WHERE empresa_id = $1")
+        .bind(ctx.empresa_b)
+        .bind(NUMERO_B)
+        .bind(format!("77{NUMERO_B}"))
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO portaria_config (empresa_id, phone_number_id, waba_id) VALUES ($1, $2, $3)")
+        .bind(ctx.empresa_a)
+        .bind(NUMERO_A)
+        .bind(format!("77{NUMERO_A}"))
+        .execute(pool)
+        .await?;
     let (ativa, obs, fuso, atraso, expira, lembrete, retencao): (bool, bool, String, i32, i32, i32, i32) = sqlx::query_as(
         "SELECT ativa, modo_observacao, fuso, atraso_primeira_resposta_s, sessao_expira_horas, lembrete_apos_min, retencao_meses FROM portaria_config WHERE empresa_id = $1",
     )
@@ -386,6 +380,25 @@ async fn cenario_seeds(ctx: &Ctx) -> Result<()> {
         .fetch_one(pool)
         .await?;
     ensure!(descricao.as_deref() == Some("RFID e coletor de dados"), "descrição de projetos");
+
+    let destinos: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT codigo, whatsapp_encaminhamento_nome, whatsapp_encaminhamento_telefone FROM portaria_assuntos WHERE empresa_id = $1 ORDER BY ordem",
+    )
+    .bind(ctx.empresa_a)
+    .fetch_all(pool)
+    .await?;
+    let destinos_esperados = vec![
+        ("ORCAMENTO", Some("Aline BMI"), Some("5571984214556")),
+        ("INSUMOS", Some("Aline BMI"), Some("5571984214556")),
+        ("COMERCIAL", Some("Aline BMI"), Some("5571984214556")),
+        ("FINANCEIRO", Some("Aline BMI"), Some("5571984214556")),
+        ("TECNICO", Some("Suporte BMI"), Some("5571981650801")),
+        ("PROJETOS", Some("Medeiros"), None),
+        ("OUTRO", Some("Aline BMI"), Some("5571984214556")),
+    ];
+    for ((cod, nome, tel), (ec, en, et)) in destinos.iter().zip(&destinos_esperados) {
+        ensure!(cod == ec && nome.as_deref() == *en && tel.as_deref() == *et, "destino whatsapp {cod}: {nome:?} {tel:?}");
+    }
 
     // Idempotente: semear de novo não duplica nem sobrescreve edição.
     sqlx::query("UPDATE portaria_assuntos SET responsaveis = '{Paula}' WHERE empresa_id = $1 AND codigo = 'FINANCEIRO'")
