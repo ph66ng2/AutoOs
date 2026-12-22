@@ -1405,7 +1405,7 @@ export const db = {
   },
   portariaObterConfig: (empresaId:number) => invoke<import("@/types").PortariaConfig|null>("portaria_obter_config", { empresaId }),
   portariaSalvarConfig: (input:import("@/types").PortariaConfigInput) => invoke<import("@/types").PortariaConfig>("portaria_salvar_config", { input }),
-  portariaListarSessoes: (empresaId:number, estadoFiltro?:string, busca?:string, limite?:number, segundoPlano = false) => invoke<import("@/types").PortariaSessaoResumo[]>("portaria_listar_sessoes", { empresaId, estadoFiltro:estadoFiltro??null, busca:busca??null, limite:limite??null, ...seSegundoPlano(segundoPlano) }),
+  portariaListarSessoes: (empresaId:number, estadoFiltro?:string, busca?:string, limite?:number, offset?:number, segundoPlano = false) => invoke<import("@/types").PortariaSessaoResumo[]>("portaria_listar_sessoes", { empresaId, estadoFiltro:estadoFiltro??null, busca:busca??null, limite:limite??null, offset:offset??null, ...seSegundoPlano(segundoPlano) }),
   portariaEncerrarAtendimento: (empresaId:number, sessaoId:number, profileId:number) => invoke<string>("portaria_encerrar_atendimento", { empresaId, sessaoId, profileId }),
   portariaListarAssuntos: (empresaId:number) => invoke<import("@/types").PortariaAssunto[]>("portaria_listar_assuntos", { empresaId }),
   portariaSalvarAssunto: (input:import("@/types").PortariaAssuntoInput) => invoke<import("@/types").PortariaAssunto>("portaria_salvar_assunto", { input }),

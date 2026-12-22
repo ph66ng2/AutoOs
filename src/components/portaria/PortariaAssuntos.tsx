@@ -1,5 +1,5 @@
 /** Aba Assuntos: o menu da portaria (lista interativa do WhatsApp) e quem recebe cada assunto. */
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,9 +15,26 @@ import { LIMITE_DESCRICAO_ASSUNTO, LIMITE_ROTULO_ASSUNTO, lerResponsaveis } from
 import { cn } from "@/lib/utils";
 import type { PortariaAssunto } from "@/types";
 
+function ehConflito(mensagem: string): boolean {
+  return mensagem.includes("Conflito de concorrência");
+}
+
 export function PortariaAssuntos({ podeEditar }: { podeEditar: boolean }) {
   const { assuntos, loading, error, salvar, recarregar } = usePortariaAssuntos();
   const [editando, setEditando] = useState<PortariaAssunto | null>(null);
+  const [sincronizarEdicao, setSincronizarEdicao] = useState(false);
+
+  // Conflito ao salvar: relê a lista e reabre o formulário com a versão atual do assunto.
+  const recarregarEdicao = useCallback(async () => {
+    await recarregar({ silencioso: true });
+    setSincronizarEdicao(true);
+  }, [recarregar]);
+
+  useEffect(() => {
+    if (!sincronizarEdicao) return;
+    setSincronizarEdicao(false);
+    setEditando((atual) => (atual ? assuntos.find((a) => a.codigo === atual.codigo) ?? null : null));
+  }, [assuntos, sincronizarEdicao]);
 
   if (error) return <ErroDaLista titulo="Não foi possível carregar os assuntos" erro={error} onTentar={() => void recarregar()} />;
 
@@ -73,7 +90,7 @@ export function PortariaAssuntos({ podeEditar }: { podeEditar: boolean }) {
           </Table>
         </div>
       )}
-      <EditarAssuntoDialog assunto={editando} onFechar={() => setEditando(null)} onSalvar={salvar} />
+      <EditarAssuntoDialog assunto={editando} onFechar={() => setEditando(null)} onSalvar={salvar} onRecarregar={recarregarEdicao} />
     </div>
   );
 }
@@ -82,10 +99,12 @@ function EditarAssuntoDialog({
   assunto,
   onFechar,
   onSalvar,
+  onRecarregar,
 }: {
   assunto: PortariaAssunto | null;
   onFechar: () => void;
   onSalvar: ReturnType<typeof usePortariaAssuntos>["salvar"];
+  onRecarregar: () => Promise<void>;
 }) {
   const [rotulo, setRotulo] = useState("");
   const [descricao, setDescricao] = useState("");
@@ -134,6 +153,7 @@ function EditarAssuntoDialog({
         responsaveis: lerResponsaveis(responsaveis),
         ordem: ordemNumero,
         ativo,
+        esperadoAtualizadoEm: assunto.atualizadoEm ?? null,
       });
       notificacao.success("Portaria", `Assunto "${rotuloLimpo}" salvo.`, "Salvar assunto");
       onFechar();
@@ -168,7 +188,16 @@ function EditarAssuntoDialog({
               <Label htmlFor="assunto-ativo">Mostrar no menu</Label>
             </div>
           </div>
-          {erro && <p role="alert" className="text-sm text-destructive">{erro}</p>}
+          {erro && (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+              <span>{erro}</span>
+              {ehConflito(erro) && (
+                <Button type="button" variant="outline" size="sm" onClick={() => { setErro(null); void onRecarregar(); }}>
+                  Recarregar assunto
+                </Button>
+              )}
+            </div>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onFechar}>Cancelar</Button>
             <Button type="submit" disabled={salvando || Boolean(invalido)}>Salvar</Button>

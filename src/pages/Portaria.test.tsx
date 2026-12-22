@@ -51,7 +51,7 @@ const encerrada: PortariaSessaoResumo = { ...sessao, id: 42, protocolo: "PT-2612
 
 const assunto: PortariaAssunto = {
   id: 6, empresaId: 10, codigo: "PROJETOS", rotulo: "Projetos", descricao: "RFID e coletor de dados",
-  responsaveis: ["Medeiros"], ordem: 6, ativo: true,
+  responsaveis: ["Medeiros"], ordem: 6, ativo: true, atualizadoEm: "2026-12-20 09:00:00-03",
 };
 const concorrente: PortariaConcorrente = { id: 3, empresaId: 10, cnpj: "11444777000161", nome: "Rival SA", observacao: null, criadoEm: "2026-12-01 09:00:00-03" };
 const contato: PortariaContato = {
@@ -105,7 +105,7 @@ describe("Portaria Digital", () => {
       expect(screen.getByRole("tab", { name: nome })).toBeInTheDocument();
     }
     expect(await screen.findByText("PT-261222-001")).toBeInTheDocument();
-    expect(mocks.db.portariaListarSessoes).toHaveBeenCalledWith(10, undefined, undefined);
+    expect(mocks.db.portariaListarSessoes).toHaveBeenCalledWith(10, undefined, undefined, 101, 0);
   });
 
   it("lista sessões com estado, empresa, assunto e marcações (concorrente primeiro)", async () => {
@@ -129,7 +129,7 @@ describe("Portaria Digital", () => {
     renderizar();
     await screen.findByText("PT-261222-001");
     await user.click(screen.getByRole("button", { name: "Atendimento humano" }));
-    await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, "EM_ATENDIMENTO_HUMANO", undefined));
+    await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, "EM_ATENDIMENTO_HUMANO", undefined, 101, 0));
     expect(screen.getByRole("button", { name: "Atendimento humano" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -173,8 +173,31 @@ describe("Portaria Digital", () => {
     await user.click(screen.getByRole("button", { name: "Salvar" }));
     await waitFor(() => expect(mocks.db.portariaSalvarAssunto).toHaveBeenCalledWith({
       empresaId: 10, codigo: "PROJETOS", rotulo: "Projetos RFID", descricao: "RFID e coletor de dados",
-      responsaveis: ["Medeiros", "Ivan"], ordem: 6, ativo: false,
+      responsaveis: ["Medeiros", "Ivan"], ordem: 6, ativo: false, esperadoAtualizadoEm: "2026-12-20 09:00:00-03",
     }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("conflito ao salvar assunto mostra o erro e recarrega o assunto com o token novo", async () => {
+    const user = userEvent.setup();
+    mocks.db.portariaSalvarAssunto.mockRejectedValueOnce(new Error(
+      "Conflito de concorrência: o assunto foi alterado em outro computador (ou já existe com este código). Recarregue a lista antes de salvar novamente.",
+    ));
+    renderizar();
+    await abrirAba(user, "Assuntos e responsáveis");
+    await user.click(await screen.findByRole("button", { name: "Editar assunto Projetos" }));
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("alterado em outro computador");
+    expect(mocks.db.portariaSalvarAssunto).toHaveBeenCalledWith(expect.objectContaining({ esperadoAtualizadoEm: "2026-12-20 09:00:00-03" }));
+
+    mocks.db.portariaListarAssuntos.mockResolvedValue([{ ...assunto, rotulo: "Projetos RFID", atualizadoEm: "2026-12-22 11:00:00-03" }]);
+    await user.click(screen.getByRole("button", { name: "Recarregar assunto" }));
+    await waitFor(() => expect(screen.getByLabelText("Rótulo")).toHaveValue("Projetos RFID"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.db.portariaSalvarAssunto).toHaveBeenLastCalledWith(
+      expect.objectContaining({ rotulo: "Projetos RFID", esperadoAtualizadoEm: "2026-12-22 11:00:00-03" }),
+    ));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
@@ -367,7 +390,7 @@ describe("Portaria Digital", () => {
     mocks.db.portariaListarSessoes.mockResolvedValue([nova, sessao, encerrada]);
     distribuirMudancas([{ tabela: "portaria_sessoes", id: 43, referencia: null, operacao: "I" }]);
     expect(await screen.findByText("PT-261222-002")).toBeInTheDocument();
-    expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, undefined, undefined, undefined, true);
+    expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, undefined, undefined, 101, 0, true);
   });
 
   it("falha na recarga ao vivo mantém a lista de atendimentos", async () => {
@@ -378,6 +401,45 @@ describe("Portaria Digital", () => {
     await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenCalledTimes(2));
     expect(screen.getByText("PT-261222-001")).toBeInTheDocument();
     expect(screen.queryByText(/Acesso sensível bloqueado/)).not.toBeInTheDocument();
+  });
+
+  it("com mais de uma página, \"Carregar mais\" busca a próxima e a recarga ao vivo mantém as duas", async () => {
+    const user = userEvent.setup();
+    const lista = Array.from({ length: 130 }, (_, i): PortariaSessaoResumo => ({
+      ...sessao, id: 1000 + i, protocolo: `PT-P-${String(i).padStart(3, "0")}`,
+    }));
+    mocks.db.portariaListarSessoes.mockImplementation(async (_e, _s, _b, limite: number, offset: number) => lista.slice(offset, offset + limite));
+    renderizar();
+    expect(await screen.findByText("PT-P-099")).toBeInTheDocument();
+    expect(screen.queryByText("PT-P-100")).not.toBeInTheDocument();
+    expect(screen.getByText(/Mostrando os 100 atendimentos mais recentes/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Carregar mais" }));
+    expect(await screen.findByText("PT-P-129")).toBeInTheDocument();
+    expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, undefined, undefined, 101, 100);
+    expect(screen.queryByRole("button", { name: "Carregar mais" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Mostrando os/)).not.toBeInTheDocument();
+
+    mocks.db.portariaListarSessoes.mockClear();
+    distribuirMudancas([{ tabela: "portaria_sessoes", id: 1000, referencia: null, operacao: "U" }]);
+    await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenCalledWith(10, undefined, undefined, 101, 100, true));
+    expect(mocks.db.portariaListarSessoes).toHaveBeenCalledWith(10, undefined, undefined, 101, 0, true);
+    expect(screen.getByText("PT-P-129")).toBeInTheDocument();
+  });
+
+  it("mudar o filtro volta à primeira página", async () => {
+    const user = userEvent.setup();
+    const lista = Array.from({ length: 150 }, (_, i): PortariaSessaoResumo => ({
+      ...sessao, id: 2000 + i, protocolo: `PT-F-${String(i).padStart(3, "0")}`,
+    }));
+    mocks.db.portariaListarSessoes.mockImplementation(async (_e, _s, _b, limite: number, offset: number) => lista.slice(offset, offset + limite));
+    renderizar();
+    await user.click(await screen.findByRole("button", { name: "Carregar mais" }));
+    expect(await screen.findByText("PT-F-149")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Atendimento humano" }));
+    await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenLastCalledWith(10, "EM_ATENDIMENTO_HUMANO", undefined, 101, 0));
+    await waitFor(() => expect(screen.queryByText("PT-F-149")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Carregar mais" })).toBeInTheDocument();
   });
 
   it("mudança de outra tabela não recarrega os atendimentos", async () => {

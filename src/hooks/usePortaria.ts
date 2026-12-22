@@ -83,17 +83,93 @@ function useRecargaAoVivo(ativo: boolean, carregar: (opcoes?: OpcoesLeitura) => 
   });
 }
 
+/** Atendimentos por página; o hook pede um a mais para saber se há outra página. */
+export const PAGINA_SESSOES = 100;
+
 export function usePortariaSessoes(estado: string | null, busca: string) {
   const { empresaId, perfilId } = useSessaoPortaria();
   const termo = busca.trim();
-  const ler = useCallback(
-    (segundoPlano: boolean) => segundoPlano
-      ? db.portariaListarSessoes(empresaId!, estado ?? undefined, termo || undefined, undefined, true)
-      : db.portariaListarSessoes(empresaId!, estado ?? undefined, termo || undefined),
+  const [sessoes, setSessoes] = useState<PortariaSessaoResumo[]>([]);
+  const [temMais, setTemMais] = useState(false);
+  const [loading, setLoading] = useState(Boolean(empresaId));
+  const [carregandoMais, setCarregandoMais] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pedido = useRef(0);
+  const carregadas = useRef(0);
+
+  const lerPagina = useCallback(
+    (offset: number, segundoPlano: boolean) => segundoPlano
+      ? db.portariaListarSessoes(empresaId!, estado ?? undefined, termo || undefined, PAGINA_SESSOES + 1, offset, true)
+      : db.portariaListarSessoes(empresaId!, estado ?? undefined, termo || undefined, PAGINA_SESSOES + 1, offset),
     [empresaId, estado, termo],
   );
-  const { data, loading, error, carregar } = useLeitura<PortariaSessaoResumo[]>(empresaId ? ler : null, []);
+
+  /**
+   * Recarga normal (abertura, filtro, botão Recarregar) volta à primeira página. Recarga silenciosa
+   * (depois de uma ação ou ao vivo) relê as páginas já abertas, para a lista não encolher.
+   */
+  const carregar = useCallback(async (opcoes?: OpcoesLeitura) => {
+    const meu = ++pedido.current;
+    if (!empresaId) {
+      setLoading(false);
+      return;
+    }
+    const segundoPlano = Boolean(opcoes?.segundoPlano);
+    const manterPaginas = Boolean(opcoes?.silencioso) || segundoPlano;
+    const ate = manterPaginas ? Math.max(PAGINA_SESSOES, carregadas.current) : PAGINA_SESSOES;
+    if (!manterPaginas) setLoading(true);
+    try {
+      const lidas: PortariaSessaoResumo[] = [];
+      let mais = false;
+      for (let offset = 0; offset < ate; offset += PAGINA_SESSOES) {
+        const pagina = await lerPagina(offset, segundoPlano);
+        if (meu !== pedido.current) return;
+        lidas.push(...pagina.slice(0, PAGINA_SESSOES));
+        mais = pagina.length > PAGINA_SESSOES;
+        if (!mais) break;
+      }
+      carregadas.current = lidas.length;
+      setSessoes(lidas);
+      setTemMais(mais);
+      setError(null);
+    } catch (cause) {
+      if (meu !== pedido.current) return;
+      // Recarga automática que falhou (sessão bloqueada, rede): a lista fica como estava.
+      if (!segundoPlano) setError(mensagem(cause));
+    } finally {
+      if (meu === pedido.current) {
+        setLoading(false);
+        setCarregandoMais(false);
+      }
+    }
+  }, [empresaId, lerPagina]);
+
+  useEffect(() => {
+    void carregar();
+  }, [carregar]);
   useRecargaAoVivo(Boolean(empresaId), carregar);
+
+  /** Próxima página. Uma recarga que começar no meio vence e descarta esta resposta. */
+  const carregarMais = useCallback(async () => {
+    if (!empresaId) return;
+    const meu = ++pedido.current;
+    setCarregandoMais(true);
+    try {
+      const pagina = await lerPagina(carregadas.current, false);
+      if (meu !== pedido.current) return;
+      const novas = pagina.slice(0, PAGINA_SESSOES);
+      // O deslocamento conta posições no banco, não linhas na tela.
+      carregadas.current += novas.length;
+      setSessoes((atuais) => {
+        // Uma sessão nova no topo empurra a lista: a primeira da página seguinte pode repetir.
+        const vistas = new Set(atuais.map((s) => s.id));
+        return [...atuais, ...novas.filter((s) => !vistas.has(s.id))];
+      });
+      setTemMais(pagina.length > PAGINA_SESSOES);
+    } finally {
+      if (meu === pedido.current) setCarregandoMais(false);
+    }
+  }, [empresaId, lerPagina]);
 
   const encerrar = useCallback(async (sessaoId: number) => {
     if (!empresaId || !perfilId) throw new Error("Acesso sensível bloqueado. Informe o PIN para continuar.");
@@ -102,7 +178,7 @@ export function usePortariaSessoes(estado: string | null, busca: string) {
     return resultado;
   }, [carregar, empresaId, perfilId]);
 
-  return { sessoes: data, loading, error, encerrar, recarregar: carregar };
+  return { sessoes, loading, error, temMais, carregandoMais, carregarMais, encerrar, recarregar: carregar };
 }
 
 export function usePortariaAssuntos() {
@@ -110,6 +186,7 @@ export function usePortariaAssuntos() {
   const ler = useCallback(() => db.portariaListarAssuntos(empresaId!), [empresaId]);
   const { data, loading, error, carregar } = useLeitura<PortariaAssunto[]>(empresaId ? ler : null, []);
 
+  /** `input.esperadoAtualizadoEm` é o token do assunto que o formulário carregou. */
   const salvar = useCallback(async (input: Omit<PortariaAssuntoInput, "empresaId">) => {
     if (!empresaId) throw new Error("Acesso sensível bloqueado. Informe o PIN para continuar.");
     const salvo = await db.portariaSalvarAssunto({ ...input, empresaId });

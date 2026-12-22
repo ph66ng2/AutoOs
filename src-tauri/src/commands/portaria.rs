@@ -46,6 +46,9 @@ fn erro_portaria(e: sqlx::Error) -> String {
     }
 }
 
+const CONFLITO_ASSUNTO: &str = "Conflito de concorrência: o assunto foi alterado em outro computador (ou já existe com este código). Recarregue a lista antes de salvar novamente.";
+const COLUNAS_ASSUNTO: &str =
+    "id,empresa_id,codigo,rotulo,descricao,responsaveis,ordem,ativo,atualizado_em::text";
 const CONFLITO_CONFIG: &str = "Conflito de concorrência: a configuração da portaria foi alterada em outro computador. Recarregue a configuração antes de salvar novamente.";
 
 fn token_de_concorrencia(token: Option<&str>) -> Option<&str> {
@@ -121,6 +124,7 @@ pub struct PortariaAssunto {
     pub responsaveis: Vec<String>,
     pub ordem: i32,
     pub ativo: bool,
+    pub atualizado_em: String,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +136,8 @@ pub struct PortariaAssuntoInput {
     pub responsaveis: Vec<String>,
     pub ordem: i32,
     pub ativo: bool,
+    /// Token do assunto carregado (`atualizado_em`); `None` só para assunto novo.
+    pub esperado_atualizado_em: Option<String>,
 }
 #[derive(Debug, Serialize, FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -285,7 +291,7 @@ WHERE $3::text IS NULL
    OR concat_ws(' ',b.protocolo,b.telefone_wa,b.nome_perfil,b.c_cnpj,b.c_razao,b.c_nome,b.nome_tratamento,b.cl_razao,b.cl_fantasia,b.cl_nome,b.cl_doc) ILIKE '%'||$3||'%'
    OR (length(regexp_replace($3,'[^0-9]','','g'))>=3
        AND concat_ws(' ',b.c_cnpj,b.cl_doc) LIKE '%'||regexp_replace($3,'[^0-9]','','g')||'%')
-ORDER BY b.ultima_entrada_em DESC LIMIT $4";
+ORDER BY b.ultima_entrada_em DESC LIMIT $4 OFFSET $5";
 
 /// `segundo_plano` = recarga ao vivo/foco: exige sessão desbloqueada, mas não a renova.
 fn sessao_para_leitura(segundo_plano: Option<bool>) -> Result<SecurityProfileSummary, String> {
@@ -302,13 +308,15 @@ pub async fn portaria_listar_sessoes(
     estado_filtro: Option<String>,
     busca: Option<String>,
     limite: Option<i64>,
+    offset: Option<i64>,
     segundo_plano: Option<bool>,
 ) -> Result<Vec<PortariaSessaoResumo>, String> {
     let _ = sessao_para_leitura(segundo_plano)?;
     let p = get_pool().await.map_err(|e| e.to_string())?;
     let a = empresa_da_sessao(&p, segundo_plano).await?;
     conferir_empresa(empresa_id, a)?;
-    let n = limite.unwrap_or(100).clamp(1, 300);
+    let n = limite.unwrap_or(100).clamp(1, 200);
+    let deslocamento = offset.unwrap_or(0).max(0);
     sqlx::query_as(LISTAR_SESSOES)
         .bind(a)
         .bind(estado_filtro)
@@ -318,6 +326,7 @@ pub async fn portaria_listar_sessoes(
                 .filter(|v| !v.is_empty()),
         )
         .bind(n)
+        .bind(deslocamento)
         .fetch_all(&p)
         .await
         .map_err(erro_portaria)
@@ -355,7 +364,13 @@ pub async fn portaria_listar_assuntos(empresa_id: i32) -> Result<Vec<PortariaAss
     let p = get_pool().await.map_err(|e| e.to_string())?;
     let a = require_active_session_company_id(&p).await?;
     conferir_empresa(empresa_id, a)?;
-    sqlx::query_as("SELECT id,empresa_id,codigo,rotulo,descricao,responsaveis,ordem,ativo FROM portaria_assuntos WHERE empresa_id=$1 ORDER BY ordem,codigo").bind(a).fetch_all(&p).await.map_err(erro_portaria)
+    sqlx::query_as(&format!(
+        "SELECT {COLUNAS_ASSUNTO} FROM portaria_assuntos WHERE empresa_id=$1 ORDER BY ordem,codigo"
+    ))
+    .bind(a)
+    .fetch_all(&p)
+    .await
+    .map_err(erro_portaria)
 }
 #[tauri::command]
 pub async fn portaria_salvar_assunto(
@@ -365,7 +380,29 @@ pub async fn portaria_salvar_assunto(
     let p = get_pool().await.map_err(|e| e.to_string())?;
     let a = require_active_session_company_id(&p).await?;
     conferir_empresa(input.empresa_id, a)?;
-    let salvo: PortariaAssunto = sqlx::query_as("INSERT INTO portaria_assuntos(empresa_id,codigo,rotulo,descricao,responsaveis,ordem,ativo) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(empresa_id,codigo) DO UPDATE SET rotulo=excluded.rotulo,descricao=excluded.descricao,responsaveis=excluded.responsaveis,ordem=excluded.ordem,ativo=excluded.ativo,atualizado_em=now() RETURNING id,empresa_id,codigo,rotulo,descricao,responsaveis,ordem,ativo").bind(a).bind(input.codigo).bind(input.rotulo.trim()).bind(input.descricao).bind(input.responsaveis).bind(input.ordem).bind(input.ativo).fetch_one(&p).await.map_err(erro_portaria)?;
+    let token = token_de_concorrencia(input.esperado_atualizado_em.as_deref());
+    let sql = if token.is_some() {
+        format!("UPDATE portaria_assuntos SET rotulo=$3,descricao=$4,responsaveis=$5,ordem=$6,ativo=$7,atualizado_em=now() WHERE empresa_id=$1 AND codigo=$2 AND atualizado_em=$8::timestamptz RETURNING {COLUNAS_ASSUNTO}")
+    } else {
+        format!("INSERT INTO portaria_assuntos(empresa_id,codigo,rotulo,descricao,responsaveis,ordem,ativo) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(empresa_id,codigo) DO NOTHING RETURNING {COLUNAS_ASSUNTO}")
+    };
+    let consulta = sqlx::query_as::<_, PortariaAssunto>(&sql)
+        .bind(a)
+        .bind(input.codigo)
+        .bind(input.rotulo.trim())
+        .bind(input.descricao)
+        .bind(input.responsaveis)
+        .bind(input.ordem)
+        .bind(input.ativo);
+    let consulta = match token {
+        Some(token) => consulta.bind(token),
+        None => consulta,
+    };
+    let salvo = consulta
+        .fetch_optional(&p)
+        .await
+        .map_err(erro_portaria)?
+        .ok_or_else(|| CONFLITO_ASSUNTO.to_string())?;
     auditar(
         "PORTARIA_ASSUNTO_SAVED",
         &perfil,

@@ -30,7 +30,15 @@ export function PortariaSessoes() {
     return () => window.clearTimeout(id);
   }, [busca]);
 
-  const { sessoes, loading, error, encerrar, recarregar } = usePortariaSessoes(estado || null, buscaAplicada);
+  const { sessoes, loading, error, temMais, carregandoMais, carregarMais, encerrar, recarregar } = usePortariaSessoes(estado || null, buscaAplicada);
+
+  async function mostrarMais() {
+    try {
+      await carregarMais();
+    } catch (cause) {
+      notificacao.error("Portaria", "Carregar mais atendimentos", cause);
+    }
+  }
 
   async function confirmarEncerrar(sessao: PortariaSessaoResumo) {
     setEncerrando(null);
@@ -118,6 +126,16 @@ export function PortariaSessoes() {
                   ))}
             </TableBody>
           </Table>
+          {!loading && temMais && (
+            <div className="flex flex-wrap items-center justify-center gap-3 border-t border-border pt-4">
+              <p className="text-sm text-muted-foreground" aria-live="polite">
+                Mostrando os {sessoes.length} atendimentos mais recentes. Há mais{buscaAplicada.trim() || estado ? " com esse filtro" : ""}.
+              </p>
+              <Button variant="outline" size="sm" disabled={carregandoMais} aria-busy={carregandoMais || undefined} onClick={() => void mostrarMais()}>
+                Carregar mais
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
