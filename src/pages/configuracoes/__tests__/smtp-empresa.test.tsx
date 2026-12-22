@@ -119,7 +119,7 @@ describe("Configurações › SMTP da empresa", () => {
     expect(screen.getByLabelText("Senha / App Password")).toHaveAttribute("placeholder", "Senha já configurada");
     await user.clear(screen.getByLabelText("Nome do Remetente"));
     await user.type(screen.getByLabelText("Nome do Remetente"), "Empresa Nova");
-    await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
+    await user.click(screen.getByRole("button", { name: "Configurar para toda a empresa" }));
     await waitFor(() => expect(m.smtpSalvarDaEmpresa).toHaveBeenCalledWith(expect.objectContaining({ host: "smtp.empresa.com", from_name: "Empresa Nova", password: undefined, empresa_atualizado_em: "2026-12-01T13:00:00.123456Z" })));
     expect(m.smtpSalvar).not.toHaveBeenCalled();
   });
@@ -129,7 +129,7 @@ describe("Configurações › SMTP da empresa", () => {
     await user.click(screen.getByRole("button", { name: "Editar só deste computador" }));
     expect(await screen.findByTestId("destino-smtp")).toHaveTextContent("só deste computador");
     expect(screen.getByLabelText("Host")).toHaveValue("smtp.local.com");
-    await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
+    await user.click(screen.getByRole("button", { name: "Salvar neste computador" }));
     await waitFor(() => expect(m.smtpSalvar).toHaveBeenCalledWith(expect.objectContaining({ host: "smtp.local.com", port: 587 })));
     expect(m.smtpSalvarDaEmpresa).not.toHaveBeenCalled();
   });
@@ -179,5 +179,6 @@ describe("Configurações › SMTP da empresa", () => {
     expect(screen.queryByRole("button", { name: "Editar só deste computador" })).not.toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: "Editar" })[0]!);
     expect(await screen.findByTestId("destino-smtp")).toHaveTextContent("só deste computador");
+    expect(screen.queryByRole("button", { name: "Configurar para toda a empresa" })).not.toBeInTheDocument();
   });
 });

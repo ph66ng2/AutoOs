@@ -44,6 +44,8 @@ interface ProfileSessionDialogProps {
   confirmPin: string;
   busy: boolean;
   error: string | null;
+  /** O status falhou por conexão e está sendo tentado de novo: aviso neutro, não erro. */
+  reconnecting?: boolean;
   onClose: () => void;
   onSelectProfile: (profileId: string) => void;
   onPinChange: (value: string) => void;
@@ -109,6 +111,7 @@ export function ProfileSessionDialog({
   confirmPin,
   busy,
   error,
+  reconnecting = false,
   onClose,
   onSelectProfile,
   onPinChange,
@@ -143,7 +146,11 @@ export function ProfileSessionDialog({
 
   const primaryActionLabel = (() => {
     if (!selectedProfile) return "Selecione um perfil";
-    if (canStartFirstAccess) return selectedProfile.onboarding_pendente ? "Fazer primeiro acesso" : "Ativar neste computador";
+    if (canStartFirstAccess) {
+      if (selectedProfile.onboarding_pendente) return "Fazer primeiro acesso";
+      // Com o PIN no banco não há ativação por computador: o código cria o PIN que vale em todos.
+      return pinNoBanco ? "Criar PIN com código" : "Ativar neste computador";
+    }
     if (missingRequiredPin) return pinNaoConfigurado;
     if (isAdminWithoutPin) return "Configurar PIN e continuar";
     if (mode === "startup") return "Entrar";
@@ -320,6 +327,9 @@ export function ProfileSessionDialog({
                   autoFocus
                 />
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                {!error && reconnecting && (
+                  <p role="status" className="text-sm text-muted-foreground">Reconectando ao banco…</p>
+                )}
                 <Button size="lg" type="submit" disabled={primaryDisabled} className="w-full">
                   {busy ? "Validando..." : <>Criar meu acesso e entrar <ArrowRight className="ml-2 h-4 w-4" /></>}
                 </Button>
@@ -351,7 +361,9 @@ export function ProfileSessionDialog({
                   // computador mantém o próprio avatar e só precisa ativá-lo neste.
                   const neverSetUp = pendingHere && Boolean(profile.onboarding_pendente);
                   const look = profileAppearance(profile);
-                  const rotulo = neverSetUp ? "Primeiro acesso" : pendingHere ? "Ativar neste computador" : securityRoleLabel(profile.role);
+                  const rotulo = neverSetUp
+                    ? "Primeiro acesso"
+                    : pendingHere && !pinNoBanco ? "Ativar neste computador" : securityRoleLabel(profile.role);
                   return (
                     <button
                       key={profile.id}
@@ -379,8 +391,8 @@ export function ProfileSessionDialog({
                           {rotulo}
                         </span>
                         {isCurrent && <span className="mt-1 rounded-full bg-status-ok/15 px-2 py-0.5 text-[11px] font-medium text-status-ok">Perfil atual</span>}
-                        {!cofreBloqueiaPerfil(profile) && !pendingHere && !profile.pin_configured && (
-                          <span className="mt-1 text-[11px] text-muted-foreground">
+                        {!cofreBloqueiaPerfil(profile) && (!pendingHere || (pinNoBanco && !neverSetUp)) && !profile.pin_configured && (
+                          <span className="mt-1 block w-full truncate text-center text-[11px] text-muted-foreground">
                             {pinOptionalFor(profile) ? "Não exige PIN" : pinNaoConfigurado}
                           </span>
                         )}
@@ -466,6 +478,9 @@ export function ProfileSessionDialog({
                 )}
 
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                {!error && reconnecting && (
+                  <p role="status" className="text-sm text-muted-foreground">Reconectando ao banco…</p>
+                )}
 
                 {mode === "startup" && !canStartFirstAccess && !isAdminWithoutPin && (
                   <div className="w-full text-left">
@@ -491,7 +506,9 @@ export function ProfileSessionDialog({
                   </div>
                 )}
 
-                <div className="flex w-full flex-col-reverse items-stretch justify-center gap-2 sm:flex-row">
+                {/* Na coluna estreita (md+, 300 px úteis) o botão fica sozinho na linha: ao lado de "Cancelar",
+                    rótulos como "Criar PIN com código" encostavam na borda do botão. */}
+                <div className="flex w-full flex-col-reverse items-stretch justify-center gap-2 sm:flex-row md:flex-col-reverse">
                   {mode === "startup" ? (
                     <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>Cancelar</Button>
                   ) : !mandatory ? (
@@ -502,7 +519,7 @@ export function ProfileSessionDialog({
                     form={shouldAskForPin ? "profile-session-pin-form" : undefined}
                     onClick={shouldAskForPin ? undefined : handlePrimaryAction}
                     disabled={primaryDisabled}
-                    className="h-12 min-w-[200px] flex-1 text-base"
+                    className="h-12 min-w-[200px] flex-1 text-base md:min-w-0 md:flex-none"
                   >
                     {canStartFirstAccess && <KeyRound className="mr-2 h-4 w-4" />}
                     {busy ? "Validando..." : primaryActionLabel}

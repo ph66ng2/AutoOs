@@ -14,3 +14,7 @@ verify_jwt = false
 # O app desktop não tem JWT do Supabase: a função confere o tíquete de uso único emitido pelo banco (0075).
 [functions.fotos-equipamento]
 verify_jwt = false
+
+# Mesmo esquema da fotos-equipamento: o app não tem JWT do Supabase; a função confere o tíquete de uso único (0076).
+[functions.notas-fiscais]
+verify_jwt = false

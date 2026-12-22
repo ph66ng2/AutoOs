@@ -31,6 +31,14 @@ import type { MovimentoBancadaData } from "@/lib/inicio";
 import type { TecnicoDaEmpresa } from "@/lib/tecnicos";
 import type {
   AcessoPortalContato,
+  ArquivoDaNotaInput,
+  ConteudoArquivoNota,
+  DadosXmlNota,
+  EdicaoNotaFiscalInput,
+  ResultadoArquivoNota,
+  FiltroNotasFiscais,
+  NovaNotaFiscalInput,
+  PaginaNotasFiscais,
   MesFinancasLido,
   CargaFinancas,
   DatabaseInitError,
@@ -925,6 +933,53 @@ export const db = {
     return invoke<MesFinancasLido[]>("resumo_financas_ano", { ano, ...seSegundoPlano(segundoPlano) });
   },
 
+  // ─── Notas fiscais ─────────────────────────────────────
+
+  /** Uma página de notas da empresa (10 por página) → Rust: listar_notas_fiscais (VIEW_EXPENSES) */
+  async listarNotasFiscais(filtro: FiltroNotasFiscais, segundoPlano = false): Promise<PaginaNotasFiscais> {
+    return invoke<PaginaNotasFiscais>("listar_notas_fiscais", { filtro, ...seSegundoPlano(segundoPlano) });
+  },
+
+  /** Lê o XML para conferir antes de salvar. Falha = aviso; o cadastro segue à mão. */
+  async lerXmlNotaFiscal(conteudoBase64: string): Promise<DadosXmlNota> {
+    return invoke<DadosXmlNota>("ler_xml_nota_fiscal", { conteudoBase64 });
+  },
+
+  /** Lê o PDF (DANFE/DANFSe) para preencher quando não há XML. Falha = aviso; o cadastro segue à mão. */
+  async lerPdfNotaFiscal(conteudoBase64: string): Promise<DadosXmlNota> {
+    return invoke<DadosXmlNota>("ler_pdf_nota_fiscal", { conteudoBase64 });
+  },
+
+  /** Envia os arquivos ao armazenamento e grava a nota → Rust: anexar_nota_fiscal. Retorna o id. */
+  async anexarNotaFiscal(input: NovaNotaFiscalInput): Promise<number> {
+    return invoke<number>("anexar_nota_fiscal", { input });
+  },
+
+  /** Edita os dados de uma nota salva (auditado; recusa se outro computador editou antes) → Rust: editar_nota_fiscal */
+  async editarNotaFiscal(input: EdicaoNotaFiscalInput): Promise<void> {
+    return invoke<void>("editar_nota_fiscal", { input });
+  },
+
+  /** Acrescenta o PDF/XML que falta ou troca o existente; XML novo atualiza os campos que vieram do XML → Rust: acrescentar_arquivo_nota_fiscal */
+  async acrescentarArquivoNotaFiscal(input: ArquivoDaNotaInput): Promise<ResultadoArquivoNota> {
+    return invoke<ResultadoArquivoNota>("acrescentar_arquivo_nota_fiscal", { input });
+  },
+
+  /** Apaga a nota e os arquivos (auditado) → Rust: excluir_nota_fiscal */
+  async excluirNotaFiscal(id: number): Promise<void> {
+    return invoke<void>("excluir_nota_fiscal", { id });
+  },
+
+  /** Conteúdo do arquivo para a prévia (PDF) → Rust: abrir_arquivo_nota_fiscal */
+  async abrirArquivoNotaFiscal(arquivoId: number): Promise<ConteudoArquivoNota> {
+    return invoke<ConteudoArquivoNota>("abrir_arquivo_nota_fiscal", { arquivoId });
+  },
+
+  /** Salva em Documentos/AutoOS/NotasFiscais e mostra a pasta → Rust: baixar_arquivo_nota_fiscal */
+  async baixarArquivoNotaFiscal(arquivoId: number): Promise<string> {
+    return invoke<string>("baixar_arquivo_nota_fiscal", { arquivoId });
+  },
+
   /** Consulta a versão do schema e as migrações conhecidas/aplicadas → Rust: obter_status_schema_banco */
   async obterStatusSchemaBanco(): Promise<DatabaseSchemaStatus> {
     return invoke<DatabaseSchemaStatus>("obter_status_schema_banco");
@@ -1360,6 +1415,9 @@ export const dbAcesso = {
   status: () => acessoSemRepeticao<SensitiveAccessStatus>("get_sensitive_access_status"),
 
   prepararDesbloqueio: () => acessoSemRepeticao<PreparoDesbloqueio>("preparar_desbloqueio"),
+
+  /** Deixa as conexões do login prontas enquanto a pessoa digita o PIN. Sem dados; falha é silenciosa. */
+  aquecerConexao: () => tauriInvoke<boolean>("aquecer_conexao_login").catch(() => false),
 
   configurarPin: (pin: string, pinAtual?: string) =>
     acessoSemRepeticao<SensitiveAccessStatus>("configure_sensitive_pin", { pin, currentPin: pinAtual ?? null }),

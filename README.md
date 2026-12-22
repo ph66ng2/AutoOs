@@ -33,6 +33,7 @@ Prints gerados com dados fictícios pelo teste `e2e/ui-screenshots.spec.ts` (vej
 - **Comunicação:** WhatsApp (API e mensagens prontas), e-mail por SMTP e PDFs da OS e do orçamento.
 - **Estoque:** insumos e peças, movimentações, peças ligadas ao orçamento e venda avulsa de insumos.
 - **Modo Balcão:** tela de toque para a recepção (entrada rápida, busca e estoque).
+- **Notas fiscais:** o financeiro anexa o PDF e o XML de cada nota (com leitura do XML da NF-e), ligados à OS e ao cliente.
 - **Equipe e acessos:** perfis com PIN local, permissões por função e trilha de auditoria.
 - **Ao vivo:** as telas se atualizam sozinhas quando outro computador muda algo.
 - **Suporte:** chamado com prints pelo próprio app (Slack), sino de avisos, backup e restore.
@@ -140,6 +141,7 @@ docs/                     Documentação por assunto (índice abaixo)
 | Equipe, perfis e PIN | [docs/TEAM_ACCESS.md](./docs/TEAM_ACCESS.md), [SECURITY_SENSITIVE_COMMAND_MATRIX.md](./SECURITY_SENSITIVE_COMMAND_MATRIX.md) |
 | Estoque ligado ao orçamento e venda de insumos | [docs/ESTOQUE_ORCAMENTO.md](./docs/ESTOQUE_ORCAMENTO.md), [docs/ORCAMENTOS_INSUMOS.md](./docs/ORCAMENTOS_INSUMOS.md) |
 | WhatsApp (fila e modelos da Meta) | [docs/FILA_ENVIOS_WHATSAPP.md](./docs/FILA_ENVIOS_WHATSAPP.md), [docs/MODELOS_WHATSAPP_META.md](./docs/MODELOS_WHATSAPP_META.md) |
+| Notas fiscais (PDF e XML no Storage) | [docs/NOTAS_FISCAIS.md](./docs/NOTAS_FISCAIS.md) |
 | Modo Balcão | [docs/COUNTER_MODE_BASELINE.md](./docs/COUNTER_MODE_BASELINE.md) |
 | Abertura animada (BMI TAG) | [docs/ABERTURA_BMITAG.md](./docs/ABERTURA_BMITAG.md) |
 | Testes de integração e riscos | [docs/TESTES_INTEGRACAO.md](./docs/TESTES_INTEGRACAO.md), [TEST_RISK_MATRIX.md](./TEST_RISK_MATRIX.md) |

@@ -71,7 +71,12 @@ pub(crate) enum Migracao {
 
 /// Lê a flag. Sem a coluna (banco ainda sem a 0073) vale "desligada", como antes da migration.
 pub(crate) async fn ligado(pool: &PgPool) -> Result<bool, String> {
-    match sqlx::query_scalar::<_, bool>(LER_FLAG_SQL).fetch_one(pool).await {
+    // Leitura do login e do status: prazo curto e uma nova tentativa numa conexão testada.
+    let lida = crate::db::leitura_resiliente(pool, "flag", |conexao| {
+        Box::pin(sqlx::query_scalar::<_, bool>(LER_FLAG_SQL).fetch_one(&mut **conexao))
+    })
+    .await;
+    match lida {
         Ok(valor) => Ok(valor),
         Err(sqlx::Error::Database(erro)) if erro.code().as_deref() == Some("42703") => Ok(false),
         Err(erro) => Err(super::operator_errors::mapear_erro_sql(erro)),
@@ -236,8 +241,24 @@ async fn prova_fora_do_worker(pin: &str, argon2_parametros: &str) -> Result<Stri
 /// (DESATUALIZADO), relê uma vez. Cada chamada à RPC roda fora de transação do chamador, para
 /// a tentativa errada ficar gravada.
 pub(crate) async fn verificar(pool: &PgPool, profile_id: i32, empresa_id: i32, pin: &str) -> Result<Verificacao, String> {
+    verificar_com_estado(pool, profile_id, empresa_id, pin, None).await
+}
+
+/// Como `verificar`, reaproveitando o estado que o chamador acabou de ler (uma ida ao banco a menos
+/// no login). Se o PIN mudou nesse meio-tempo, a RPC responde DESATUALIZADO e o estado é relido.
+pub(crate) async fn verificar_com_estado(
+    pool: &PgPool,
+    profile_id: i32,
+    empresa_id: i32,
+    pin: &str,
+    estado_lido: Option<StatusPinBanco>,
+) -> Result<Verificacao, String> {
+    let mut estado_lido = estado_lido;
     for _ in 0..2 {
-        let estado = status(pool, profile_id, empresa_id).await?;
+        let estado = match estado_lido.take() {
+            Some(estado) => estado,
+            None => status(pool, profile_id, empresa_id).await?,
+        };
         if !estado.tem_pin {
             return Ok(Verificacao::SemPin);
         }

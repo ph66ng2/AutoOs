@@ -347,7 +347,7 @@ export function PrimeiroAcessoWizard({
                   }}
                 >
                   <header className="space-y-2">
-                    <h1 id="primeiro-acesso-titulo" className="text-2xl font-semibold tracking-tight">Código e PIN definidos</h1>
+                    <h1 id="primeiro-acesso-titulo" className="break-words text-2xl font-semibold tracking-tight">Código e PIN definidos</h1>
                     <p className="text-sm text-foreground">{pinNoBanco
                       ? "O código já foi usado e o PIN vale em todos os computadores. Para trocar o PIN depois, use Perfil › Segurança."
                       : "O código já foi usado e o PIN deste computador está salvo. Para trocar o PIN depois, use Perfil › Segurança."}</p>
@@ -365,11 +365,11 @@ export function PrimeiroAcessoWizard({
                   }}
                 >
                   <header className="space-y-2" data-first-access-piece="">
-                    <h1 id="primeiro-acesso-titulo" className="text-2xl font-semibold tracking-tight">
+                    <h1 id="primeiro-acesso-titulo" className="break-words text-2xl font-semibold tracking-tight">
                       {recovery
                         ? `Redefinir o PIN de ${profile.nome}`
                         : reactivation
-                          ? `Ativar ${profile.nome} neste computador`
+                          ? (pinNoBanco ? `Criar o PIN de ${profile.nome}` : `Ativar ${profile.nome} neste computador`)
                           : "Bem-vindo ao AutoOS"}
                     </h1>
                     <p className="text-sm text-foreground">
@@ -422,7 +422,7 @@ export function PrimeiroAcessoWizard({
                     }}
                   >
                     <header className="space-y-2">
-                      <h1 id="primeiro-acesso-titulo" className="text-2xl font-semibold tracking-tight">Deixe com a sua cara</h1>
+                      <h1 id="primeiro-acesso-titulo" className="break-words text-2xl font-semibold tracking-tight">Deixe com a sua cara</h1>
                       <p className="text-sm text-foreground">Seu nome aparece na tela de perfis, nas OS e no histórico. Escolha uma cor e uma forma para seu avatar. Dá para mudar tudo depois em Perfil.</p>
                     </header>
                     <div className="space-y-2">
@@ -461,7 +461,7 @@ export function PrimeiroAcessoWizard({
               {step === "pronto" && (
                 <div className="space-y-6">
                   <header className="space-y-2">
-                    <h1 id="primeiro-acesso-titulo" className="text-2xl font-semibold tracking-tight">Tudo pronto, {current.nome}</h1>
+                    <h1 id="primeiro-acesso-titulo" className="break-words text-2xl font-semibold tracking-tight">Tudo pronto, {current.nome}</h1>
                     <p className="text-sm text-foreground">O administrador liberou para você:</p>
                   </header>
                   <ul className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
@@ -511,7 +511,7 @@ export function PrimeiroAcessoWizard({
             </div>
           ) : (
             <Button type="submit" form="primeiro-acesso-form" disabled={saveBlocked} className={PRESS}>
-              {busy ? "Salvando..." : step === "voce" && saveFailed ? "Tentar de novo" : redeemed ? "Continuar" : recovery ? "Redefinir PIN" : reactivation ? "Ativar neste computador" : "Continuar"} <ArrowRight className="ml-2 h-4 w-4" />
+              {busy ? "Salvando..." : step === "voce" && saveFailed ? "Tentar de novo" : redeemed ? "Continuar" : recovery ? "Redefinir PIN" : reactivation ? (pinNoBanco ? "Criar PIN" : "Ativar neste computador") : "Continuar"} <ArrowRight className="ml-2 h-4 w-4" />
             </Button>
           )}
         </div>

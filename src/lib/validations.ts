@@ -19,6 +19,7 @@
  */
 
 import { z } from "zod";
+import { documentoValido, erroDaChave, soAlfanumerico } from "@/lib/notas-fiscais";
 
 // ─── Validação CPF ──────────────────────────────────────
 /**
@@ -388,3 +389,32 @@ export const movimentacaoSchema = z.object({
 });
 
 export type MovimentacaoFormData = z.infer<typeof movimentacaoSchema>;
+
+/**
+ * Schema Zod da nota fiscal anexada (Notas fiscais). Mesmas regras do backend
+ * (`validar_nota` em commands/notas_fiscais.rs): só o número é obrigatório.
+ */
+export const notaFiscalSchema = z.object({
+  tipo_documento: z.enum(["NFE", "NFCE", "NFSE", "OUTRO"]),
+  numero: z.string().trim().min(1, "Informe o número da nota.").max(20, "Até 20 caracteres."),
+  serie: z.string().trim().max(5, "Até 5 caracteres.").optional().or(z.literal("")),
+  // Conferida junto com o tipo (superRefine): NFS-e tem 50 posições; as outras, 44 dígitos.
+  chave_acesso: z.string().optional().or(z.literal("")),
+  valor_total: z.number().min(0, "O valor não pode ser negativo.").max(999_999_999_999.99).optional(),
+  data_emissao: z.string().optional().or(z.literal("")),
+  emitente_nome: z.string().trim().max(200, "Até 200 caracteres.").optional().or(z.literal("")),
+  emitente_documento: z
+    .string()
+    .optional()
+    .or(z.literal(""))
+    .refine((valor) => {
+      const documento = soAlfanumerico(valor ?? "");
+      return documento.length === 0 || documentoValido(documento);
+    }, "CNPJ ou CPF inválido: confira os dígitos verificadores (o CNPJ pode ter letras)."),
+  observacao: z.string().trim().max(500, "Até 500 caracteres.").optional().or(z.literal("")),
+}).superRefine((dados, ctx) => {
+  const erro = erroDaChave(dados.tipo_documento, dados.chave_acesso ?? "");
+  if (erro) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["chave_acesso"], message: erro });
+});
+
+export type NotaFiscalFormData = z.infer<typeof notaFiscalSchema>;

@@ -102,7 +102,7 @@ Todas as funções usam `SET search_path = pg_catalog, public`. `EXECUTE` foi re
 
 ## Numeração
 
-A portaria é a 0074, com 70 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 70`, e 74 em `REQUIRED_PROMOTION_MIGRATIONS`). As versões 72 (#318, `whatsapp_orcamento_venda`) e 73 (#319, `pin_perfil_no_banco`) estão reservadas em `scripts/sqlx-reserved-migrations.txt` até esses PRs entrarem.
+A portaria é a 0074, com 75 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 75`; a 74 consta em `REQUIRED_PROMOTION_MIGRATIONS`). Nenhuma versão fica reservada para ela em `scripts/sqlx-reserved-migrations.txt`, que guarda só 45, 46 e 47. A 0074 não foi renumerada: a 0075, a 0076 e a 0077 entraram na `master` antes dela.
 
 ## Testes
 

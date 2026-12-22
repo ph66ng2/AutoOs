@@ -1551,3 +1551,120 @@ export interface CargaFinancas {
   variaveis: GastoVariavel[];
   meses: MesFinancasLido[];
 }
+
+// ─── Notas fiscais (migration 0076) ─────────────────────────────────────────
+
+export type TipoDocumentoNota = "NFE" | "NFCE" | "NFSE" | "OUTRO";
+
+/** Campos que o XML preenche (Rust: `CAMPOS_DO_XML`). */
+export type CampoDoXmlNota =
+  | "numero"
+  | "serie"
+  | "chave_acesso"
+  | "valor_total"
+  | "data_emissao"
+  | "emitente_nome"
+  | "emitente_documento";
+
+/** Arquivo de uma nota. Os bytes ficam no armazenamento; o banco só tem o caminho. */
+export interface ArquivoNotaFiscal {
+  id: number;
+  tipo: "PDF" | "XML";
+  nome_original: string;
+  tamanho_bytes: number;
+}
+
+export interface NotaFiscal {
+  id: number;
+  equipamento_id: number | null;
+  /** "OS #12 Zebra ZT230". */
+  equipamento_resumo: string | null;
+  cliente_id: number | null;
+  cliente_nome: string | null;
+  tipo_documento: TipoDocumentoNota;
+  numero: string | null;
+  serie: string | null;
+  chave_acesso: string | null;
+  valor_total: number | null;
+  /** AAAA-MM-DD. */
+  data_emissao: string | null;
+  emitente_nome: string | null;
+  emitente_documento: string | null;
+  observacao: string | null;
+  criado_por_nome: string | null;
+  criado_em: string | null;
+  atualizado_em: string | null;
+  /** Campos cujo valor veio do XML atual; os outros foram digitados ou editados à mão. */
+  campos_do_xml: CampoDoXmlNota[];
+  arquivos: ArquivoNotaFiscal[];
+}
+
+export interface PaginaNotasFiscais {
+  itens: NotaFiscal[];
+  total: number;
+}
+
+export interface FiltroNotasFiscais {
+  busca?: string;
+  /** AAAA-MM-DD, inclusivo. */
+  de?: string;
+  ate?: string;
+  equipamento_id?: number;
+  cliente_id?: number;
+  pagina?: number;
+}
+
+/** Campos lidos do XML (Rust: `ler_xml_nota_fiscal`). Valor como texto ("467.40"). */
+export interface DadosXmlNota {
+  tipo_documento: TipoDocumentoNota;
+  numero: string | null;
+  serie: string | null;
+  chave_acesso: string | null;
+  valor_total: string | null;
+  data_emissao: string | null;
+  emitente_nome: string | null;
+  emitente_documento: string | null;
+  avisos: string[];
+}
+
+export interface NovaNotaFiscalInput {
+  equipamento_id?: number | null;
+  cliente_id?: number | null;
+  tipo_documento: TipoDocumentoNota;
+  numero: string;
+  serie?: string | null;
+  chave_acesso?: string | null;
+  valor_total?: number | null;
+  data_emissao?: string | null;
+  emitente_nome?: string | null;
+  emitente_documento?: string | null;
+  observacao?: string | null;
+  /** Conteúdo em base64 (sem o prefixo data:). No máximo um PDF e um XML. */
+  arquivos: { nome: string; conteudo_base64: string }[];
+}
+
+/** Edição de uma nota salva (Rust: `editar_nota_fiscal`). `versao` = `atualizado_em` mostrado. */
+export interface EdicaoNotaFiscalInput extends Omit<NovaNotaFiscalInput, "arquivos"> {
+  id: number;
+  versao: string | null;
+}
+
+/** Acrescentar o PDF/XML que falta ou trocar o existente (Rust: `acrescentar_arquivo_nota_fiscal`). */
+export interface ArquivoDaNotaInput {
+  nota_id: number;
+  /** `atualizado_em` que a tela mostrou: se a nota mudou depois, o backend recusa (não troca às cegas). */
+  versao: string | null;
+  arquivo: { nome: string; conteudo_base64: string };
+  substituir: boolean;
+}
+
+export interface ResultadoArquivoNota {
+  campos_atualizados: string[];
+  avisos: string[];
+}
+
+export interface ConteudoArquivoNota {
+  nome: string;
+  mime_type: string;
+  conteudo_base64: string;
+}

@@ -151,6 +151,19 @@ pub async fn get_pool() -> Result<PgPool, String> {
     })
 }
 
+/// Deixa prontas as conexões do login enquanto a pessoa digita o PIN. Pegar a conexão do pool já
+/// faz o ping da que está ociosa há mais de `DATABASE_IDLE_PING_AFTER` (e reabre a que morreu).
+/// São duas, segurando as duas ao mesmo tempo para serem conexões diferentes: é quantas o login
+/// usa em paralelo (perfil e flag, perfis e flag no status). Não lê dado nenhum, não
+/// toca na sessão e não abre o cofre. `false` sem banco ou se alguma não veio dentro do prazo do pool.
+pub async fn aquecer_conexoes_do_login() -> bool {
+    let Ok(pool) = get_pool().await else {
+        return false;
+    };
+    let (primeira, segunda) = tokio::join!(pool.acquire(), pool.acquire());
+    primeira.is_ok() && segunda.is_ok()
+}
+
 pub fn is_database_initialized() -> bool {
     POOL.lock().map(|g| g.is_some()).unwrap_or(false)
 }
@@ -431,6 +444,285 @@ pub(crate) fn conexao_ociosa_precisa_de_ping(ociosa_ha: Duration, limite: Durati
 
 fn is_transient_connect_error(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::PoolTimedOut | sqlx::Error::Io(_))
+}
+
+// ─── Consultas com limite de tempo (tela de perfis, login e status) ─────────────────────────
+//
+// O pool não tem limite por consulta nem keepalive de TCP. Uma conexão que morreu em silêncio
+// há menos de `DATABASE_IDLE_PING_AFTER` sai do pool sem ping e a consulta fica esperando o TCP
+// desistir (dezenas de segundos no Windows). Pior: se o futuro é largado, o sqlx devolve a
+// conexão ao pool com um `ping()` sem limite (`Floating::return_to_pool`), e ela segura uma das
+// 3 vagas de consulta até o TCP desistir. Aqui cada tentativa tem prazo, e a conexão que falhou
+// por rede ou estourou o prazo é desligada do pool (`detach`) e fechada na hora.
+
+/// Prazo de uma tentativa (obter conexão + consulta) nas leituras do login e do status.
+/// As consultas são de uma linha ou de poucas dezenas de perfis: no Supabase levam dezenas de ms.
+pub const LIMITE_LEITURA_LOGIN: Duration = Duration::from_secs(4);
+/// Prazo da gravação de auditoria, que roda em segundo plano e nunca segura o login.
+pub const LIMITE_GRAVACAO_AUDITORIA: Duration = Duration::from_secs(5);
+
+/// Futuro de uma consulta que usa a conexão emprestada.
+pub type ConsultaFut<'a, T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, sqlx::Error>> + Send + 'a>>;
+
+/// Erro que indica conexão perdida ou lenta, não problema no dado: vale descartar a conexão e,
+/// numa leitura, tentar de novo. Lotação (53300) fica de fora: repetir só piora.
+pub fn erro_de_conexao(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::Protocol(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(banco) => banco.code().is_some_and(|code| {
+            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03")
+        }),
+        _ => false,
+    }
+}
+
+fn prazo_esgotado(limite: Duration) -> sqlx::Error {
+    sqlx::Error::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("a consulta excedeu {} segundos", limite.as_secs()),
+    ))
+}
+
+/// Núcleo, sem pool, para poder ser testado com conexões falsas.
+///
+/// Cada tentativa tem `limite` para obter a conexão e consultar. Conexão que falhou por rede ou
+/// estourou o prazo vai para `descartar` (nunca volta ao pool). `tentativas` = 2 só para
+/// leitura: a segunda tentativa recebe `nova = true` e deve usar uma conexão testada.
+/// Escrita usa 1: com prazo estourado não se sabe se gravou, então nunca se repete.
+pub(crate) async fn consultar_com_limite<C, T, Obter, ObterFut, Consultar, Descartar>(
+    etapa: &'static str,
+    limite: Duration,
+    tentativas: u32,
+    mut obter: Obter,
+    mut consultar: Consultar,
+    mut descartar: Descartar,
+) -> Result<T, sqlx::Error>
+where
+    Obter: FnMut(bool) -> ObterFut,
+    ObterFut: std::future::Future<Output = Result<C, sqlx::Error>>,
+    Consultar: for<'a> FnMut(&'a mut C) -> ConsultaFut<'a, T>,
+    Descartar: FnMut(C),
+{
+    let tentativas = tentativas.max(1);
+    let mut tentativa = 1;
+    loop {
+        let inicio = tokio::time::Instant::now();
+        let prazo = inicio + limite;
+        let resultado = match tokio::time::timeout_at(prazo, obter(tentativa > 1)).await {
+            Err(_) => Err(prazo_esgotado(limite)),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(mut conexao)) => {
+                somar_etapa("pool", inicio.elapsed());
+                let resposta = tokio::time::timeout_at(prazo, consultar(&mut conexao)).await;
+                match resposta {
+                    Ok(Ok(valor)) => {
+                        drop(conexao);
+                        Ok(valor)
+                    }
+                    Ok(Err(error)) if erro_de_conexao(&error) => {
+                        descartar(conexao);
+                        Err(error)
+                    }
+                    Ok(Err(error)) => {
+                        drop(conexao);
+                        Err(error)
+                    }
+                    Err(_) => {
+                        descartar(conexao);
+                        Err(prazo_esgotado(limite))
+                    }
+                }
+            }
+        };
+        match resultado {
+            Err(error) if tentativa < tentativas && erro_de_conexao(&error) => {
+                warn!(
+                    etapa,
+                    tentativa,
+                    espera_ms = inicio.elapsed().as_millis() as u64,
+                    erro = %error,
+                    "consulta falhou por conexão; tentando de novo numa conexão testada"
+                );
+                tentativa += 1;
+            }
+            outro => return outro,
+        }
+    }
+}
+
+/// Conexão do pool para uma tentativa. Na nova tentativa, cada conexão ociosa recebe um ping
+/// curto antes do uso; a que não responde é desligada do pool e a próxima é testada (sem
+/// ociosas, o pool abre uma nova). Tudo dentro do prazo da tentativa.
+async fn conexao_para_tentativa(
+    pool: &PgPool,
+    nova: bool,
+) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, sqlx::Error> {
+    if !nova {
+        return pool.acquire().await;
+    }
+    for _ in 0..DATABASE_MAX_CONNECTIONS {
+        // Se o prazo da tentativa vence durante o ping, este futuro é largado: a guarda
+        // descarta a conexão em vez de deixá-la voltar ao pool pelo ping sem limite do sqlx.
+        let mut guarda = GuardaDeConexao::nova(pool.acquire().await?, descartar_conexao);
+        match tokio::time::timeout(DATABASE_IDLE_PING_TIMEOUT, guarda.conexao().ping()).await {
+            Ok(Ok(())) => return Ok(guarda.liberar()),
+            _ => drop(guarda),
+        }
+    }
+    pool.acquire().await
+}
+
+/// Segura a conexão durante um trecho que pode ser cancelado (ping da nova tentativa).
+/// Se for largada sem `liberar`, a conexão vai para `descartar`, nunca de volta ao pool.
+struct GuardaDeConexao<C, D: FnMut(C)> {
+    conexao: Option<C>,
+    descartar: D,
+}
+
+impl<C, D: FnMut(C)> GuardaDeConexao<C, D> {
+    fn nova(conexao: C, descartar: D) -> Self {
+        Self { conexao: Some(conexao), descartar }
+    }
+
+    fn conexao(&mut self) -> &mut C {
+        self.conexao.as_mut().expect("conexão já liberada")
+    }
+
+    /// A conexão passou no teste: sai da guarda e segue para a consulta.
+    fn liberar(mut self) -> C {
+        self.conexao.take().expect("conexão já liberada")
+    }
+}
+
+impl<C, D: FnMut(C)> Drop for GuardaDeConexao<C, D> {
+    fn drop(&mut self) {
+        if let Some(conexao) = self.conexao.take() {
+            (self.descartar)(conexao);
+        }
+    }
+}
+
+/// Tira a conexão do pool e fecha o socket já, sem o `ping()` de devolução do sqlx.
+fn descartar_conexao(conexao: sqlx::pool::PoolConnection<sqlx::Postgres>) {
+    drop(conexao.detach());
+}
+
+/// Leitura com prazo por tentativa e uma nova tentativa, numa conexão testada, se a primeira
+/// falhar por conexão. **Só para SELECT**: a consulta pode rodar duas vezes.
+pub async fn leitura_resiliente<T, Consultar>(
+    pool: &PgPool,
+    etapa: &'static str,
+    consultar: Consultar,
+) -> Result<T, sqlx::Error>
+where
+    Consultar: for<'a> FnMut(&'a mut sqlx::pool::PoolConnection<sqlx::Postgres>) -> ConsultaFut<'a, T>,
+{
+    let inicio = tokio::time::Instant::now();
+    let resultado = consultar_com_limite(
+        etapa,
+        LIMITE_LEITURA_LOGIN,
+        2,
+        |nova| conexao_para_tentativa(pool, nova),
+        consultar,
+        descartar_conexao,
+    )
+    .await;
+    somar_etapa(etapa, inicio.elapsed());
+    resultado
+}
+
+/// Gravação com prazo e **sem** nova tentativa. Conexão que falhou é descartada.
+pub async fn gravacao_com_limite<T, Consultar>(
+    pool: &PgPool,
+    etapa: &'static str,
+    limite: Duration,
+    consultar: Consultar,
+) -> Result<T, sqlx::Error>
+where
+    Consultar: for<'a> FnMut(&'a mut sqlx::pool::PoolConnection<sqlx::Postgres>) -> ConsultaFut<'a, T>,
+{
+    consultar_com_limite(etapa, limite, 1, |_| pool.acquire(), consultar, descartar_conexao).await
+}
+
+// ─── Tempo de cada etapa do login ──────────────────────────────────────────────────────────
+
+/// Soma do tempo por etapa de um comando (pool, perfis, flag, cofre, Argon2...). Só nomes de
+/// etapa e milissegundos: nada de perfil, PIN ou URL.
+#[derive(Default)]
+pub struct Cronometro {
+    etapas: Mutex<Vec<(&'static str, Duration, u32)>>,
+}
+
+impl Cronometro {
+    fn somar(&self, etapa: &'static str, tempo: Duration) {
+        let Ok(mut etapas) = self.etapas.lock() else { return };
+        match etapas.iter_mut().find(|(nome, _, _)| *nome == etapa) {
+            Some((_, total, vezes)) => {
+                *total += tempo;
+                *vezes += 1;
+            }
+            None => etapas.push((etapa, tempo, 1)),
+        }
+    }
+
+    /// `pool=3ms perfis=85ms flag=40ms(2x)`.
+    pub fn resumo(&self) -> String {
+        let Ok(etapas) = self.etapas.lock() else { return String::new() };
+        etapas
+            .iter()
+            .map(|(nome, total, vezes)| {
+                if *vezes > 1 {
+                    format!("{nome}={}ms({vezes}x)", total.as_millis())
+                } else {
+                    format!("{nome}={}ms", total.as_millis())
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+tokio::task_local! {
+    static CRONOMETRO: std::sync::Arc<Cronometro>;
+}
+
+/// Soma `tempo` à etapa do comando em andamento (sem efeito fora de `medir_comando`).
+pub fn somar_etapa(etapa: &'static str, tempo: Duration) {
+    let _ = CRONOMETRO.try_with(|cronometro| cronometro.somar(etapa, tempo));
+}
+
+/// Mede um trecho como uma etapa do comando em andamento.
+pub async fn etapa<F: std::future::Future>(nome: &'static str, trecho: F) -> F::Output {
+    // Relógio do tokio: o mesmo de produção, e pausável nos testes.
+    let inicio = tokio::time::Instant::now();
+    let saida = trecho.await;
+    somar_etapa(nome, inicio.elapsed());
+    saida
+}
+
+/// Roda o comando medindo as etapas e registra o resumo no log do app. `sempre_info` = login
+/// (uma linha por tentativa de entrar); o status periódico só sobe para info quando passa de 1 s.
+/// Um comando aninhado (status dentro do desbloqueio) soma no cronômetro de quem chamou.
+pub async fn medir_comando<F: std::future::Future>(comando: &'static str, sempre_info: bool, corpo: F) -> F::Output {
+    if CRONOMETRO.try_with(|_| ()).is_ok() {
+        return etapa(comando, corpo).await;
+    }
+    let cronometro = std::sync::Arc::new(Cronometro::default());
+    let inicio = tokio::time::Instant::now();
+    let saida = CRONOMETRO.scope(cronometro.clone(), corpo).await;
+    let total = inicio.elapsed();
+    let resumo = cronometro.resumo();
+    if sempre_info || total >= Duration::from_secs(1) {
+        tracing::info!(comando, total_ms = total.as_millis() as u64, etapas = %resumo, "tempo do login");
+    } else {
+        tracing::debug!(comando, total_ms = total.as_millis() as u64, etapas = %resumo, "tempo do login");
+    }
+    saida
 }
 
 pub fn known_migrations() -> Vec<KnownMigration> {
@@ -994,6 +1286,202 @@ async fn connect_and_setup_pool(database_url: &str) -> Result<PgPool, sqlx::Erro
 mod tests {
     use super::*;
     use std::io;
+
+    // ─── Consultas com limite: conexão morta e lentidão, sem banco ─────────────────────────
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Falsa {
+        Boa,
+        /// Socket fechado do outro lado: a consulta falha na hora com erro de rede.
+        Morta,
+        /// Conexão que morreu em silêncio: a consulta só voltaria quando o TCP desistisse.
+        Pendurada,
+        /// Erro do próprio SQL: a conexão está boa.
+        ErroDeDado,
+    }
+
+    struct ConexaoFalsa {
+        id: u32,
+        estado: Falsa,
+    }
+
+    #[derive(Default)]
+    struct Registro {
+        obtidas: Vec<(u32, bool)>,
+        descartadas: Vec<u32>,
+    }
+
+    /// Roda o núcleo com uma fila de conexões falsas, uma por tentativa.
+    async fn rodar(
+        fila: Vec<Falsa>,
+        tentativas: u32,
+    ) -> (Result<i32, sqlx::Error>, Registro) {
+        let registro = std::sync::Arc::new(Mutex::new(Registro::default()));
+        let fila = std::sync::Arc::new(Mutex::new(std::collections::VecDeque::from(fila)));
+        let proximo = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1));
+        let (r_obter, r_descartar) = (registro.clone(), registro.clone());
+        let resultado = consultar_com_limite(
+            "teste",
+            LIMITE_LEITURA_LOGIN,
+            tentativas,
+            move |nova| {
+                let estado = fila.lock().unwrap().pop_front().expect("tentativa a mais");
+                let id = proximo.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                r_obter.lock().unwrap().obtidas.push((id, nova));
+                async move { Ok::<_, sqlx::Error>(ConexaoFalsa { id, estado }) }
+            },
+            |conexao: &mut ConexaoFalsa| -> ConsultaFut<'_, i32> {
+                let estado = conexao.estado;
+                Box::pin(async move {
+                    match estado {
+                        Falsa::Boa => Ok(42),
+                        Falsa::Morta => Err(sqlx::Error::Io(io::Error::new(
+                            io::ErrorKind::ConnectionReset,
+                            "connection reset by peer",
+                        ))),
+                        Falsa::Pendurada => {
+                            tokio::time::sleep(Duration::from_secs(120)).await;
+                            Ok(0)
+                        }
+                        Falsa::ErroDeDado => Err(sqlx::Error::RowNotFound),
+                    }
+                })
+            },
+            move |conexao: ConexaoFalsa| r_descartar.lock().unwrap().descartadas.push(conexao.id),
+        )
+        .await;
+        let registro = std::mem::take(&mut *registro.lock().unwrap());
+        (resultado, registro)
+    }
+
+    #[tokio::test]
+    async fn conexao_morta_e_descartada_e_a_leitura_repete_numa_conexao_testada() {
+        let (resultado, registro) = rodar(vec![Falsa::Morta, Falsa::Boa], 2).await;
+        assert_eq!(resultado.unwrap(), 42);
+        assert_eq!(registro.obtidas, vec![(1, false), (2, true)]);
+        assert_eq!(registro.descartadas, vec![1], "a conexão morta não pode voltar ao pool");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn conexao_pendurada_estoura_o_prazo_e_nao_espera_o_tcp() {
+        let inicio = tokio::time::Instant::now();
+        let (resultado, registro) = rodar(vec![Falsa::Pendurada, Falsa::Boa], 2).await;
+        assert_eq!(resultado.unwrap(), 42);
+        assert_eq!(inicio.elapsed(), LIMITE_LEITURA_LOGIN, "só o prazo da 1ª tentativa, não os 120 s");
+        assert_eq!(registro.descartadas, vec![1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn duas_falhas_viram_erro_de_rede_dentro_de_dois_prazos() {
+        let inicio = tokio::time::Instant::now();
+        let (resultado, registro) = rodar(vec![Falsa::Pendurada, Falsa::Pendurada], 2).await;
+        let erro = resultado.unwrap_err();
+        assert!(erro_de_conexao(&erro));
+        assert_eq!(database_error_kind(&erro), DatabaseErrorKind::Rede);
+        assert_eq!(inicio.elapsed(), LIMITE_LEITURA_LOGIN * 2);
+        assert_eq!(registro.descartadas, vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn escrita_nunca_repete_mesmo_com_conexao_morta() {
+        let (resultado, registro) = rodar(vec![Falsa::Morta], 1).await;
+        assert!(erro_de_conexao(&resultado.unwrap_err()));
+        assert_eq!(registro.obtidas.len(), 1);
+        assert_eq!(registro.descartadas, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn erro_de_dado_nao_repete_nem_descarta_a_conexao() {
+        let (resultado, registro) = rodar(vec![Falsa::ErroDeDado], 2).await;
+        assert!(matches!(resultado, Err(sqlx::Error::RowNotFound)));
+        assert_eq!(registro.obtidas.len(), 1);
+        assert!(registro.descartadas.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pool_sem_vaga_tambem_tem_prazo() {
+        // As 3 vagas presas em conexões penduradas: obter a conexão nunca termina.
+        let inicio = tokio::time::Instant::now();
+        let resultado: Result<i32, sqlx::Error> = consultar_com_limite(
+            "teste",
+            LIMITE_LEITURA_LOGIN,
+            2,
+            |_| async {
+                std::future::pending::<()>().await;
+                Ok::<ConexaoFalsa, sqlx::Error>(ConexaoFalsa { id: 0, estado: Falsa::Boa })
+            },
+            |_conexao: &mut ConexaoFalsa| -> ConsultaFut<'_, i32> { Box::pin(async { Ok(1) }) },
+            |_| {},
+        )
+        .await;
+        assert_eq!(database_error_kind(&resultado.unwrap_err()), DatabaseErrorKind::Rede);
+        assert_eq!(inicio.elapsed(), LIMITE_LEITURA_LOGIN * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prazo_vencido_durante_o_ping_da_nova_tentativa_descarta_a_conexao() {
+        // Achado do review do PR #326: o prazo de fora vence antes do ping de 1 s terminar.
+        let descartadas = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let registro = descartadas.clone();
+        let ping_pendurado = async move {
+            let mut guarda = GuardaDeConexao::nova(ConexaoFalsa { id: 7, estado: Falsa::Pendurada }, move |c: ConexaoFalsa| {
+                registro.lock().unwrap().push(c.id)
+            });
+            let _ = guarda.conexao();
+            std::future::pending::<()>().await;
+            guarda.liberar()
+        };
+        let resultado = tokio::time::timeout(Duration::from_millis(200), ping_pendurado).await;
+        assert!(resultado.is_err());
+        assert_eq!(*descartadas.lock().unwrap(), vec![7], "cancelada no meio, a conexão não pode voltar ao pool");
+    }
+
+    #[test]
+    fn conexao_testada_sai_da_guarda_sem_ser_descartada() {
+        let mut descartadas = Vec::new();
+        let guarda = GuardaDeConexao::nova(ConexaoFalsa { id: 3, estado: Falsa::Boa }, |c: ConexaoFalsa| descartadas.push(c.id));
+        let conexao = guarda.liberar();
+        assert_eq!(conexao.id, 3);
+        assert!(descartadas.is_empty());
+    }
+
+    #[test]
+    fn so_erros_de_conexao_pedem_nova_tentativa() {
+        assert!(erro_de_conexao(&sqlx::Error::Io(io::Error::new(io::ErrorKind::BrokenPipe, "x"))));
+        assert!(erro_de_conexao(&sqlx::Error::PoolTimedOut));
+        assert!(erro_de_conexao(&database_error("08006", "connection failure")));
+        assert!(erro_de_conexao(&database_error("57P01", "terminating connection due to administrator command")));
+        assert!(!erro_de_conexao(&database_error("53300", "too many clients")), "lotação: repetir só piora");
+        assert!(!erro_de_conexao(&database_error("23505", "duplicate key")));
+        assert!(!erro_de_conexao(&sqlx::Error::RowNotFound));
+        assert!(!erro_de_conexao(&sqlx::Error::PoolClosed));
+    }
+
+    #[test]
+    fn prazo_da_leitura_cabe_antes_do_acquire_do_pool() {
+        // O prazo da tentativa precisa vencer antes do acquire_timeout do sqlx (6 s), e duas
+        // tentativas ainda terminam bem antes do TCP do Windows desistir (~20 s ou mais).
+        assert!(LIMITE_LEITURA_LOGIN < DATABASE_ACQUIRE_TIMEOUT);
+        assert!(LIMITE_LEITURA_LOGIN * 2 <= Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cronometro_soma_as_etapas_e_aninha_o_status() {
+        let cronometro = std::sync::Arc::new(Cronometro::default());
+        CRONOMETRO
+            .scope(cronometro.clone(), async {
+                etapa("perfis", tokio::time::sleep(Duration::from_millis(80))).await;
+                etapa("perfis", tokio::time::sleep(Duration::from_millis(20))).await;
+                medir_comando("status", false, async {
+                    etapa("flag", tokio::time::sleep(Duration::from_millis(30))).await;
+                })
+                .await;
+            })
+            .await;
+        assert_eq!(cronometro.resumo(), "perfis=100ms(2x) flag=30ms status=30ms");
+        // Fora de um comando medido não faz nada (nem entra em pânico).
+        somar_etapa("solta", Duration::from_secs(1));
+    }
 
     #[test]
     fn conexao_ociosa_so_recebe_ping_acima_do_limite() {

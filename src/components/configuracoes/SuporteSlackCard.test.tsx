@@ -49,29 +49,41 @@ describe("SuporteSlackCard: token por empresa", () => {
     expect(screen.getByText("Em uso: Este computador")).toBeInTheDocument();
   });
 
-  it("com a chave, o token digitado vai para a empresa por padrão", async () => {
+  it("Configurar para toda a empresa grava o token digitado na empresa", async () => {
     const user = userEvent.setup();
     const atualizadoEm = "2026-12-04T12:34:56.123456Z";
     m.obterConfigSuporte.mockResolvedValue(config({ ...DETALHES, empresa_atualizado_em: atualizadoEm }));
     montar();
     await waitFor(() => expect(screen.getByLabelText("ID do canal")).toHaveValue("C0CE5M6GTRV"));
-    expect(screen.getByRole("radio", { name: "Para toda a empresa" })).toBeChecked();
+    const configurarEmpresa = screen.getByRole("button", { name: "Configurar para toda a empresa" });
+    expect(configurarEmpresa).toBeDisabled();
     await user.type(screen.getByLabelText(/Token do bot/), "xoxb-ficticio");
-    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await user.click(configurarEmpresa);
     await waitFor(() => expect(m.salvarConfigSuporteEmpresa).toHaveBeenCalledWith("C0CE5M6GTRV", "xoxb-ficticio", atualizadoEm));
     expect(m.salvarConfigSuporte).not.toHaveBeenCalled();
     expect(await screen.findByTestId("origem-em-uso")).toHaveTextContent("Configuração da empresa");
   });
 
-  it("\"Só neste computador\" grava no cofre local, como antes", async () => {
+  it("Salvar token neste computador grava no cofre local", async () => {
     const user = userEvent.setup();
     montar();
     await waitFor(() => expect(screen.getByLabelText("ID do canal")).toHaveValue("C0CE5M6GTRV"));
-    await user.click(screen.getByRole("radio", { name: "Só neste computador" }));
     await user.type(screen.getByLabelText(/Token do bot/), "xoxb-ficticio");
-    await user.click(screen.getByRole("button", { name: "Salvar" }));
+    await user.click(screen.getByRole("button", { name: "Salvar token neste computador" }));
     await waitFor(() => expect(m.salvarConfigSuporte).toHaveBeenCalledWith("C0CE5M6GTRV", "xoxb-ficticio"));
     expect(m.salvarConfigSuporteEmpresa).not.toHaveBeenCalled();
+  });
+
+  it("permite trocar o canal mantendo o token já configurado na empresa", async () => {
+    const user = userEvent.setup();
+    m.obterConfigSuporte.mockResolvedValue(config({ ...DETALHES, origem: "empresa", empresa_configurada: true, empresa_disponivel: true }));
+    montar();
+    await waitFor(() => expect(screen.getByLabelText("ID do canal")).toHaveValue("C0CE5M6GTRV"));
+    const canal = screen.getByLabelText("ID do canal");
+    await user.clear(canal);
+    await user.type(canal, "C12345");
+    await user.click(screen.getByRole("button", { name: "Configurar para toda a empresa" }));
+    await waitFor(() => expect(m.salvarConfigSuporteEmpresa).toHaveBeenCalledWith("C12345", null, null));
   });
 
   it("promove o token deste computador para a empresa com confirmação", async () => {
@@ -95,7 +107,6 @@ describe("SuporteSlackCard: token por empresa", () => {
     m.obterConfigSuporte.mockResolvedValue(config({ ...DETALHES, chave_disponivel: false, empresa_indisponivel_motivo: "sem chave" }));
     montar();
     expect(await screen.findByRole("status")).toHaveTextContent("Não é possível salvar a configuração da empresa neste computador: sem chave.");
-    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /para toda a empresa/ })).not.toBeInTheDocument();
   });
 

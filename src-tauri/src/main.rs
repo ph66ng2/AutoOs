@@ -111,6 +111,7 @@ fn main() {
             // Auth sensível
             commands::auth::get_sensitive_access_status,
             commands::auth::preparar_desbloqueio,
+            commands::auth::aquecer_conexao_login,
             commands::auth::configure_sensitive_pin,
             commands::auth::unlock_sensitive_access,
             commands::auth::unlock_session_without_pin,
@@ -279,6 +280,16 @@ fn main() {
             commands::gastos::criar_gasto_variavel,
             commands::gastos::carregar_financas,
             commands::gastos::resumo_financas_ano,
+            // Notas fiscais (0076)
+            commands::notas_fiscais::listar_notas_fiscais,
+            commands::notas_fiscais::ler_xml_nota_fiscal,
+            commands::notas_fiscais::ler_pdf_nota_fiscal,
+            commands::notas_fiscais::anexar_nota_fiscal,
+            commands::notas_fiscais::editar_nota_fiscal,
+            commands::notas_fiscais::acrescentar_arquivo_nota_fiscal,
+            commands::notas_fiscais::excluir_nota_fiscal,
+            commands::notas_fiscais::abrir_arquivo_nota_fiscal,
+            commands::notas_fiscais::baixar_arquivo_nota_fiscal,
             // Serviços (catálogo)
             commands::servicos::listar_servicos,
             commands::servicos::listar_servicos_paginados,

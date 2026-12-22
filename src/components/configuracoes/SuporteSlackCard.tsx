@@ -33,8 +33,11 @@ export function SuporteSlackCard() {
   const [salvando, setSalvando] = useState(false);
   const detalhes = config?.detalhes_origem ?? null;
   const podeEmpresa = Boolean(detalhes?.chave_disponivel);
-  const [destinoEscolhido, setDestinoEscolhido] = useState<DestinoToken | null>(null);
-  const destino: DestinoToken = destinoEscolhido ?? (podeEmpresa ? "empresa" : "computador");
+  const tokenDigitado = token.trim();
+  const usaTokenDaEmpresa = detalhes?.origem === "empresa";
+  // Configuração legada multiempresa pode exigir vínculo antes de informar se há token.
+  const precisaToken = config?.token_neste_computador === false;
+  const podeSalvar = !salvando && Boolean(canal.trim()) && (!precisaToken || Boolean(tokenDigitado));
   const [canalSalvo, setCanalSalvo] = useState("");
   useEffect(() => {
     if (config?.canal) {
@@ -43,14 +46,13 @@ export function SuporteSlackCard() {
     }
   }, [config?.canal]);
   // Canal mudado ou token digitado e não salvos: sair da tela ou da aba pergunta antes.
-  useAvisoAoSair(canal.trim() !== canalSalvo.trim() || token.trim() !== "");
+  useAvisoAoSair(canal.trim() !== canalSalvo.trim() || tokenDigitado !== "");
 
-  async function gravar() {
+  async function gravar(destino: DestinoToken) {
     setSalvando(true);
     try {
-      const tokenDigitado = token.trim() || null;
-      const paraEmpresa = Boolean(tokenDigitado) && destino === "empresa";
-      await (paraEmpresa ? salvarDaEmpresa : salvar)(canal.trim(), tokenDigitado);
+      const paraEmpresa = destino === "empresa";
+      await (paraEmpresa ? salvarDaEmpresa : salvar)(canal.trim(), tokenDigitado || null);
       setCanalSalvo(canal.trim());
       setToken("");
       window.dispatchEvent(new Event(EVENTO_CONFIG_SUPORTE));
@@ -79,8 +81,6 @@ export function SuporteSlackCard() {
     }
   }
 
-  // Configuração legada multiempresa pode exigir vínculo antes de informar se há token.
-  const precisaToken = config?.token_neste_computador === false;
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between space-y-0">
@@ -105,33 +105,27 @@ export function SuporteSlackCard() {
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="suporte-canal">ID do canal</Label>
-            <Input id="suporte-canal" value={canal} onChange={(e) => setCanal(e.target.value)} placeholder="C0CE5M6GTRV" className="font-mono" />
+            <Input id="suporte-canal" value={canal} onChange={(e) => setCanal(e.target.value)} placeholder="C0CE5M6GTRV" className="font-mono" disabled={salvando} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="suporte-token">
               Token do bot {precisaToken ? "" : "(guardado; preencha só para trocar)"}
             </Label>
-            <Input id="suporte-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder="xoxb-…" />
+            <Input id="suporte-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder="xoxb-…" disabled={salvando} />
           </div>
         </div>
-        {podeEmpresa && (
-          <fieldset className="flex flex-wrap items-center gap-4 text-sm">
-            <legend className="sr-only">Onde guardar o token</legend>
-            <span className="text-muted-foreground">Guardar o token:</span>
-            <label className="flex items-center gap-1.5">
-              <input type="radio" name="suporte-destino" checked={destino === "empresa"} onChange={() => setDestinoEscolhido("empresa")} />
-              Para toda a empresa
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input type="radio" name="suporte-destino" checked={destino === "computador"} onChange={() => setDestinoEscolhido("computador")} />
-              Só neste computador
-            </label>
-          </fieldset>
-        )}
-        <div className="flex justify-end">
-          <Button type="button" onClick={() => void gravar()} disabled={salvando || !canal.trim() || (precisaToken && !token.trim())}>
-            {salvando ? "Salvando..." : "Salvar"}
-          </Button>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {salvando && <span role="status" className="text-sm text-muted-foreground">Salvando...</span>}
+          {(!podeEmpresa || !usaTokenDaEmpresa || tokenDigitado) && (
+            <Button type="button" variant={podeEmpresa ? "outline" : "default"} onClick={() => void gravar("computador")} disabled={!podeSalvar}>
+              {tokenDigitado ? "Salvar token neste computador" : "Salvar canal"}
+            </Button>
+          )}
+          {podeEmpresa && (
+            <Button type="button" onClick={() => void gravar("empresa")} disabled={!podeSalvar || (!tokenDigitado && !usaTokenDaEmpresa)}>
+              Configurar para toda a empresa
+            </Button>
+          )}
         </div>
       </CardContent>
     </Card>
