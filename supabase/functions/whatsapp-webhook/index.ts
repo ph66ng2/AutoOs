@@ -5,11 +5,21 @@
 // na mesma transação (`whatsapp_webhook_registrar_status` / `_mensagem`, migration 0069):
 //   * statuses[]: entrega da mensagem enviada (enviada → entregue → lida, ou falhou), sem regredir;
 //   * messages[]: registra o instante da última entrada, liga a resposta do cliente à OS, grava no histórico da OS e avisa a equipe.
+// Números da Portaria Digital (`portaria_config`, coexistência) seguem outro caminho: `_shared/portaria-webhook.ts`.
 // Esta função nunca responde ao cliente, nunca registra aprovação/recusa e nunca mexe em senha.
 //
 // Segurança: o corpo bruto é conferido com `X-Hub-Signature-256` (HMAC-SHA256 com o app secret)
 // antes de qualquer leitura. Sem o segredo configurado, nada é processado. Nenhum segredo,
 // telefone ou texto de mensagem vai para log ou resposta.
+
+import {
+  criarResolvedorDePortaria,
+  criarVerificadorContextoBmibot,
+  processarAccountUpdate,
+  processarEcosDaPortaria,
+  processarMensagemDaPortaria,
+  type PortariaValue,
+} from "../_shared/portaria-webhook.ts";
 
 const MAX_BODY_BYTES = 1_000_000;
 const MIN_VERIFY_TOKEN_LENGTH = 16;
@@ -208,9 +218,78 @@ function describeMessage(message: MessageEvent): { texto: string; contexto: stri
 // Todos os eventos do pedido são processados, sem teto por quantidade: um teto que cortasse o
 // pedido e respondesse 200 faria a Meta não reenviar, e o resto se perderia. A proteção contra
 // pedido grande é o limite de tamanho do corpo (MAX_BODY_BYTES), que recusa o pedido inteiro com 413.
-async function processChange(value: ChangeValue, context: Context): Promise<boolean> {
+type NumeroDaPortaria = (phoneNumberId: string) => Promise<{ ok: true; portaria: boolean } | { ok: false }>;
+type VerificadorContextoBmibot = (phoneNumberId: string, wamid: string) => Promise<{ ok: true; bmibot: boolean } | { ok: false }>;
+
+/** Atualiza apenas a janela de entrada de 24h (whatsapp_ultima_entrada) sem encaminhar texto para OS. */
+async function registrarJanelaEntradaBmibot(
+  message: MessageEvent,
+  phoneNumberId: string,
+  context: Context,
+): Promise<boolean> {
+  const wamid = str(message?.id);
+  const from = typeof message?.from === "string" ? message.from.replace(/\D/g, "") : "";
+  if (!wamid || from.length < 8) return true;
+  const result = await callRpc(context, "whatsapp_webhook_registrar_mensagem", {
+    p_phone_number_id: phoneNumberId,
+    p_wamid: wamid,
+    p_de: from,
+    p_nome_perfil: null,
+    p_contexto_wamid: null,
+    p_texto: null,
+    p_momento: isoFromUnix(message.timestamp),
+  });
+  if (!result.ok) {
+    console.error("whatsapp_webhook_janela_falhou", result.code);
+    return false;
+  }
+  return true;
+}
+
+async function registrarMensagemBmibot(
+  message: MessageEvent,
+  value: ChangeValue,
+  phoneNumberId: string,
+  context: Context,
+): Promise<boolean> {
+  const wamid = str(message?.id);
+  const from = typeof message?.from === "string" ? message.from.replace(/\D/g, "") : "";
+  if (!wamid || from.length < 8) return true;
+  const described = describeMessage(message);
+  if (message.type === "system") return true; // Aviso da Meta, sem ação do cliente.
+  const name = described ? str(value.contacts?.find((contact) => contact?.wa_id === message.from)?.profile?.name, 80) : null;
+  const result = await callRpc(context, "whatsapp_webhook_registrar_mensagem", {
+    p_phone_number_id: phoneNumberId,
+    p_wamid: wamid,
+    p_de: from,
+    p_nome_perfil: name,
+    p_contexto_wamid: described?.contexto ?? null,
+    p_texto: described?.texto ?? null,
+    p_momento: isoFromUnix(message.timestamp),
+  });
+  if (!result.ok) {
+    console.error("whatsapp_webhook_mensagem_falhou", result.code);
+    return false;
+  }
+  return true;
+}
+
+// Número compartilhado (BMIBOT + Portaria): status sempre seguem para o BMIBOT;
+// mensagens citando um aviso de OS do BMIBOT vão para o BMIBOT, e o resto vai para a Portaria.
+async function processChange(
+  value: ChangeValue,
+  context: Context,
+  ehPortaria: NumeroDaPortaria,
+  ehContextoBmibot: VerificadorContextoBmibot,
+): Promise<boolean> {
   const phoneNumberId = str(value.metadata?.phone_number_id, 40);
   if (!phoneNumberId || !/^\d+$/.test(phoneNumberId)) return true;
+
+  const numero = await ehPortaria(phoneNumberId);
+  if (!numero.ok) {
+    console.error("whatsapp_webhook_portaria_consulta_falhou");
+    return false;
+  }
 
   for (const status of value.statuses ?? []) {
     const wamid = str(status?.id);
@@ -233,24 +312,33 @@ async function processChange(value: ChangeValue, context: Context): Promise<bool
     }
   }
 
+  const rpc = (name: string, args: Record<string, unknown>) => callRpc(context, name, args);
   for (const message of value.messages ?? []) {
-    const wamid = str(message?.id);
-    const from = typeof message?.from === "string" ? message.from.replace(/\D/g, "") : "";
-    if (!wamid || from.length < 8) continue;
-    const described = describeMessage(message);
-    if (message.type === "system") continue; // Aviso da Meta, sem ação do cliente.
-    const name = described ? str(value.contacts?.find((contact) => contact?.wa_id === message.from)?.profile?.name, 80) : null;
-    const result = await callRpc(context, "whatsapp_webhook_registrar_mensagem", {
-      p_phone_number_id: phoneNumberId,
-      p_wamid: wamid,
-      p_de: from,
-      p_nome_perfil: name,
-      p_contexto_wamid: described?.contexto ?? null,
-      p_texto: described?.texto ?? null,
-      p_momento: isoFromUnix(message.timestamp),
-    });
-    if (!result.ok) {
-      console.error("whatsapp_webhook_mensagem_falhou", result.code);
+    if (!numero.portaria) {
+      if (!(await registrarMensagemBmibot(message, value, phoneNumberId, context))) return false;
+      continue;
+    }
+    if (message.type === "system") continue;
+    const interactive = (message as Record<string, unknown>).interactive as { type?: unknown } | undefined;
+    const ehFlow = message.type === "interactive" && interactive?.type === "nfm_reply";
+    const contexto = ehFlow
+      ? null
+      : (str(message.context?.id) ?? (message.type === "reaction" ? str(message.reaction?.message_id) : null));
+    if (contexto) {
+      const check = await ehContextoBmibot(phoneNumberId, contexto);
+      if (!check.ok) {
+        console.error("whatsapp_webhook_portaria_contexto_falhou");
+        return false;
+      }
+      if (check.bmibot) {
+        if (!(await registrarMensagemBmibot(message, value, phoneNumberId, context))) return false;
+        continue;
+      }
+    }
+    if (!(await registrarJanelaEntradaBmibot(message, phoneNumberId, context))) {
+      return false;
+    }
+    if (!(await processarMensagemDaPortaria(message as Record<string, unknown>, (value as PortariaValue).contacts, phoneNumberId, rpc))) {
       return false;
     }
   }
@@ -304,13 +392,35 @@ async function handleEvent(request: Request): Promise<Response> {
   }
 
   const context = { url: supabaseUrl, key: serverKey };
+  const rpc = (name: string, args: Record<string, unknown>) => callRpc(context, name, args);
+  const ehPortaria = criarResolvedorDePortaria(rpc);
+  const ehContextoBmibot = criarVerificadorContextoBmibot(rpc);
   for (const entry of payload.entry) {
     for (const change of entry?.changes ?? []) {
-      if (change?.field !== "messages" || !change.value) continue;
-      // Falha ao gravar: 503 para a Meta reenviar; o que já foi gravado é deduplicado.
-      if (!(await processChange(change.value, context))) {
-        return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
+      if (!change?.value) continue;
+      let gravou = true;
+      switch (change.field) {
+        case "messages":
+          gravou = await processChange(change.value, context, ehPortaria, ehContextoBmibot);
+          break;
+        case "smb_message_echoes": {
+          // Só número da portaria; qualquer outro é ignorado sem erro.
+          const phoneNumberId = str(change.value.metadata?.phone_number_id, 40);
+          if (!phoneNumberId || !/^\d+$/.test(phoneNumberId)) break;
+          const numero = await ehPortaria(phoneNumberId);
+          if (!numero.ok) gravou = false;
+          else if (numero.portaria) gravou = await processarEcosDaPortaria(change.value as PortariaValue, phoneNumberId, rpc);
+          break;
+        }
+        case "account_update":
+          gravou = await processarAccountUpdate(change.value as PortariaValue, (entry as { id?: unknown }).id, rpc);
+          break;
+        default:
+          // `history`, `smb_app_state_sync` e o resto: descartados sem escrita nem log (LGPD).
+          break;
       }
+      // Falha ao gravar: 503 para a Meta reenviar; o que já foi gravado é deduplicado.
+      if (!gravou) return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
     }
   }
   return jsonResponse({ ok: true }, 200);

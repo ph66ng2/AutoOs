@@ -14,6 +14,11 @@ type Handler = (request: Request) => Promise<Response> | Response;
 let handler: Handler;
 let environment: Record<string, string | undefined>;
 let calls: Array<{ name: string; args: Record<string, any> }>;
+let lookups: string[];
+let numerosDaPortaria: Set<string>;
+let wamidsBmibot: Set<string>;
+let lookupFalha: boolean;
+let contextoFalha: boolean;
 let rpcReply: (name: string, args: Record<string, any>) => Response;
 
 const json = (body: unknown, status = 200) =>
@@ -65,6 +70,11 @@ beforeEach(() => {
     WHATSAPP_WEBHOOK_VERIFY_TOKEN: VERIFY_TOKEN,
   };
   calls = [];
+  lookups = [];
+  numerosDaPortaria = new Set();
+  wamidsBmibot = new Set();
+  lookupFalha = false;
+  contextoFalha = false;
   rpcReply = (name) => json(name === "whatsapp_webhook_registrar_status" ? "ATUALIZADO" : [{ resultado: "LIGADA_CONTEXTO", equipamento_id: 28 }]);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -73,6 +83,15 @@ beforeEach(() => {
     const name = url.pathname.split("/rpc/")[1];
     if (!name) throw new Error(`chamada inesperada fora do banco: ${url.host}`);
     const args = JSON.parse(String(init?.body));
+    if (name === "portaria_empresa_do_numero") {
+      lookups.push(args.p_phone_number_id);
+      if (lookupFalha) return json({ message: "erro" }, 500);
+      return json(numerosDaPortaria.has(args.p_phone_number_id) ? 7 : null);
+    }
+    if (name === "portaria_wamid_do_envio_central") {
+      if (contextoFalha) return json({ message: "erro" }, 500);
+      return json(wamidsBmibot.has(args.p_wamid));
+    }
     calls.push({ name, args });
     return rpcReply(name, args);
   }));
@@ -303,5 +322,246 @@ describe("whatsapp-webhook: escopo e privacidade", () => {
     for (const proibido of [CLIENTE, TEXTO, APP_SECRET, VERIFY_TOKEN, "sb_secret_test_only", "Maria"]) {
       expect(everything).not.toContain(proibido);
     }
+  });
+});
+
+const PORTARIA_ID = "555666777888";
+const CLIENTE_USER = "BR.1a2b3c";
+
+const envelopePortaria = (field: string, value: Record<string, unknown>, phoneNumberId = PORTARIA_ID) => ({
+  object: "whatsapp_business_account",
+  entry: [{ id: "WABA9", changes: [{ field, value: { messaging_product: "whatsapp", metadata: { phone_number_id: phoneNumberId }, ...value } }] }],
+});
+
+describe("whatsapp-webhook: Portaria Digital", () => {
+  beforeEach(() => {
+    numerosDaPortaria = new Set([PORTARIA_ID]);
+    rpcReply = () => json([{ resultado: "REGISTRADA", sessao_id: 1, acao: null }]);
+  });
+
+  it("no mesmo número do BMIBOT: status vai para o BMIBOT e mensagem comum vai para a Portaria", async () => {
+    const { response } = await post(envelopePortaria("messages", {
+      ...textMessage(),
+      statuses: [{ id: "wamid.OUT1", status: "read", timestamp: "1767000000" }],
+    }));
+    expect(response.status).toBe(200);
+    expect(calls.map((c) => [c.name, c.args.p_texto ?? null])).toEqual([
+      ["whatsapp_webhook_registrar_status", null],
+      ["whatsapp_webhook_registrar_mensagem", null],
+      ["portaria_registrar_entrada", null],
+    ]);
+  });
+
+  it("coexistência lógica no mesmo número: resposta citando aviso de OS vai para o BMIBOT; resposta a outra mensagem ou Flow vai para a Portaria", async () => {
+    wamidsBmibot = new Set(["wamid.OS_BMIBOT_1"]);
+    const { response } = await post(envelopePortaria("messages", {
+      contacts: [{ wa_id: CLIENTE, profile: { name: "Maria" } }],
+      messages: [
+        { id: "wamid.R1", from: CLIENTE, timestamp: "1767000000", type: "text", context: { id: "wamid.OS_BMIBOT_1" }, text: { body: TEXTO } },
+        { id: "wamid.R2", from: CLIENTE, timestamp: "1767000001", type: "text", context: { id: "wamid.PORTARIA_MSG" }, text: { body: "Oi" } },
+        {
+          id: "wamid.R3", from: CLIENTE, timestamp: "1767000002", type: "interactive",
+          context: { id: "wamid.OS_BMIBOT_1" },
+          interactive: { type: "nfm_reply", nfm_reply: { name: "flow", response_json: JSON.stringify({ flow_token: "tok1", cnpj: "00000000000191" }) } },
+        },
+      ],
+    }));
+    expect(response.status).toBe(200);
+    expect(calls.map((c) => [c.name, c.args.p_wamid, c.args.p_texto ?? null])).toEqual([
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R1", TEXTO],
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R2", null],
+      ["portaria_registrar_entrada", "wamid.R2", null],
+      ["whatsapp_webhook_registrar_mensagem", "wamid.R3", null],
+      ["portaria_registrar_resposta_flow", "wamid.R3", null],
+    ]);
+    expect(calls[0].args.p_contexto_wamid).toBe("wamid.OS_BMIBOT_1");
+  });
+
+  it("falha ao consultar contexto do BMIBOT devolve 503 para a Meta reenviar", async () => {
+    contextoFalha = true;
+    const { response } = await post(envelopePortaria("messages", {
+      messages: [{ id: "wamid.R9", from: CLIENTE, timestamp: "1767000000", type: "text", context: { id: "wamid.CTX" }, text: { body: "Ok" } }],
+    }));
+    expect(response.status).toBe(503);
+    expect(calls).toEqual([]);
+  });
+
+  it("notificação type system não vira entrada do cliente", async () => {
+    const { response } = await post(envelopePortaria("messages", {
+      messages: [{ id: "wamid.SYS1", from: CLIENTE, timestamp: "1767000000", type: "system", system: { body: "mudou de número" } }],
+    }));
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([]);
+  });
+
+  it("consulta o número uma vez por pedido (cache) e o BMIBOT segue intacto em outro número", async () => {
+    await post({
+      object: "whatsapp_business_account",
+      entry: [{ id: "W", changes: [
+        { field: "messages", value: { metadata: { phone_number_id: PORTARIA_ID }, ...textMessage({ id: "wamid.A" }) } },
+        { field: "messages", value: { metadata: { phone_number_id: PORTARIA_ID }, ...textMessage({ id: "wamid.B" }) } },
+        { field: "messages", value: { metadata: { phone_number_id: PHONE_NUMBER_ID }, ...textMessage({ id: "wamid.C" }) } },
+      ] }],
+    });
+    expect(lookups).toEqual([PORTARIA_ID, PHONE_NUMBER_ID]);
+    expect(calls.map((c) => c.name)).toEqual([
+      "whatsapp_webhook_registrar_mensagem", "portaria_registrar_entrada",
+      "whatsapp_webhook_registrar_mensagem", "portaria_registrar_entrada",
+      "whatsapp_webhook_registrar_mensagem",
+    ]);
+    // Nos eventos da Portaria, whatsapp_webhook_registrar_mensagem vai com p_texto=null (só janela 24h).
+    expect(calls[0].args.p_texto).toBeNull();
+    expect(calls[2].args.p_texto).toBeNull();
+    expect(calls[4].args.p_texto).toBeTruthy();
+  });
+
+  it("mensagem comum: entrada com tipo normalizado, nome, user id e momento; sem texto", async () => {
+    await post(envelopePortaria("messages", {
+      contacts: [{ wa_id: CLIENTE, user_id: CLIENTE_USER, profile: { name: "Maria" } }],
+      messages: [{ id: "wamid.IN9", from: CLIENTE, timestamp: "1767000000", type: "Image", image: { caption: TEXTO } }],
+    }));
+    expect(calls).toEqual([
+      {
+        name: "whatsapp_webhook_registrar_mensagem",
+        args: {
+          p_phone_number_id: PORTARIA_ID, p_wamid: "wamid.IN9", p_de: CLIENTE,
+          p_nome_perfil: null, p_contexto_wamid: null, p_texto: null, p_momento: "2025-12-29T09:20:00.000Z",
+        },
+      },
+      {
+        name: "portaria_registrar_entrada",
+        args: {
+          p_phone_number_id: PORTARIA_ID, p_wamid: "wamid.IN9", p_de: CLIENTE, p_wa_user_id: CLIENTE_USER,
+          p_nome_perfil: "Maria", p_tipo: "image", p_momento: "2025-12-29T09:20:00.000Z",
+        },
+      },
+    ]);
+    expect(JSON.stringify(calls)).not.toContain(TEXTO);
+  });
+
+  it("tipo estranho ou ausente vira 'outro'; momento inválido vira null; from_user_id tem prioridade", async () => {
+    await post(envelopePortaria("messages", {
+      messages: [
+        { id: "wamid.1", from: CLIENTE, timestamp: "abc", type: "123" },
+        { id: "wamid.2", from: CLIENTE, from_user_id: "BR.zzz" },
+      ],
+    }));
+    const portariaCalls = calls.filter((c) => c.name === "portaria_registrar_entrada");
+    expect(portariaCalls.map((c) => [c.args.p_tipo, c.args.p_momento, c.args.p_wa_user_id])).toEqual([["outro", null, null], ["outro", null, "BR.zzz"]]);
+  });
+
+  it("nfm_reply: registra a resposta do Flow com o flow_token", async () => {
+    await post(envelopePortaria("messages", {
+      messages: [{
+        id: "wamid.F1", from: CLIENTE, timestamp: "1767000000", type: "interactive",
+        interactive: { type: "nfm_reply", nfm_reply: { name: "flow", response_json: JSON.stringify({ flow_token: "tok123", cnpj: "00000000000191" }) } },
+      }],
+    }));
+    const flowCalls = calls.filter((c) => c.name === "portaria_registrar_resposta_flow");
+    expect(flowCalls).toHaveLength(1);
+    expect(calls.some((c) => c.name === "whatsapp_webhook_registrar_mensagem" && c.args.p_texto === null)).toBe(true);
+    expect(flowCalls[0].args).toMatchObject({
+      p_phone_number_id: PORTARIA_ID, p_wamid: "wamid.F1", p_de: CLIENTE, p_flow_token: "tok123",
+      p_resposta: { flow_token: "tok123", cnpj: "00000000000191" },
+    });
+  });
+
+  it("nfm_reply com JSON inválido não quebra: objeto vazio e token do nfm_reply", async () => {
+    const { response } = await post(envelopePortaria("messages", {
+      messages: [{ id: "wamid.F2", from: CLIENTE, type: "interactive", interactive: { type: "nfm_reply", nfm_reply: { response_json: "{quebrado", flow_token: "tok9" } } }],
+    }));
+    expect(response.status).toBe(200);
+    const flowCall = calls.find((c) => c.name === "portaria_registrar_resposta_flow");
+    expect(flowCall?.args).toMatchObject({ p_resposta: {}, p_flow_token: "tok9" });
+  });
+
+  it("botão e lista: registra o id escolhido; interativo sem id vira entrada", async () => {
+    await post(envelopePortaria("messages", {
+      messages: [
+        { id: "wamid.B1", from: CLIENTE, type: "interactive", interactive: { type: "button_reply", button_reply: { id: "confirmo", title: "Confirmo" } } },
+        { id: "wamid.B2", from: CLIENTE, type: "interactive", interactive: { type: "list_reply", list_reply: { id: "assunto:SUPORTE", title: "Suporte" } } },
+        { id: "wamid.B3", from: CLIENTE, type: "interactive", interactive: { type: "outro" } },
+      ],
+    }));
+    const portariaCalls = calls.filter((c) => c.name.startsWith("portaria_"));
+    expect(portariaCalls.map((c) => [c.name, c.args.p_id_botao ?? c.args.p_tipo])).toEqual([
+      ["portaria_registrar_botao", "confirmo"],
+      ["portaria_registrar_botao", "assunto:SUPORTE"],
+      ["portaria_registrar_entrada", "interactive"],
+    ]);
+    expect(JSON.stringify(calls)).not.toContain("Confirmo");
+  });
+
+  it("eco da equipe (smb_message_echoes): registra para o cliente, inclusive edit e revoke", async () => {
+    await post(envelopePortaria("smb_message_echoes", {
+      message_echoes: [
+        { id: "wamid.E1", from: "5571911112222", to: CLIENTE, timestamp: "1767000000", type: "text", text: { body: TEXTO } },
+        { id: "wamid.E2", to: CLIENTE, to_user_id: CLIENTE_USER, type: "revoke" },
+        { id: "wamid.E3", to: CLIENTE, type: "edit" },
+      ],
+    }));
+    expect(calls.map((c) => [c.name, c.args.p_wamid, c.args.p_para, c.args.p_para_user_id, c.args.p_tipo])).toEqual([
+      ["portaria_registrar_eco", "wamid.E1", CLIENTE, null, "text"],
+      ["portaria_registrar_eco", "wamid.E2", CLIENTE, CLIENTE_USER, "revoke"],
+      ["portaria_registrar_eco", "wamid.E3", CLIENTE, null, "edit"],
+    ]);
+    expect(calls[0].args.p_momento).toBe("2025-12-29T09:20:00.000Z");
+    expect(JSON.stringify(calls)).not.toContain(TEXTO);
+  });
+
+  it("eco no formato messages[] e eco de número que não é da portaria", async () => {
+    await post(envelopePortaria("smb_message_echoes", { messages: [{ id: "wamid.E4", to: CLIENTE, type: "text" }] }));
+    expect(calls.map((c) => c.args.p_wamid)).toEqual(["wamid.E4"]);
+    calls.length = 0;
+    const { response } = await post(envelopePortaria("smb_message_echoes", { message_echoes: [{ id: "wamid.E5", to: CLIENTE, type: "text" }] }, PHONE_NUMBER_ID));
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([]);
+  });
+
+  it("account_update ACCOUNT_OFFBOARDED marca a portaria; outros eventos são ignorados", async () => {
+    await post(envelopePortaria("account_update", { event: "ACCOUNT_OFFBOARDED", waba_info: { waba_id: "WABA77" } }, PORTARIA_ID));
+    expect(calls).toEqual([{ name: "portaria_marcar_offboarded", args: { p_identificador: "WABA77", p_motivo: "ACCOUNT_OFFBOARDED" } }]);
+    calls.length = 0;
+    await post({ object: "whatsapp_business_account", entry: [{ id: "WABAENTRY", changes: [{ field: "account_update", value: { event: "ACCOUNT_OFFBOARDED" } }] }] });
+    expect(calls[0].args.p_identificador).toBe("WABAENTRY");
+    calls.length = 0;
+    const { response } = await post(envelopePortaria("account_update", { event: "ACCOUNT_UPDATE_OTHER" }));
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([]);
+  });
+
+  it("history e smb_app_state_sync são descartados sem escrita no banco", async () => {
+    for (const field of ["history", "smb_app_state_sync"]) {
+      const { response } = await post(envelopePortaria(field, { history: [{ threads: [] }], state_sync: [{ contact: { phone_number: CLIENTE } }] }));
+      expect(response.status).toBe(200);
+    }
+    expect(calls).toEqual([]);
+    expect(lookups).toEqual([]);
+  });
+
+  it("falha ao gravar ou ao consultar o número devolve 503 para a Meta reenviar", async () => {
+    rpcReply = () => json({ message: "x" }, 500);
+    expect((await post(envelopePortaria("messages", textMessage()))).response.status).toBe(503);
+    lookupFalha = true;
+    expect((await post(envelopePortaria("messages", textMessage()))).response.status).toBe(503);
+    expect((await post(envelopePortaria("smb_message_echoes", { message_echoes: [{ id: "w", to: CLIENTE }] }))).response.status).toBe(503);
+  });
+
+  it("não registra telefone, texto ou token em log", async () => {
+    const logs: string[] = [];
+    for (const method of ["log", "warn", "error", "info", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+    }
+    rpcReply = () => json({ message: `erro ${CLIENTE} ${TEXTO}` }, 500);
+    await post(envelopePortaria("messages", textMessage()));
+    await post(envelopePortaria("smb_message_echoes", { message_echoes: [{ id: "w", to: CLIENTE, text: { body: TEXTO } }] }));
+    const everything = logs.join("\n");
+    for (const proibido of [CLIENTE, TEXTO, APP_SECRET, "sb_secret_test_only", "Maria"]) expect(everything).not.toContain(proibido);
+  });
+
+  it("assinatura continua obrigatória no fluxo da portaria", async () => {
+    expect((await post(envelopePortaria("messages", textMessage()), null)).response.status).toBe(401);
+    expect(calls).toEqual([]);
+    expect(lookups).toEqual([]);
   });
 });
