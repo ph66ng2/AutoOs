@@ -422,6 +422,46 @@ BEGIN
 END;
 $$;
 
+-- Se o momento cai antes da primeira faixa de um dia útil com atendimento, devolve "HH:MI" da
+-- abertura de hoje; senão NULL (depois do fim, almoço, feriado ou dia sem faixa).
+CREATE OR REPLACE FUNCTION public.portaria_abertura_hoje(
+    p_horario JSONB,
+    p_feriados DATE[],
+    p_fuso TEXT,
+    p_momento TIMESTAMPTZ
+)
+RETURNS TEXT
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_local TIMESTAMP;
+    v_dow INTEGER;
+    v_faixas JSONB;
+    v_inicio TIME;
+BEGIN
+    IF p_momento IS NULL OR p_fuso IS NULL THEN
+        RETURN NULL;
+    END IF;
+    v_local := p_momento AT TIME ZONE p_fuso;
+    IF v_local::DATE = ANY (COALESCE(p_feriados, '{}'::DATE[])) THEN
+        RETURN NULL;
+    END IF;
+    v_dow := EXTRACT(ISODOW FROM v_local)::INTEGER;
+    v_faixas := COALESCE(
+        p_horario -> (ARRAY['seg', 'ter', 'qua', 'qui', 'sex', 'sab', 'dom'])[v_dow],
+        CASE WHEN v_dow <= 5 THEN p_horario -> 'seg_sex' END);
+    IF v_faixas IS NULL OR jsonb_typeof(v_faixas) <> 'array' OR jsonb_array_length(v_faixas) = 0 THEN
+        RETURN NULL;
+    END IF;
+    SELECT MIN((f ->> 0)::TIME) INTO v_inicio FROM jsonb_array_elements(v_faixas) AS e(f);
+    IF v_inicio IS NOT NULL AND v_local::TIME < v_inicio THEN
+        RETURN to_char(v_inicio, 'HH24:MI');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
 -- Ação compatível com o estado da sessão (conferido na reserva).
 CREATE OR REPLACE FUNCTION public.portaria_acao_vale_no_estado(p_tipo TEXT, p_estado TEXT)
 RETURNS BOOLEAN
@@ -954,7 +994,8 @@ AS $$
         'razao_social', pc.razao_social,
         'situacao', pc.situacao_cnpj,
         'cnpj', public.portaria_formatar_cnpj(pc.cnpj),
-        'nome_contato', COALESCE(pc.nome_contato, s.nome_tratamento, s.nome_perfil))
+        'nome_contato', COALESCE(pc.nome_contato, s.nome_tratamento, s.nome_perfil),
+        'whatsapp_contato', pc.whatsapp_contato)
     FROM public.portaria_sessoes s
     LEFT JOIN public.portaria_contatos pc ON pc.id = s.contato_id
     WHERE s.id = p_sessao
@@ -1807,6 +1848,11 @@ BEGIN
                 FROM public.portaria_assuntos x
                 WHERE x.empresa_id = v_a.empresa_id AND x.ativo), '[]'::JSONB));
         END IF;
+
+        -- Identidade da empresa e abertura de hoje (antes do expediente) para os textos do motor.
+        v_payload := v_payload || jsonb_build_object(
+            'empresa_nome', (SELECT e.nome FROM public.empresas e WHERE e.id = v_a.empresa_id),
+            'abertura_hoje', public.portaria_abertura_hoje(v_cfg.horario, v_cfg.feriados, v_cfg.fuso, statement_timestamp()));
 
         UPDATE public.portaria_acoes SET estado = 'ENVIANDO', reservada_em = statement_timestamp() WHERE id = v_a.id;
 
