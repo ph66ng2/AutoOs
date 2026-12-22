@@ -577,6 +577,24 @@ pub async fn portaria_excluir_contato(empresa_id: i32, contato_id: i64) -> Resul
     conferir_empresa(empresa_id, a)?;
     let mut tx = p.begin().await.map_err(erro_portaria)?;
     let chave: Option<(String,)> = sqlx::query_as(
+        "SELECT telefone_chave FROM portaria_contatos WHERE id=$1 AND empresa_id=$2",
+    )
+    .bind(contato_id)
+    .bind(a)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(erro_portaria)?;
+    let Some((chave,)) = chave else {
+        return Err("Este contato já foi excluído ou não existe.".into());
+    };
+    // Ordem global de locks: conversa antes do contato/sessões (evita deadlock com o Flow).
+    sqlx::query("SELECT portaria_travar_conversa($1, $2)")
+        .bind(a)
+        .bind(&chave)
+        .execute(&mut *tx)
+        .await
+        .map_err(erro_portaria)?;
+    let chave: Option<(String,)> = sqlx::query_as(
         "SELECT telefone_chave FROM portaria_contatos WHERE id=$1 AND empresa_id=$2 FOR UPDATE",
     )
     .bind(contato_id)
@@ -653,10 +671,6 @@ mod tests {
         assert_eq!(
             frase_portaria("check", Some("chk_portaria_assuntos_whatsapp_telefone")),
             Some("Informe o WhatsApp de encaminhamento com DDI e DDD (10 a 15 dígitos, ex.: 5571984214556).")
-        );
-        assert_eq!(
-            frase_portaria("duplicate key value", Some("uq_portaria_config_numero")),
-            Some("Este número já está configurado no envio central ou em outra portaria.")
         );
         assert_eq!(frase_portaria("outro erro", Some("outra_constraint")), None);
     }

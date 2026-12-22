@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ErroDaLista } from "@/components/portaria/Etiquetas";
 import { usePortariaAssuntos } from "@/hooks/usePortaria";
 import { useNotification } from "@/hooks/useNotification";
+import { useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import {
   LIMITE_DESCRICAO_ASSUNTO,
   LIMITE_NOME_WHATSAPP_ENCAMINHAMENTO,
@@ -146,6 +147,17 @@ function EditarAssuntoDialog({
     setAtivo(assunto.ativo);
     setErro(null);
   }, [assunto]);
+
+  const sujo = Boolean(assunto) && (
+    rotulo !== assunto!.rotulo ||
+    descricao !== (assunto!.descricao ?? "") ||
+    responsaveis !== assunto!.responsaveis.join(", ") ||
+    whatsappNome !== (assunto!.whatsappEncaminhamentoNome ?? "") ||
+    whatsappTelefone !== (assunto!.whatsappEncaminhamentoTelefone ?? "") ||
+    ordem !== String(assunto!.ordem) ||
+    ativo !== assunto!.ativo
+  );
+  useAvisoAoSair(sujo);
 
   const rotuloLimpo = rotulo.trim();
   const whatsappNomeLimpo = whatsappNome.trim();
