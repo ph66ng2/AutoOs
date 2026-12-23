@@ -22,7 +22,7 @@
             "name": "cnpj",
             "label": "CNPJ da empresa",
             "helper-text": "Somente números, 14 dígitos.",
-            "input-type": "number",
+            "input-type": "text",
             "max-chars": 18,
             "required": false
           },

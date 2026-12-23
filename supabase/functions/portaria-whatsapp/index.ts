@@ -25,10 +25,14 @@ function idFrom(data: any): string | null { const id = data?.messages?.[0]?.id; 
 
 export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno.env.get(n), fetcher: typeof fetch = fetch): Promise<Response> {
   const secret = env("PORTARIA_CRON_SECRET"), service = env("SUPABASE_SERVICE_ROLE_KEY");
-  if (!secret && !service) return json({ error: "autenticacao_indisponivel" }, 503);
+  // Reaproveita o segredo do processador central (mesmo padrão do job pg_cron envio-whatsapp), só se tiver 32+ caracteres.
+  const processorEnv = env("ENVIO_WHATSAPP_PROCESSOR_SECRET");
+  const processor = processorEnv && processorEnv.length >= 32 ? processorEnv : undefined;
+  if (!secret && !service && !processor) return json({ error: "autenticacao_indisponivel" }, 503);
   const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? null;
   let authorized = false;
   for (const candidate of [secret, service].filter((x): x is string => !!x)) authorized = (await equalSecret(token, candidate)) || authorized;
+  if (processor) authorized = (await equalSecret(req.headers.get("x-processador-secret"), processor)) || authorized;
   if (!authorized) return json({ error: "nao_autorizado" }, 401);
   if (req.method !== "POST") return json({ error: "metodo_nao_permitido" }, 405);
   const url = env("SUPABASE_URL"), key = service;
