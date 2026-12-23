@@ -36,7 +36,7 @@ export function PortariaSessoes() {
     try {
       await carregarMais();
     } catch (cause) {
-      notificacao.error("Portaria", "Carregar mais atendimentos", cause);
+      notificacao.error("Triagem WhatsApp", "Carregar mais atendimentos", cause);
     }
   }
 
@@ -45,9 +45,9 @@ export function PortariaSessoes() {
     setOcupado(sessao.id);
     try {
       await encerrar(sessao.id);
-      notificacao.success("Portaria", `Atendimento ${sessao.protocolo} encerrado. O bot volta a atender esse número.`, "Encerrar atendimento");
+      notificacao.success("Triagem WhatsApp", `Atendimento ${sessao.protocolo} encerrado. O bot volta a atender esse número.`, "Encerrar atendimento");
     } catch (cause) {
-      notificacao.error("Portaria", "Encerrar atendimento", cause);
+      notificacao.error("Triagem WhatsApp", "Encerrar atendimento", cause);
     } finally {
       setOcupado(null);
     }

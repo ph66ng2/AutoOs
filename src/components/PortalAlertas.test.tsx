@@ -204,9 +204,9 @@ describe("PortalAlertasSino", () => {
     mocks.listar.mockResolvedValue([portaria]);
     renderSino();
     fireEvent.click(await screen.findByRole("button", { name: /Notificações/ }));
-    expect(await screen.findByText("Portaria")).toBeInTheDocument();
+    expect(await screen.findByText("Triagem WhatsApp")).toBeInTheDocument();
     expect(screen.queryByText(/confirma às/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Abrir portaria" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abrir triagem" }));
     await waitFor(() => expect(mocks.marcar).toHaveBeenCalledWith(9));
     expect(await screen.findByText("Tela da portaria")).toBeInTheDocument();
   });

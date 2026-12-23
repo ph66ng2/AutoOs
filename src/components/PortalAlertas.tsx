@@ -670,10 +670,10 @@ function ItemPortal({ alerta, onAbrir, onMarcar }: { alerta: AlertaPortal; onAbr
           <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-[13px] leading-relaxed text-muted-foreground">{alerta.detalhe}</p>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1">
-          <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">{portaria ? "Portaria" : "Portal"}</span>
+          <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">{portaria ? "Triagem WhatsApp" : "Portal"}</span>
           {(portaria || alerta.equipamentoId) && (
             <button type="button" className="text-[13px] font-semibold text-primary hover:underline" onClick={onAbrir}>
-              {portaria ? "Abrir portaria" : "Abrir atendimento"}
+              {portaria ? "Abrir triagem" : "Abrir atendimento"}
             </button>
           )}
           {!alerta.lidoEm ? (

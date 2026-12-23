@@ -236,7 +236,7 @@ const RotasDoApp = memo(function RotasDoApp({ onChangeMode }: { onChangeMode: (m
           path="/portaria"
           element={
             <SensitiveRoute
-              title="Portaria Digital protegida"
+              title="Triagem WhatsApp protegida"
               description="Desbloqueie o acesso sensível para ver os atendimentos da portaria."
             >
               <Portaria />

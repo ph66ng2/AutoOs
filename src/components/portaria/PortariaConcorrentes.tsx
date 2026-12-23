@@ -38,7 +38,7 @@ export function PortariaConcorrentes({ podeEditar }: { podeEditar: boolean }) {
     setErroForm(null);
     try {
       await adicionar(cnpj, nome.trim() || null, observacao.trim() || null);
-      notificacao.success("Portaria", "Concorrente adicionado.", "Adicionar concorrente");
+      notificacao.success("Triagem WhatsApp", "Concorrente adicionado.", "Adicionar concorrente");
       setCnpj("");
       setNome("");
       setObservacao("");
@@ -53,9 +53,9 @@ export function PortariaConcorrentes({ podeEditar }: { podeEditar: boolean }) {
     setRemovendo(null);
     try {
       await remover(item.id);
-      notificacao.success("Portaria", `${item.nome ?? formatarCnpj(item.cnpj)} saiu da lista de concorrentes.`, "Remover concorrente");
+      notificacao.success("Triagem WhatsApp", `${item.nome ?? formatarCnpj(item.cnpj)} saiu da lista de concorrentes.`, "Remover concorrente");
     } catch (cause) {
-      notificacao.error("Portaria", "Remover concorrente", cause);
+      notificacao.error("Triagem WhatsApp", "Remover concorrente", cause);
     }
   }
 
