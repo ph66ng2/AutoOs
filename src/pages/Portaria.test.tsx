@@ -143,7 +143,7 @@ describe("Portaria Digital", () => {
     await user.click(within(dialogo).getByRole("button", { name: "Encerrar atendimento" }));
     await waitFor(() => expect(mocks.db.portariaEncerrarAtendimento).toHaveBeenCalledWith(10, 41, 5));
     await waitFor(() => expect(mocks.db.portariaListarSessoes).toHaveBeenCalledTimes(2));
-    expect(mocks.sucesso).toHaveBeenCalledWith("Portaria", expect.stringContaining("PT-261222-001"), "Encerrar atendimento");
+    expect(mocks.sucesso).toHaveBeenCalledWith("Triagem WhatsApp", expect.stringContaining("PT-261222-001"), "Encerrar atendimento");
   });
 
   it("mostra o erro do backend ao falhar o encerramento", async () => {
@@ -152,7 +152,7 @@ describe("Portaria Digital", () => {
     renderizar();
     await user.click(await screen.findByRole("button", { name: "Encerrar atendimento PT-261222-001" }));
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Encerrar atendimento" }));
-    await waitFor(() => expect(mocks.erro).toHaveBeenCalledWith("Portaria", "Encerrar atendimento", expect.any(Error)));
+    await waitFor(() => expect(mocks.erro).toHaveBeenCalledWith("Triagem WhatsApp", "Encerrar atendimento", expect.any(Error)));
   });
 
   it("edita um assunto com limite de 24 caracteres no rótulo", async () => {
@@ -275,7 +275,7 @@ describe("Portaria Digital", () => {
     expect(await screen.findByLabelText("phone_number_id")).toHaveValue("123456");
     expect(screen.getByText("Desligada")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("switch", { name: "Portaria ativa" }));
+    await user.click(screen.getByRole("switch", { name: "Triagem ativa" }));
     expect(screen.getByText("Em observação")).toBeInTheDocument();
     await user.click(screen.getByRole("switch", { name: "Modo observação" }));
     expect(screen.getByText("Respondendo clientes")).toBeInTheDocument();
@@ -301,7 +301,7 @@ describe("Portaria Digital", () => {
       feriados: ["2027-01-01"], atrasoPrimeiraRespostaS: 20, sessaoExpiraHoras: 24, lembreteAposMin: 30, retencaoMeses: 12,
       atualizadoEm: "2026-12-01 09:00:00-03",
     }));
-    expect(mocks.sucesso).toHaveBeenCalledWith("Portaria", "Configuração da portaria salva.", "Salvar configuração");
+    expect(mocks.sucesso).toHaveBeenCalledWith("Triagem WhatsApp", "Configuração da triagem salva.", "Salvar configuração");
   });
 
   it("mostra a mensagem amigável quando o número já é do envio central", async () => {
@@ -344,7 +344,7 @@ describe("Portaria Digital", () => {
     ));
     renderizar();
     await abrirAba(user, "Configuração e feriados");
-    await user.click(await screen.findByRole("switch", { name: "Portaria ativa" }));
+    await user.click(await screen.findByRole("switch", { name: "Triagem ativa" }));
     await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("alterada em outro computador");
     mocks.db.portariaObterConfig.mockResolvedValue({ ...config, ativa: false, atualizadoEm: "2026-12-22 11:00:00-03" });
@@ -361,7 +361,7 @@ describe("Portaria Digital", () => {
     const user = userEvent.setup();
     renderizar();
     await abrirAba(user, "Configuração e feriados");
-    await user.click(await screen.findByRole("switch", { name: "Portaria ativa" }));
+    await user.click(await screen.findByRole("switch", { name: "Triagem ativa" }));
 
     await abrirAba(user, "Concorrentes");
     const dialogo = await screen.findByRole("alertdialog");
@@ -489,7 +489,7 @@ describe("Portaria Digital", () => {
     expect(await screen.findByText("Empresa C-129")).toBeInTheDocument();
     expect(mocks.db.portariaListarContatos).toHaveBeenLastCalledWith(10, undefined, 100, 100);
     expect(screen.getByText("Empresa C-000")).toBeInTheDocument();
-    expect(within(screen.getByRole("list", { name: "Contatos da portaria" })).getAllByRole("listitem")).toHaveLength(130);
+    expect(within(screen.getByRole("list", { name: "Contatos da triagem" })).getAllByRole("listitem")).toHaveLength(130);
     expect(screen.queryByRole("button", { name: "Carregar mais" })).not.toBeInTheDocument();
 
     mocks.db.portariaListarContatos.mockClear();

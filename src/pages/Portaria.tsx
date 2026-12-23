@@ -55,7 +55,7 @@ export default function Portaria() {
   return (
     <EscopoAvisoAoSair aviso={avisoAoSair}>
     <div className="space-y-secao">
-      <PageHeader titulo="Portaria Digital" />
+      <PageHeader titulo="Triagem WhatsApp" />
       {avisoAoSair.dialogo}
       <Card className="rounded-2xl">
         <CardContent className="space-y-4 p-borda">

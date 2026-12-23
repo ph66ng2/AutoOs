@@ -52,7 +52,7 @@ export function PortariaAssuntos({ podeEditar }: { podeEditar: boolean }) {
         Cada assunto vira uma linha do menu no WhatsApp: o rótulo é o título (até {LIMITE_ROTULO_ASSUNTO} caracteres) e a descrição, a linha de baixo.
       </p>
       {!loading && assuntos.length === 0 ? (
-        <p className="py-10 text-center text-sm text-muted-foreground">Os assuntos aparecem quando a portaria for configurada.</p>
+        <p className="py-10 text-center text-sm text-muted-foreground">Os assuntos aparecem quando a triagem for configurada.</p>
       ) : (
         <div className="overflow-x-auto">
           <Table>
@@ -197,7 +197,7 @@ function EditarAssuntoDialog({
         ativo,
         esperadoAtualizadoEm: assunto.atualizadoEm ?? null,
       });
-      notificacao.success("Portaria", `Assunto "${rotuloLimpo}" salvo.`, "Salvar assunto");
+      notificacao.success("Triagem WhatsApp", `Assunto "${rotuloLimpo}" salvo.`, "Salvar assunto");
       onFechar();
     } catch (cause) {
       setErro(cause instanceof Error ? cause.message : String(cause));

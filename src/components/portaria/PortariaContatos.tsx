@@ -28,7 +28,7 @@ export function PortariaContatos({ podeExcluir, pedirLiberacao }: { podeExcluir:
     try {
       await carregarMais();
     } catch (cause) {
-      notificacao.error("Portaria", "Carregar mais contatos", cause);
+      notificacao.error("Triagem WhatsApp", "Carregar mais contatos", cause);
     }
   }
 
@@ -41,9 +41,9 @@ export function PortariaContatos({ podeExcluir, pedirLiberacao }: { podeExcluir:
     setExcluindo(null);
     try {
       await excluir(contato.id);
-      notificacao.success("Portaria", "Contato excluído da portaria.", "Excluir contato (LGPD)");
+      notificacao.success("Triagem WhatsApp", "Contato excluído da triagem.", "Excluir contato (LGPD)");
     } catch (cause) {
-      notificacao.error("Portaria", "Excluir contato (LGPD)", cause);
+      notificacao.error("Triagem WhatsApp", "Excluir contato (LGPD)", cause);
     }
   }
 
@@ -66,11 +66,11 @@ export function PortariaContatos({ podeExcluir, pedirLiberacao }: { podeExcluir:
         <SkeletonLista itens={4} />
       ) : contatos.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          {buscaAplicada.trim() ? `Nenhum contato para "${buscaAplicada.trim()}".` : "Nenhum contato salvo pela portaria."}
+          {buscaAplicada.trim() ? `Nenhum contato para "${buscaAplicada.trim()}".` : "Nenhum contato salvo pela triagem."}
         </p>
       ) : (
         <div className="space-y-3">
-          <ul className="divide-y rounded-xl border" aria-label="Contatos da portaria">
+          <ul className="divide-y rounded-xl border" aria-label="Contatos da triagem">
             {contatos.map((contato) => {
               const empresa = contato.razaoSocial ?? contato.nomeFantasia ?? contato.nomeContato ?? "Sem identificação";
               return (
@@ -113,7 +113,7 @@ export function PortariaContatos({ podeExcluir, pedirLiberacao }: { podeExcluir:
       <ConfirmDialog
         open={excluindo !== null}
         onOpenChange={(aberto) => { if (!aberto) setExcluindo(null); }}
-        title="Excluir este contato da portaria?"
+        title="Excluir este contato da triagem?"
         description={excluindo
           ? `${excluindo.razaoSocial ?? excluindo.nomeContato ?? "Contato"}${excluindo.cnpj ? ` · ${formatarCnpj(excluindo.cnpj)}` : ""}\nUse a pedido do titular (LGPD). O cadastro do contato (nome, WhatsApp, CNPJ e marcações) é apagado e não dá para desfazer; os atendimentos já registrados ficam só com o número até o prazo de retenção.`
           : undefined}

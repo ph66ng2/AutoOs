@@ -166,7 +166,7 @@ export function PortariaConfiguracao({ podeEditar }: { podeEditar: boolean }) {
         // faz o backend recusar em vez de sobrescrever (ex.: religar uma portaria desligada).
         atualizadoEm: config?.atualizadoEm ?? null,
       });
-      notificacao.success("Portaria", "Configuração da portaria salva.", "Salvar configuração");
+      notificacao.success("Triagem WhatsApp", "Configuração da triagem salva.", "Salvar configuração");
     } catch (cause) {
       setErro(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -178,7 +178,7 @@ export function PortariaConfiguracao({ podeEditar }: { podeEditar: boolean }) {
   const situacao = !form.ativa ? "Desligada" : form.modoObservacao ? "Em observação" : "Respondendo clientes";
 
   return (
-    <form onSubmit={(evento) => void enviar(evento)} className="space-y-6" aria-label="Configuração da portaria">
+    <form onSubmit={(evento) => void enviar(evento)} className="space-y-6" aria-label="Configuração da triagem WhatsApp">
       <fieldset disabled={travado} className="space-y-6">
         <section className="space-y-3 rounded-xl border p-4">
           <div className="flex items-center justify-between gap-3">
@@ -186,9 +186,9 @@ export function PortariaConfiguracao({ podeEditar }: { podeEditar: boolean }) {
             <span className="text-sm font-semibold text-muted-foreground" aria-live="polite">{situacao}</span>
           </div>
           <div className="flex items-start gap-3">
-            <Switch id="portaria-ativa" label="Portaria ativa" checked={form.ativa} disabled={travado} onCheckedChange={(v) => mudar("ativa", v)} />
+            <Switch id="portaria-ativa" label="Triagem ativa" checked={form.ativa} disabled={travado} onCheckedChange={(v) => mudar("ativa", v)} />
             <div>
-              <Label htmlFor="portaria-ativa">Portaria ativa</Label>
+              <Label htmlFor="portaria-ativa">Triagem ativa</Label>
               <p className="text-sm text-muted-foreground">Desligada, o bot só registra as conversas e nunca responde.</p>
             </div>
           </div>
