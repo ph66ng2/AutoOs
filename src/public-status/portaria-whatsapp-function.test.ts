@@ -34,8 +34,9 @@ function fetchMock(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
   outbound.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null, headers: new Headers(init?.headers) });
   return Promise.resolve(reply(url));
 }
-async function run(options: { token?: string; fetcher?: typeof fetch; body?: any } = {}) {
+async function run(options: { token?: string | null; processor?: string; fetcher?: typeof fetch; body?: any } = {}) {
   const headers = new Headers({ "content-type": "application/json" }); if (options.token !== null) headers.set("authorization", `Bearer ${options.token ?? SECRET}`);
+  if (options.processor !== undefined) headers.set("x-processador-secret", options.processor);
   const req = new Request("https://edge.example/portaria-whatsapp", { method: "POST", headers, body: JSON.stringify(options.body ?? {}) });
   const response = await handlePortariaRequest(req, (name) => envData[name], options.fetcher ?? (fetchMock as typeof fetch)); return { response, body: await response.json() };
 }
@@ -47,6 +48,19 @@ describe("portaria-whatsapp", () => {
     expect((await run({ token: "x" })).response.status).toBe(401);
     delete envData.PORTARIA_CRON_SECRET; delete envData.SUPABASE_SERVICE_ROLE_KEY;
     expect((await run()).response.status).toBe(503);
+  });
+  it("aceita x-processador-secret igual ao ENVIO_WHATSAPP_PROCESSOR_SECRET com 32+ caracteres", async () => {
+    const PROC = "processador-secret-de-teste-0123456789";
+    envData.ENVIO_WHATSAPP_PROCESSOR_SECRET = PROC;
+    expect((await run({ token: null, processor: PROC })).response.status).toBe(200);
+    expect((await run({ token: null, processor: "errado" })).response.status).toBe(401);
+    expect((await run({ token: null })).response.status).toBe(401);
+    expect((await run({ token: SECRET })).response.status).toBe(200);
+    envData.ENVIO_WHATSAPP_PROCESSOR_SECRET = "curto-demais";
+    expect((await run({ token: null, processor: "curto-demais" })).response.status).toBe(401);
+    delete envData.PORTARIA_CRON_SECRET; delete envData.SUPABASE_SERVICE_ROLE_KEY; delete envData.ENVIO_WHATSAPP_PROCESSOR_SECRET;
+    expect((await run({ token: null, processor: PROC })).response.status).toBe(503);
+    delete envData.ENVIO_WHATSAPP_PROCESSOR_SECRET;
   });
   it("expira no início, limita reserva e só limpa retenção quando solicitado", async () => {
     await run({ body: { limite: 90 } });
