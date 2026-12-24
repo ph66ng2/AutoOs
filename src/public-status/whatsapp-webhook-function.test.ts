@@ -573,3 +573,81 @@ describe("whatsapp-webhook: Portaria Digital", () => {
     expect(lookups).toEqual([]);
   });
 });
+
+describe("whatsapp-webhook: disparo imediato do motor da Portaria", () => {
+  const PROCESSOR = "segredo-processador-de-teste-0123456789abcdef";
+  let motor: Array<{ url: string; headers: Headers; body: string }>;
+  let motorResposta: () => Promise<Response>;
+  let fetchBanco: typeof fetch;
+
+  beforeEach(() => {
+    numerosDaPortaria = new Set([PORTARIA_ID]);
+    rpcReply = () => json([{ resultado: "REGISTRADA", sessao_id: 1, acao: "MENU_ASSUNTO" }]);
+    environment.ENVIO_WHATSAPP_PROCESSOR_SECRET = PROCESSOR;
+    motor = [];
+    motorResposta = async () => json({ enviadas: 1 });
+    fetchBanco = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === "/functions/v1/portaria-whatsapp") {
+        motor.push({ url: url.href, headers: new Headers(init?.headers), body: String(init?.body) });
+        return motorResposta();
+      }
+      return fetchBanco(input, init);
+    }));
+  });
+
+  const esperarMotor = async () => { for (let i = 0; i < 20 && motor.length === 0; i++) await new Promise((r) => setTimeout(r, 5)); };
+
+  it("depois de gravar mensagem da portaria, chama portaria-whatsapp com o segredo do processador", async () => {
+    const { response } = await post(envelopePortaria("messages", textMessage()));
+    expect(response.status).toBe(200);
+    await esperarMotor();
+    expect(motor).toHaveLength(1);
+    expect(motor[0].url).toBe(`${SUPABASE_URL}/functions/v1/portaria-whatsapp`);
+    expect(motor[0].headers.get("x-processador-secret")).toBe(PROCESSOR);
+    expect(motor[0].body).toBe("{}");
+  });
+
+  it("sem segredo do processador, usa a chave de serviço no Authorization", async () => {
+    environment.ENVIO_WHATSAPP_PROCESSOR_SECRET = undefined;
+    environment.SUPABASE_SERVICE_ROLE_KEY = "chave-servico-de-teste";
+    await post(envelopePortaria("messages", textMessage()));
+    await esperarMotor();
+    expect(motor).toHaveLength(1);
+    expect(motor[0].headers.get("authorization")).toBe("Bearer chave-servico-de-teste");
+  });
+
+  it("não dispara o motor para número que não é da portaria nem só com status", async () => {
+    await post(envelope(textMessage()));
+    numerosDaPortaria = new Set([PORTARIA_ID]);
+    await post(envelopePortaria("messages", { statuses: [{ id: "wamid.OUT1", status: "read", timestamp: "1767000000" }] }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(motor).toHaveLength(0);
+  });
+
+  it("falha ou demora do motor não muda o 200 para a Meta", async () => {
+    motorResposta = async () => { throw new Error("motor fora"); };
+    expect((await post(envelopePortaria("messages", textMessage()))).response.status).toBe(200);
+    await esperarMotor();
+    motor = [];
+    motorResposta = () => new Promise(() => undefined);
+    const inicio = Date.now();
+    expect((await post(envelopePortaria("messages", textMessage({ id: "wamid.IN2" })))).response.status).toBe(200);
+    expect(Date.now() - inicio).toBeLessThan(2_500);
+  });
+
+  it("com EdgeRuntime.waitUntil, responde sem esperar o motor", async () => {
+    const pendentes: Promise<unknown>[] = [];
+    (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime = { waitUntil: (p: Promise<unknown>) => { pendentes.push(p); } };
+    try {
+      motorResposta = () => new Promise(() => undefined);
+      expect((await post(envelopePortaria("messages", textMessage()))).response.status).toBe(200);
+      expect(pendentes).toHaveLength(1);
+      await esperarMotor();
+      expect(motor).toHaveLength(1);
+    } finally {
+      delete (globalThis as { EdgeRuntime?: unknown }).EdgeRuntime;
+    }
+  });
+});
