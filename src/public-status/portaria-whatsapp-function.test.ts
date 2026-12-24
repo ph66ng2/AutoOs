@@ -135,12 +135,24 @@ describe("portaria-whatsapp", () => {
     expect(outbound[0].body).toMatchObject({ recipient: "BR.ABC123" }); expect(outbound[0].body.to).toBeUndefined();
     expect(concluded()[0].p_estado).toBe("ENVIADA");
   });
-  it("saudação usa a identidade da empresa configurada, sem marca fixa", async () => {
-    actions = [action("SAUDACAO_FLOW", { empresa_nome: "Empresa Teste" })]; await run();
-    expect(outbound[0].body.interactive.body.text).toContain("a Empresa Teste");
-    outbound = []; actions = [action("SAUDACAO_FLOW")]; await run();
-    expect(outbound[0].body.interactive.body.text).not.toMatch(/BMI/i);
+  it("saudação apresenta o BMIBOT com boas-vindas à BMI, sem usar o nome interno da empresa", async () => {
+    actions = [action("SAUDACAO_FLOW", { empresa_nome: "AutoOS" })]; await run();
+    expect(outbound[0].body.interactive.body.text).toBe("Olá! Bem-vindo(a) à BMI. Eu sou o BMIBOT, nosso assistente de atendimento. Para direcionar a sua solicitação, pedimos que preencha uma breve identificação pelo botão abaixo.");
+    expect(outbound[0].body.interactive.body.text).not.toContain("AutoOS");
     expect(outbound[0].body.interactive.body.text).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+  it("menu de assuntos traz a introdução do BMIBOT, com o primeiro nome quando o cliente é reconhecido", async () => {
+    const assuntos = [{ id: "assunto:tecnico", titulo: "Suporte técnico" }];
+    actions = [action("MENU_ASSUNTO", { assuntos, reconhecido: true, nome: "Maria Souza" })]; await run();
+    expect(outbound[0].body.interactive.body.text).toBe("Olá, Maria! Bem-vindo(a) à BMI. Eu sou o BMIBOT, nosso assistente de atendimento.\n\nEscolha um dos assuntos abaixo para seguirmos com o seu atendimento:");
+    outbound = []; actions = [action("MENU_ASSUNTO", { assuntos, reconhecido: false })]; await run();
+    expect(outbound[0].body.interactive.body.text).toBe("Olá! Bem-vindo(a) à BMI. Eu sou o BMIBOT, nosso assistente de atendimento.\n\nEscolha um dos assuntos abaixo para seguirmos com o seu atendimento:");
+    for (const o of outbound) expect(o.body.interactive.body.text.length).toBeLessThanOrEqual(1024);
+  });
+  it("repetição do menu pede a escolha sem repetir a apresentação", async () => {
+    actions = [action("REPETIR_MENU", { assuntos: [{ id: "assunto:tecnico", titulo: "Suporte técnico" }] })]; await run();
+    expect(outbound[0].body.interactive.body.text).toBe("Não consegui identificar o assunto.\n\nEscolha um dos assuntos abaixo na lista para seguirmos com o seu atendimento:");
+    expect(outbound[0].body.interactive.type).toBe("list");
   });
   it("confirmação mostra o WhatsApp salvo no formulário", async () => {
     actions = [action("CONFIRMAR_EMPRESA", { nome_contato: "Ana", whatsapp_contato: "5571988887777" })]; await run();

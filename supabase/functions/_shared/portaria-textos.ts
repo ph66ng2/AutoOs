@@ -42,12 +42,30 @@ export function buildPortariaContactMessage(a: Action): Record<string, unknown> 
   };
 }
 
+/** Primeiro nome para a saudação, limitado para caber no corpo da mensagem interativa (1024 caracteres). */
+function primeiroNome(v: unknown): string {
+  const nome = s(v).split(/\s+/)[0] ?? "";
+  return nome.length <= 40 ? nome : "";
+}
+
+/**
+ * Introdução do BMIBOT no card de assuntos. MENU_ASSUNTO chega tanto para cliente reconhecido
+ * (payload com nome) quanto depois do formulário/confirmação (sem nome). REPETIR_MENU não repete a apresentação.
+ */
+export function textoMenuAssunto(tipo: string, p: Record<string, unknown>): string {
+  if (tipo === "REPETIR_MENU") {
+    return "Não consegui identificar o assunto.\n\nEscolha um dos assuntos abaixo na lista para seguirmos com o seu atendimento:";
+  }
+  const nome = primeiroNome(p.nome ?? p.nome_contato);
+  const ola = nome ? "Olá, " + nome + "!" : "Olá!";
+  return ola + " Bem-vindo(a) à BMI. Eu sou o BMIBOT, nosso assistente de atendimento.\n\nEscolha um dos assuntos abaixo para seguirmos com o seu atendimento:";
+}
+
 export function buildPortariaMessage(a: Action): Record<string, unknown> {
   const p = a.payload ?? {};
   const common = { messaging_product: "whatsapp", ...(a.destino ? { to: a.destino } : { recipient: a.wa_user_id }) };
-  const empresa = s(p.empresa_nome);
   if (["SAUDACAO_FLOW", "REENVIAR_FLOW"].includes(a.tipo)) return {
-    ...common, type: "interactive", interactive: { type: "flow", body: { text: `Olá! Você está falando com ${empresa ? `a ${empresa}` : "o nosso atendimento"}. Seu atendimento será realizado por um de nossos atendentes. Para direcionar a sua solicitação, pedimos que preencha uma breve identificação pelo botão abaixo.` }, action: { name: "flow", parameters: { flow_message_version: "3", flow_id: a.flow_id, flow_token: a.flow_token, flow_cta: "Preencher identificação", flow_action: "navigate", flow_action_payload: { screen: "EMPRESA", data: a.destino ? { whatsapp_padrao: a.destino } : {} } } } },
+    ...common, type: "interactive", interactive: { type: "flow", body: { text: `Olá! Bem-vindo(a) à BMI. Eu sou o BMIBOT, nosso assistente de atendimento. Para direcionar a sua solicitação, pedimos que preencha uma breve identificação pelo botão abaixo.` }, action: { name: "flow", parameters: { flow_message_version: "3", flow_id: a.flow_id, flow_token: a.flow_token, flow_cta: "Preencher identificação", flow_action: "navigate", flow_action_payload: { screen: "EMPRESA", data: a.destino ? { whatsapp_padrao: a.destino } : {} } } } },
   };
   if (a.tipo === "LEMBRETE") {
     const body = "Para agilizar o seu atendimento, pedimos que preencha uma breve identificação pelo botão abaixo. Se preferir, aguarde: um de nossos atendentes responderá assim que possível.";
@@ -65,7 +83,7 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
   }
   if (["MENU_ASSUNTO", "REPETIR_MENU"].includes(a.tipo)) {
     const rows = (Array.isArray(p.assuntos) ? p.assuntos : []).slice(0, 10).map((x: any) => ({ id: s(x.id).slice(0, 200), title: s(x.titulo ?? x.rotulo).slice(0, 24), ...(s(x.descricao) ? { description: s(x.descricao).slice(0, 72) } : {}) }));
-    return { ...common, type: "interactive", interactive: { type: "list", body: { text: "Sobre qual assunto deseja falar?" }, action: { button: "Escolher assunto", sections: [{ title: "Assuntos", rows }] } } };
+    return { ...common, type: "interactive", interactive: { type: "list", body: { text: textoMenuAssunto(a.tipo, p) }, action: { button: "Escolher assunto", sections: [{ title: "Assuntos", rows }] } } };
   }
   const situation = s(p.horario ?? p.situacao_horario);
   const abertura = s(p.abertura_hoje);

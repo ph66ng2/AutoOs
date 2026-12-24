@@ -281,6 +281,7 @@ async function processChange(
   context: Context,
   ehPortaria: NumeroDaPortaria,
   ehContextoBmibot: VerificadorContextoBmibot,
+  portaria: { processada: boolean },
 ): Promise<boolean> {
   const phoneNumberId = str(value.metadata?.phone_number_id, 40);
   if (!phoneNumberId || !/^\d+$/.test(phoneNumberId)) return true;
@@ -341,8 +342,57 @@ async function processChange(
     if (!(await processarMensagemDaPortaria(message as Record<string, unknown>, (value as PortariaValue).contacts, phoneNumberId, rpc))) {
       return false;
     }
+    portaria.processada = true;
   }
   return true;
+}
+
+const MOTOR_TIMEOUT_MS = 15_000;
+const MOTOR_ESPERA_FALLBACK_MS = 1_500;
+
+/**
+ * Dispara o motor da Portaria (portaria-whatsapp) logo depois que o webhook grava uma mensagem da portaria,
+ * sem esperar o próximo minuto do pg_cron (que continua como rede de segurança).
+ * Usa o segredo do processador central (x-processador-secret), o mesmo aceito pelo motor; sem ele,
+ * usa a chave de serviço no Authorization. Qualquer falha aqui é só registrada: nunca muda a resposta à Meta.
+ */
+async function dispararMotorDaPortaria(supabaseUrl: string, serverKey: string): Promise<void> {
+  const processor = Deno.env.get("ENVIO_WHATSAPP_PROCESSOR_SECRET");
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (processor && processor.length >= 32) {
+    headers.set("x-processador-secret", processor);
+  } else {
+    const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || serverKey;
+    headers.set("Authorization", "Bearer " + service);
+    headers.set("apikey", service);
+  }
+  try {
+    const response = await fetch(supabaseUrl.replace(/\/+$/, "") + "/functions/v1/portaria-whatsapp", {
+      method: "POST",
+      headers,
+      body: "{}",
+      signal: AbortSignal.timeout(MOTOR_TIMEOUT_MS),
+    });
+    if (!response.ok) console.error("whatsapp_webhook_portaria_motor_status", response.status);
+    await response.body?.cancel().catch(() => undefined);
+  } catch {
+    console.error("whatsapp_webhook_portaria_motor_falhou");
+  }
+}
+
+/** Não segura a resposta à Meta: com EdgeRuntime.waitUntil o disparo segue após o 200; sem ele, espera no máximo 1,5 s. */
+async function agendarMotorDaPortaria(supabaseUrl: string, serverKey: string): Promise<void> {
+  const tarefa = dispararMotorDaPortaria(supabaseUrl, serverKey);
+  const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }).EdgeRuntime;
+  if (typeof runtime?.waitUntil === "function") {
+    try {
+      runtime.waitUntil(tarefa);
+      return;
+    } catch {
+      // Sem suporte: cai na espera curta abaixo.
+    }
+  }
+  await Promise.race([tarefa, new Promise<void>((resolve) => setTimeout(resolve, MOTOR_ESPERA_FALLBACK_MS))]);
 }
 
 async function handleVerification(request: Request): Promise<Response> {
@@ -399,13 +449,14 @@ async function handleEvent(request: Request): Promise<Response> {
   const rpc = (name: string, args: Record<string, unknown>) => callRpc(context, name, args);
   const ehPortaria = criarResolvedorDePortaria(rpc);
   const ehContextoBmibot = criarVerificadorContextoBmibot(rpc);
+  const portaria = { processada: false };
   for (const entry of payload.entry) {
     for (const change of entry?.changes ?? []) {
       if (!change?.value) continue;
       let gravou = true;
       switch (change.field) {
         case "messages":
-          gravou = await processChange(change.value, context, ehPortaria, ehContextoBmibot);
+          gravou = await processChange(change.value, context, ehPortaria, ehContextoBmibot, portaria);
           break;
         case "smb_message_echoes": {
           // Só número da portaria; qualquer outro é ignorado sem erro.
@@ -424,9 +475,14 @@ async function handleEvent(request: Request): Promise<Response> {
           break;
       }
       // Falha ao gravar: 503 para a Meta reenviar; o que já foi gravado é deduplicado.
-      if (!gravou) return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
+      if (!gravou) {
+        // O que já foi gravado pode ter enfileirado resposta: dispara o motor antes de pedir o reenvio.
+        if (portaria.processada) await agendarMotorDaPortaria(supabaseUrl, serverKey);
+        return jsonResponse({ erro: "Serviço temporariamente indisponível." }, 503);
+      }
     }
   }
+  if (portaria.processada) await agendarMotorDaPortaria(supabaseUrl, serverKey);
   return jsonResponse({ ok: true }, 200);
 }
 
