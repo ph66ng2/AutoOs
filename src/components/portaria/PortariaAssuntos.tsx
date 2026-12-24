@@ -244,7 +244,7 @@ function EditarAssuntoDialog({
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            Quando preenchido, o BMIBOT envia o cartão de contato nativo e o link wa.me com o protocolo para esse WhatsApp.
+            Quando preenchido, o BMIBOT envia o link wa.me com o protocolo para esse WhatsApp.
           </p>
           <div className="flex items-end gap-4">
             <div className="w-24 space-y-2">

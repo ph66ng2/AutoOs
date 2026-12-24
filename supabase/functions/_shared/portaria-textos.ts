@@ -20,28 +20,6 @@ export function buildWaMeLink(
   return `https://wa.me/${telefone}?text=${encodeURIComponent(`${partes.join(", ")}.` )}`;
 }
 
-/** Cartão de contato nativo (WhatsApp Cloud API type: "contacts") enviado após a PASSAGEM quando o assunto tem WhatsApp configurado. */
-export function buildPortariaContactMessage(a: Action): Record<string, unknown> | null {
-  if (a.tipo !== "CARTAO_CONTATO") return null;
-  const p = a.payload ?? {};
-  const telefone = normalizarTelefoneEncaminhamento(p.whatsapp_encaminhamento_telefone);
-  if (!telefone) return null;
-  const fallbackResp = Array.isArray(p.responsaveis) ? s(p.responsaveis[0]) : s(p.responsaveis);
-  const nome = s(p.whatsapp_encaminhamento_nome) || fallbackResp || "Atendimento";
-  const firstName = nome.split(/\s+/)[0] || nome;
-  const common = { messaging_product: "whatsapp", ...(a.destino ? { to: a.destino } : { recipient: a.wa_user_id }) };
-  return {
-    ...common,
-    type: "contacts",
-    contacts: [
-      {
-        name: { formatted_name: nome, first_name: firstName },
-        phones: [{ phone: `+${telefone}`, wa_id: telefone, type: "WORK" }],
-      },
-    ],
-  };
-}
-
 /** Primeiro nome para a saudação, limitado para caber no corpo da mensagem interativa (1024 caracteres). */
 function primeiroNome(v: unknown): string {
   const nome = s(v).split(/\s+/)[0] ?? "";
@@ -153,7 +131,7 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
         empresaNome: s(p.cliente_empresa_nome) || s(p.razao_social),
         nomeContato,
       });
-      body += `\n\nPara falar direto com ${nomeDestino}, toque no link abaixo ou no cartão de contato a seguir:\n${waLink}`;
+      body += `\n\nPara falar direto com ${nomeDestino}, toque no link abaixo:\n${waLink}`;
     }
   } else {
     body = agenda

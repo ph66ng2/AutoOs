@@ -213,7 +213,7 @@ describe("portaria-whatsapp", () => {
     const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("/rpc/")) return fetchMock(input, init); if (sent++ === 0) return new Response("bad", { status: 400 }); throw new DOMException("timeout", "TimeoutError"); };
     const { body } = await run({ fetcher: f }); expect(body).toMatchObject({ falhas: 1, incertas: 1 }); expect(concluded().map((x) => x.p_estado)).toEqual(["FALHOU", "INCERTA"]);
   });
-  it("PASSAGEM com WhatsApp de encaminhamento envia só o texto com protocolo + link wa.me; o cartão sai depois, como ação própria", async () => {
+  it("PASSAGEM com WhatsApp de encaminhamento envia só o texto com protocolo + link wa.me; sem cartão de contato", async () => {
     actions = [action("PASSAGEM", {
       protocolo: "PT-261222-042",
       nome_contato: "Maria",
@@ -231,6 +231,8 @@ describe("portaria-whatsapp", () => {
     expect(outbound[0].body.type).toBe("text");
     expect(outbound[0].body.text.body).toContain("PT-261222-042");
     expect(outbound[0].body.text.body).toContain("https://wa.me/5571984214556?text=");
+    expect(outbound[0].body.text.body).toContain("toque no link abaixo:");
+    expect(outbound[0].body.text.body).not.toContain("cartão");
     const decoded = decodeURIComponent(outbound[0].body.text.body.split("?text=")[1]);
     expect(decoded).toContain("Aline BMI");
     expect(decoded).toContain("PT-261222-042");
@@ -239,26 +241,25 @@ describe("portaria-whatsapp", () => {
     expect(concluded()[0].p_wamids_extras).toBeUndefined();
   });
 
-  it("CARTAO_CONTATO reservado envia o cartão de contato nativo e grava o próprio wamid", async () => {
+  it("CARTAO_CONTATO reservado não envia o cartão de contato e encerra a ação sem chamar o provedor", async () => {
     actions = [{ ...action("CARTAO_CONTATO", {
       responsaveis: ["Aline"],
       whatsapp_encaminhamento_nome: "Aline BMI",
       whatsapp_encaminhamento_telefone: "5571984214556",
     }), acao_id: 6 }];
-    reply = (url) => url.includes("graph.facebook.com") ? json({ messages: [{ id: "wamid.cartao" }] }) : json({});
     const { body } = await run();
-    expect(body).toMatchObject({ processadas: 1, enviadas: 1, falhas: 0 });
-    expect(outbound).toHaveLength(1);
-    expect(outbound[0].body).toEqual({
-      messaging_product: "whatsapp",
-      to: "5571999990000",
-      type: "contacts",
-      contacts: [{
-        name: { formatted_name: "Aline BMI", first_name: "Aline" },
-        phones: [{ phone: "+5571984214556", wa_id: "5571984214556", type: "WORK" }],
-      }],
-    });
-    expect(concluded()).toEqual([{ p_acao: 6, p_estado: "ENVIADA", p_wamid: "wamid.cartao", p_erro: null }]);
+    expect(body).toMatchObject({ processadas: 1, enviadas: 0, falhas: 0, incertas: 0 });
+    expect(outbound).toHaveLength(0);
+    expect(concluded()).toEqual([{ p_acao: 6, p_estado: "FALHOU", p_wamid: null, p_erro: "Cartão de contato desativado: o encaminhamento usa apenas o link wa.me." }]);
+  });
+
+  it("CARTAO_CONTATO é encerrado sem envio mesmo sem token de WhatsApp configurado", async () => {
+    Object.assign(envData, { WHATSAPP_PORTARIA_ACCESS_TOKEN: "", WHATSAPP_ACCESS_TOKEN: "" });
+    actions = [{ ...action("CARTAO_CONTATO", { whatsapp_encaminhamento_telefone: "5571984214556" }), acao_id: 7 }];
+    const { body } = await run();
+    expect(body).toMatchObject({ processadas: 1, falhas: 0 });
+    expect(outbound).toHaveLength(0);
+    expect(concluded()[0]).toMatchObject({ p_acao: 7, p_estado: "FALHOU" });
   });
 
   it("equipe assume durante o envio da PASSAGEM: o cartão não é reservado e não sai", async () => {
@@ -335,7 +336,7 @@ describe("portaria-whatsapp", () => {
 
   it("sem token dedicado, envia com o token da empresa em WHATSAPP_TOKENS (mesmo formato do envio-whatsapp)", async () => {
     Object.assign(envData, { WHATSAPP_PORTARIA_ACCESS_TOKEN: "", WHATSAPP_ACCESS_TOKEN: "", WHATSAPP_TOKENS: JSON.stringify({ "1": "tok-empresa-1", "2": "tok-empresa-2" }) });
-    actions = [{ ...action("MENU_ASSUNTO"), empresa_id: 1 }, { ...action("CARTAO_CONTATO", { responsaveis: ["Aline"], whatsapp_encaminhamento_nome: "Aline BMI", whatsapp_encaminhamento_telefone: "5571984214556" }), empresa_id: 1 }];
+    actions = [{ ...action("MENU_ASSUNTO"), empresa_id: 1 }, { ...action("PASSAGEM", { protocolo: "PT-261222-047", nome_contato: "Maria", responsaveis: ["Aline"], whatsapp_encaminhamento_nome: "Aline BMI", whatsapp_encaminhamento_telefone: "5571984214556", horario: "DENTRO" }), empresa_id: 1 }];
     const { body } = await run();
     expect(body.enviadas).toBe(2);
     expect(outbound.map((o) => o.headers.get("authorization"))).toEqual(["Bearer tok-empresa-1", "Bearer tok-empresa-1"]);

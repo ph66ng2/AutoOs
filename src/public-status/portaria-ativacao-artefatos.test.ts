@@ -70,7 +70,8 @@ describe("ativação direta no BMIBOT (sem Embedded Signup v4)", () => {
     const docs = ler("docs/PORTARIA_DIGITAL_ATIVACAO.md");
     expect(docs).toContain("envio_whatsapp_config_empresa.cloud_phone_number_id");
     expect(docs).toContain("sem coexistência");
-    expect(docs).toContain("cartão de contato nativo");
+    expect(docs).toContain("sem cartão de contato");
+    expect(docs).not.toContain("cartão de contato nativo");
   });
 });
 

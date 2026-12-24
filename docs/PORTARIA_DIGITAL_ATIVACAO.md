@@ -35,10 +35,10 @@ Cada passo só começa depois do anterior.
    ```
 
    O script apenas inscreve o app na WABA; não configura nem verifica os campos no app. Confirme ambos os níveis no painel. O token fica apenas no ambiente e nunca é impresso. `history` e `smb_app_state_sync` ficam de fora: a portaria não guarda conteúdo de mensagem nem contatos, e o webhook os descartaria com 200 de qualquer forma.
-6. **Configurar a portaria no AutoOS** (Portaria > Configuração): informe o mesmo `phone_number_id` já configurado no BMIBOT (`envio_whatsapp_config_empresa.cloud_phone_number_id`), o `waba_id` e o `flow_id` publicado no passo 4. Revise os números de encaminhamento na aba **Assuntos e responsáveis** (cartão de contato nativo + link `wa.me` com protocolo). Continue com `ativa = false`.
+6. **Configurar a portaria no AutoOS** (Portaria > Configuração): informe o mesmo `phone_number_id` já configurado no BMIBOT (`envio_whatsapp_config_empresa.cloud_phone_number_id`), o `waba_id` e o `flow_id` publicado no passo 4. Revise os números de encaminhamento na aba **Assuntos e responsáveis** (link `wa.me` com protocolo). Continue com `ativa = false`.
 7. **Modo observação.** Ligue `ativa = true` mantendo `modo_observacao = true` para validar sem responder ninguém. Confira: respostas citando aviso de OS continuam entrando na OS do BMIBOT, status de entrega do BMIBOT seguem normais e mensagens gerais criam sessões na Portaria.
 8. **Agendamento** (veja abaixo) já configurado e funcionando antes de sair da observação.
-9. **Ativar de verdade:** `modo_observacao = false`, com o ok do Paulo. Acompanhe as primeiras horas e valide o recebimento do protocolo + link `wa.me` + cartão de contato nativo.
+9. **Ativar de verdade:** `modo_observacao = false`, com o ok do Paulo. Acompanhe as primeiras horas e valide o recebimento do protocolo + link `wa.me` (sem cartão de contato).
 
 ## Agendamento sugerido
 
