@@ -23,6 +23,15 @@ async function equalSecret(a: string | null, b: string): Promise<boolean> {
 function headers(key: string) { const h = new Headers({ apikey: key, "content-type": "application/json" }); if (key.startsWith("eyJ")) h.set("authorization", `Bearer ${key}`); return h; }
 function idFrom(data: any): string | null { const id = data?.messages?.[0]?.id; return typeof id === "string" ? id.slice(0, 200) : null; }
 
+// Mesmo formato do envio-whatsapp: WHATSAPP_TOKENS é um JSON { "<empresa_id>": "<token>" }.
+function loadProviderTokens(env: Env): Record<string, string> {
+  try {
+    const parsed = JSON.parse(env("WHATSAPP_TOKENS") ?? "{}") as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string" && e[1].length > 0));
+  } catch { return {}; }
+}
+
 export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno.env.get(n), fetcher: typeof fetch = fetch): Promise<Response> {
   const secret = env("PORTARIA_CRON_SECRET"), service = env("SUPABASE_SERVICE_ROLE_KEY");
   // Reaproveita o segredo do processador central (mesmo padrão do job pg_cron envio-whatsapp), só se tiver 32+ caracteres.
@@ -49,7 +58,10 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
   let retention: any = null;
   if (body.limpar_retencao === true) { const r = await rpc("portaria_limpar_retencao", {}); if (!r.ok) return json({ error: "retencao_indisponivel" }, 503); retention = r.data; }
   const result = { expiradas: Number(expired.data?.[0]?.expiradas ?? 0), abandonos: Number(expired.data?.[0]?.abandonos ?? 0), processadas: 0, enviadas: 0, falhas: 0, incertas: 0, ...(retention ? { retencao: retention } : {}) };
-  const access = env("WHATSAPP_PORTARIA_ACCESS_TOKEN") || env("WHATSAPP_ACCESS_TOKEN");
+  // Token dedicado tem prioridade; sem ele, usa o token do BMIBOT já salvo em WHATSAPP_TOKENS (por empresa).
+  const dedicatedAccess = env("WHATSAPP_PORTARIA_ACCESS_TOKEN") || env("WHATSAPP_ACCESS_TOKEN");
+  const providerTokens = dedicatedAccess ? {} : loadProviderTokens(env);
+  const accessFor = (a: any): string | undefined => dedicatedAccess || (a?.empresa_id === null || a?.empresa_id === undefined ? undefined : providerTokens[String(a.empresa_id)]);
   // Uma reserva por ação, logo antes de processá-la: as checagens de silêncio do SQL rodam a cada envio
   // e nenhuma reserva fica parada esperando as anteriores do lote.
   for (let i = 0; i < limit; i++) {
@@ -76,7 +88,7 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       if (!registered.ok) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "O resultado da consulta de CNPJ não foi gravado." }); result.falhas++; continue; }
       await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "ENVIADA", p_wamid: null, p_erro: null }); result.enviadas++; continue;
     }
-    if (!access || !(action.destino || action.wa_user_id) || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
+    if (!accessFor(action) || !(action.destino || action.wa_user_id) || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
     // Cartão de contato enfileirado pela conclusão da PASSAGEM: a reserva já refez as checagens
     // de silêncio, então só chega aqui se a equipe não assumiu a conversa.
     if (action.tipo === "CARTAO_CONTATO") {
@@ -84,7 +96,7 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       if (!contactRequest) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Cartão de contato sem WhatsApp de encaminhamento válido." }); result.falhas++; continue; }
       const v = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
       try {
-        const res = await fetcher(`https://graph.facebook.com/${v}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(contactRequest), signal: AbortSignal.timeout(15_000) });
+        const res = await fetcher(`https://graph.facebook.com/${v}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${accessFor(action)}`, "content-type": "application/json" }, body: JSON.stringify(contactRequest), signal: AbortSignal.timeout(15_000) });
         const d = await res.json().catch(() => null); const id = res.ok ? idFrom(d) : null;
         const st = res.ok && id ? "ENVIADA" : res.ok ? "INCERTA" : "FALHOU";
         const ok = await concluirComRetry(rpc, { p_acao: action.acao_id, p_estado: st, p_wamid: id, p_erro: st === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${res.status}).` });
@@ -97,7 +109,7 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
     const request = buildPortariaMessage(action);
     const version = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
     try {
-      const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
+      const response = await fetcher(`https://graph.facebook.com/${version}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${accessFor(action)}`, "content-type": "application/json" }, body: JSON.stringify(request), signal: AbortSignal.timeout(15_000) });
       const data = await response.json().catch(() => null); const wamid = response.ok ? idFrom(data) : null;
       const state = response.ok && wamid ? "ENVIADA" : response.ok ? "INCERTA" : "FALHOU";
       const concluirArgs: Record<string, unknown> = {
