@@ -320,4 +320,32 @@ describe("portaria-whatsapp", () => {
   it("não inclui número, token ou payload sensível no resumo", async () => {
     actions = [action("LEMBRETE")]; const { body } = await run(); const text = JSON.stringify(body); expect(text).not.toContain("5571999990000"); expect(text).not.toContain("wa-secret-token"); expect(text).not.toContain("pt-token-secret");
   });
+
+  it("sem token dedicado, envia com o token da empresa em WHATSAPP_TOKENS (mesmo formato do envio-whatsapp)", async () => {
+    Object.assign(envData, { WHATSAPP_PORTARIA_ACCESS_TOKEN: "", WHATSAPP_ACCESS_TOKEN: "", WHATSAPP_TOKENS: JSON.stringify({ "1": "tok-empresa-1", "2": "tok-empresa-2" }) });
+    actions = [{ ...action("MENU_ASSUNTO"), empresa_id: 1 }, { ...action("CARTAO_CONTATO", { responsaveis: ["Aline"], whatsapp_encaminhamento_nome: "Aline BMI", whatsapp_encaminhamento_telefone: "5571984214556" }), empresa_id: 1 }];
+    const { body } = await run();
+    expect(body.enviadas).toBe(2);
+    expect(outbound.map((o) => o.headers.get("authorization"))).toEqual(["Bearer tok-empresa-1", "Bearer tok-empresa-1"]);
+    delete envData.WHATSAPP_TOKENS;
+  });
+  it("token dedicado continua tendo prioridade sobre WHATSAPP_TOKENS", async () => {
+    envData.WHATSAPP_TOKENS = JSON.stringify({ "1": "tok-empresa-1" });
+    actions = [{ ...action("MENU_ASSUNTO"), empresa_id: 1 }];
+    await run();
+    expect(outbound[0].headers.get("authorization")).toBe("Bearer wa-secret-token");
+    delete envData.WHATSAPP_TOKENS;
+  });
+  it("sem token para a empresa da ação, ou com WHATSAPP_TOKENS inválido, falha com configuração indisponível", async () => {
+    Object.assign(envData, { WHATSAPP_PORTARIA_ACCESS_TOKEN: "", WHATSAPP_ACCESS_TOKEN: "" });
+    for (const tokens of [JSON.stringify({ "2": "tok-empresa-2" }), "nao-e-json", "[]"]) {
+      envData.WHATSAPP_TOKENS = tokens;
+      actions = [{ ...action("MENU_ASSUNTO"), empresa_id: 1 }];
+      const { body } = await run();
+      expect(body.falhas).toBe(1);
+    }
+    expect(outbound).toHaveLength(0);
+    expect(concluded().every((c) => c.p_erro === "Configuração de envio indisponível.")).toBe(true);
+    delete envData.WHATSAPP_TOKENS;
+  });
 });
