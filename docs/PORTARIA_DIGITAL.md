@@ -32,6 +32,12 @@ Todas têm `empresa_id`, exceto `portaria_cnpj_cache`, que guarda dado público 
 | 6 | PROJETOS | Projetos (descrição: "RFID e coletor de dados") | Medeiros |
 | 7 | OUTRO | Outro assunto (triagem) | Aline |
 
+### Assunto EQUIPAMENTOS e fim do cartão de contato (0079, 24/12/2026)
+
+A migration `0079_portaria_menu_enxuto_sem_cartao` é genérica e não grava dados de nenhuma empresa: ela só passa a aceitar o código `EQUIPAMENTOS` em `chk_portaria_assuntos_codigo` e para de enfileirar o cartão de contato. O menu de cada empresa (rótulos, responsáveis, encaminhamento e assuntos ativos) é configurado pela própria empresa na tela Portaria > Assuntos.
+
+A mesma migration troca `portaria_concluir_acao` para não enfileirar mais `CARTAO_CONTATO` quando a `PASSAGEM` é concluída. O encaminhamento fica só com a mensagem de protocolo e o link `wa.me`. O tipo `CARTAO_CONTATO` continua válido nas constraints para ações antigas, e a Edge Function `portaria-whatsapp` encerra sem enviar qualquer `CARTAO_CONTATO` que ainda esteja na fila. Atenção: a 0074, se for reaplicada manualmente, recria `portaria_concluir_acao` com o enfileiramento antigo; nesse caso, reaplique a 0079 depois.
+
 O `rotulo` é o título da linha na lista interativa do WhatsApp, que a Meta limita a 24 caracteres (há um `CHECK` para isso). Por esse limite, "Projetos (RFID e coletor de dados)" ficou dividido em `rotulo` "Projetos" e `descricao` "RFID e coletor de dados" (a linha de baixo, até 72 caracteres). A semeadura usa `ON CONFLICT DO NOTHING`, então rodar de novo não desfaz o que a empresa editou.
 
 ## Estados

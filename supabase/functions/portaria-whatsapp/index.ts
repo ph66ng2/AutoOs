@@ -1,5 +1,5 @@
 import { consultarCnpj } from "../_shared/portaria-cnpj.ts";
-import { buildPortariaContactMessage, buildPortariaMessage } from "../_shared/portaria-textos.ts";
+import { buildPortariaMessage } from "../_shared/portaria-textos.ts";
 
 type Env = (name: string) => string | undefined;
 type Rpc = (name: string, args: Record<string, unknown>) => Promise<{ ok: boolean; data?: any }>;
@@ -88,24 +88,16 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       if (!registered.ok) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "O resultado da consulta de CNPJ não foi gravado." }); result.falhas++; continue; }
       await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "ENVIADA", p_wamid: null, p_erro: null }); result.enviadas++; continue;
     }
-    if (!accessFor(action) || !(action.destino || action.wa_user_id) || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
-    // Cartão de contato enfileirado pela conclusão da PASSAGEM: a reserva já refez as checagens
-    // de silêncio, então só chega aqui se a equipe não assumiu a conversa.
+    // Cartão de contato enfileirado pelo banco ao concluir a PASSAGEM: não é mais enviado;
+    // o encaminhamento fica só com a mensagem de protocolo e link wa.me. A ação é encerrada
+    // sem chamar o provedor. Como ENVIADA exige wamid, ela fica FALHOU com motivo próprio,
+    // sem contar como falha do motor.
     if (action.tipo === "CARTAO_CONTATO") {
-      const contactRequest = buildPortariaContactMessage(action);
-      if (!contactRequest) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Cartão de contato sem WhatsApp de encaminhamento válido." }); result.falhas++; continue; }
-      const v = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
-      try {
-        const res = await fetcher(`https://graph.facebook.com/${v}/${action.phone_number_id}/messages`, { method: "POST", headers: { authorization: `Bearer ${accessFor(action)}`, "content-type": "application/json" }, body: JSON.stringify(contactRequest), signal: AbortSignal.timeout(15_000) });
-        const d = await res.json().catch(() => null); const id = res.ok ? idFrom(d) : null;
-        const st = res.ok && id ? "ENVIADA" : res.ok ? "INCERTA" : "FALHOU";
-        const ok = await concluirComRetry(rpc, { p_acao: action.acao_id, p_estado: st, p_wamid: id, p_erro: st === "ENVIADA" ? null : `Falha no provedor de WhatsApp (HTTP ${res.status}).` });
-        if (!ok) result.falhas++; else result[st === "ENVIADA" ? "enviadas" : st === "FALHOU" ? "falhas" : "incertas"]++;
-      } catch {
-        await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "INCERTA", p_wamid: null, p_erro: "O provedor não confirmou o envio; a mensagem pode ter sido enviada." }); result.incertas++;
-      }
+      const ok = await concluirComRetry(rpc, { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Cartão de contato desativado: o encaminhamento usa apenas o link wa.me." });
+      if (!ok) result.falhas++;
       continue;
     }
+    if (!accessFor(action) || !(action.destino || action.wa_user_id) || !action.phone_number_id) { await rpc("portaria_concluir_acao", { p_acao: action.acao_id, p_estado: "FALHOU", p_wamid: null, p_erro: "Configuração de envio indisponível." }); result.falhas++; continue; }
     const request = buildPortariaMessage(action);
     const version = env("WHATSAPP_GRAPH_VERSION") || "v21.0";
     try {
