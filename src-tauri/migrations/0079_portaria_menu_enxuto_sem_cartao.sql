@@ -1,15 +1,11 @@
--- Portaria: menu enxuto da empresa 1 e fim do cartão de contato no encaminhamento (24/12/2026).
+-- Portaria: libera o assunto EQUIPAMENTOS e encerra o cartão de contato no encaminhamento (24/12/2026).
+-- Migration genérica: não grava dados de nenhuma empresa. O menu de cada empresa é configurado
+-- pela própria empresa (tela Portaria > Assuntos) ou por ajuste operacional fora das migrations.
 --
 -- 1. chk_portaria_assuntos_codigo passa a aceitar EQUIPAMENTOS.
--- 2. Empresa 1 (BMI): ORCAMENTO, INSUMOS e FINANCEIRO ficam inativos (sem apagar, preserva histórico);
---    menu ativo: Comercial e Vendas (Aline), Suporte Técnico (Suporte), Equipamentos (Suporte),
---    Projetos (Medeiros), Outros (Medeiros). Só mexe se a empresa 1 existir e já tiver assuntos,
---    para não quebrar bancos de teste vazios nem criar assunto solto.
--- 3. portaria_concluir_acao deixa de enfileirar CARTAO_CONTATO ao concluir a PASSAGEM.
+-- 2. portaria_concluir_acao deixa de enfileirar CARTAO_CONTATO ao concluir a PASSAGEM.
 --    O restante da função é idêntico ao da 0074 (SECURITY DEFINER, search_path fixo, locks).
 --
--- portaria_semear_assuntos (assuntos padrão de empresas novas) fica como está: continua semeando
--- os 7 assuntos originais, que a empresa pode editar na tela Portaria > Assuntos.
 -- Idempotente: pode ser reaplicada sem erro e sem efeito extra.
 
 -- 1. Novo código de assunto
@@ -17,57 +13,7 @@ ALTER TABLE public.portaria_assuntos DROP CONSTRAINT IF EXISTS chk_portaria_assu
 ALTER TABLE public.portaria_assuntos ADD CONSTRAINT chk_portaria_assuntos_codigo CHECK (codigo IN (
     'ORCAMENTO', 'INSUMOS', 'COMERCIAL', 'FINANCEIRO', 'TECNICO', 'EQUIPAMENTOS', 'PROJETOS', 'OUTRO'));
 
--- 2. Menu da empresa 1
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM public.empresas WHERE id = 1)
-       AND EXISTS (SELECT 1 FROM public.portaria_assuntos WHERE empresa_id = 1) THEN
-        UPDATE public.portaria_assuntos
-        SET ativo = false, atualizado_em = CURRENT_TIMESTAMP
-        WHERE empresa_id = 1 AND codigo IN ('ORCAMENTO', 'INSUMOS', 'FINANCEIRO') AND ativo;
-
-        UPDATE public.portaria_assuntos SET
-            ordem = 1, rotulo = 'Comercial e Vendas', responsaveis = ARRAY['Aline'],
-            whatsapp_encaminhamento_nome = 'Aline BMI', whatsapp_encaminhamento_telefone = '5571984214556',
-            ativo = true, atualizado_em = CURRENT_TIMESTAMP
-        WHERE empresa_id = 1 AND codigo = 'COMERCIAL';
-
-        UPDATE public.portaria_assuntos SET
-            ordem = 2, rotulo = 'Suporte Técnico', responsaveis = ARRAY['técnicos'],
-            whatsapp_encaminhamento_nome = 'Suporte BMI', whatsapp_encaminhamento_telefone = '5571981650801',
-            ativo = true, atualizado_em = CURRENT_TIMESTAMP
-        WHERE empresa_id = 1 AND codigo = 'TECNICO';
-
-        INSERT INTO public.portaria_assuntos (
-            empresa_id, codigo, rotulo, descricao, responsaveis,
-            whatsapp_encaminhamento_nome, whatsapp_encaminhamento_telefone, ordem, ativo
-        ) VALUES (
-            1, 'EQUIPAMENTOS', 'Equipamentos', NULL, ARRAY['técnicos'],
-            'Suporte BMI', '5571981650801', 3, true
-        )
-        ON CONFLICT (empresa_id, codigo) DO UPDATE SET
-            ordem = EXCLUDED.ordem, rotulo = EXCLUDED.rotulo, descricao = EXCLUDED.descricao,
-            responsaveis = EXCLUDED.responsaveis,
-            whatsapp_encaminhamento_nome = EXCLUDED.whatsapp_encaminhamento_nome,
-            whatsapp_encaminhamento_telefone = EXCLUDED.whatsapp_encaminhamento_telefone,
-            ativo = EXCLUDED.ativo, atualizado_em = CURRENT_TIMESTAMP;
-
-        UPDATE public.portaria_assuntos SET
-            ordem = 4, rotulo = 'Projetos', descricao = 'RFID e coletor de dados', responsaveis = ARRAY['Medeiros'],
-            whatsapp_encaminhamento_nome = 'Medeiros', whatsapp_encaminhamento_telefone = '5571982235050',
-            ativo = true, atualizado_em = CURRENT_TIMESTAMP
-        WHERE empresa_id = 1 AND codigo = 'PROJETOS';
-
-        UPDATE public.portaria_assuntos SET
-            ordem = 5, rotulo = 'Outros', responsaveis = ARRAY['Medeiros'],
-            whatsapp_encaminhamento_nome = 'Medeiros', whatsapp_encaminhamento_telefone = '5571982235050',
-            ativo = true, atualizado_em = CURRENT_TIMESTAMP
-        WHERE empresa_id = 1 AND codigo = 'OUTRO';
-    END IF;
-END;
-$$;
-
--- 3. Sem cartão de contato
+-- 2. Sem cartão de contato
 CREATE OR REPLACE FUNCTION public.portaria_concluir_acao(
     p_acao BIGINT,
     p_estado TEXT,

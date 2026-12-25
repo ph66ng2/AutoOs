@@ -32,19 +32,9 @@ Todas têm `empresa_id`, exceto `portaria_cnpj_cache`, que guarda dado público 
 | 6 | PROJETOS | Projetos (descrição: "RFID e coletor de dados") | Medeiros |
 | 7 | OUTRO | Outro assunto (triagem) | Aline |
 
-### Menu enxuto e fim do cartão de contato (0079, 24/12/2026)
+### Assunto EQUIPAMENTOS e fim do cartão de contato (0079, 24/12/2026)
 
-A migration `0079_portaria_menu_enxuto_sem_cartao` aceita o código `EQUIPAMENTOS` em `chk_portaria_assuntos_codigo` e ajusta só a empresa 1, se ela existir e já tiver assuntos. `ORCAMENTO`, `INSUMOS` e `FINANCEIRO` ficam inativos (não são apagados). O menu ativo da empresa 1 passa a ser:
-
-| Ordem | Código | Rótulo | Responsáveis | Encaminhamento |
-| --- | --- | --- | --- | --- |
-| 1 | COMERCIAL | Comercial e Vendas | Aline | Aline BMI |
-| 2 | TECNICO | Suporte Técnico | técnicos | Suporte BMI |
-| 3 | EQUIPAMENTOS | Equipamentos | técnicos | Suporte BMI |
-| 4 | PROJETOS | Projetos (descrição: "RFID e coletor de dados") | Medeiros | Medeiros |
-| 5 | OUTRO | Outros | Medeiros | Medeiros |
-
-Os assuntos padrão de empresas novas (`portaria_semear_assuntos`) continuam sendo os 7 da tabela acima.
+A migration `0079_portaria_menu_enxuto_sem_cartao` é genérica e não grava dados de nenhuma empresa: ela só passa a aceitar o código `EQUIPAMENTOS` em `chk_portaria_assuntos_codigo` e para de enfileirar o cartão de contato. O menu de cada empresa (rótulos, responsáveis, encaminhamento e assuntos ativos) é configurado pela própria empresa na tela Portaria > Assuntos.
 
 A mesma migration troca `portaria_concluir_acao` para não enfileirar mais `CARTAO_CONTATO` quando a `PASSAGEM` é concluída. O encaminhamento fica só com a mensagem de protocolo e o link `wa.me`. O tipo `CARTAO_CONTATO` continua válido nas constraints para ações antigas, e a Edge Function `portaria-whatsapp` encerra sem enviar qualquer `CARTAO_CONTATO` que ainda esteja na fila. Atenção: a 0074, se for reaplicada manualmente, recria `portaria_concluir_acao` com o enfileiramento antigo; nesse caso, reaplique a 0079 depois.
 
