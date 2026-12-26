@@ -105,6 +105,14 @@ describe("portaria-whatsapp", () => {
     expect(outbound[0].body.interactive.action.buttons.map((b: any) => b.reply.id)).toEqual(["confirmo", "corrigir"]);
     expect(outbound[0].body.interactive.body.text).toContain("BMI Exemplo");
   });
+  it.each(["CONFIRMAR_EMPRESA", "REPETIR_CONFIRMACAO"]) ("confirmação %s com CPF não fala em empresa", async (tipo) => {
+    actions = [action(tipo, { cnpj: "123.456.789-09", nome_contato: "Ana", whatsapp_contato: "5571999990000" })]; await run();
+    const texto = outbound[0].body.interactive.body.text as string;
+    expect(texto).toContain("CPF: 123.456.789-09");
+    expect(texto).toContain("Recebemos os seus dados, Ana");
+    expect(texto).not.toContain("CNPJ informado");
+    expect(texto).not.toContain("Situação cadastral");
+  });
   it.each(["MENU_ASSUNTO", "REPETIR_MENU"]) ("envia lista %s", async (tipo) => {
     actions = [action(tipo, { assuntos: [{ id: "assunto:tecnico", titulo: "Suporte técnico", descricao: "Atendimento" }] })]; await run();
     expect(outbound[0].body.interactive.action.sections[0].rows[0]).toEqual({ id: "assunto:tecnico", title: "Suporte técnico", description: "Atendimento" });
@@ -118,7 +126,7 @@ describe("portaria-whatsapp", () => {
       proxima_abertura_hoje: situacao === "ALMOCO" ? "13:00" : null,
     })]; await run();
     expect(outbound[0].body.text.body).toContain("Você será atendido por Aline");
-    expect(outbound[0].body.text.body.includes("Nosso atendimento")).toBe(situacao !== "DENTRO");
+    expect(outbound[0].body.text.body.includes("Nosso *atendimento humano*")).toBe(situacao !== "DENTRO");
   });
   it("reserva uma ação por vez, logo antes de cada envio", async () => {
     actions = [action("LEMBRETE"), action("LEMBRETE"), action("LEMBRETE")]; await run({ body: { limite: 2 } });
@@ -172,13 +180,13 @@ describe("portaria-whatsapp", () => {
       proxima_abertura_hoje: "14:00",
       fuso: "America/Bahia",
     })]; await run();
-    expect(outbound[0].body.text.body).toContain("segunda a sexta, das 9h às 13h e das 14h às 18h, no horário da Bahia");
+    expect(outbound[0].body.text.body).toContain("Nosso *atendimento humano* funciona de segunda a sexta, das 9h às 13h e das 14h às 18h, no horário da Bahia");
     expect(outbound[0].body.text.body).toContain("14h");
     expect(outbound[0].body.text.body).not.toContain("13h.");
     // Sem agenda configurada no payload, usa texto neutro sem horário chumbado.
     outbound = [];
     actions = [action("AVISO_FORA_HORARIO", { situacao_horario: "ALMOCO" })]; await run();
-    expect(outbound[0].body.text.body).toContain("fora do horário de atendimento humano");
+    expect(outbound[0].body.text.body).toContain("fora do horário de *atendimento humano*");
     expect(outbound[0].body.text.body).not.toContain("13h");
   });
   it("consulta CNPJ com cache", async () => {

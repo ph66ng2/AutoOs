@@ -15,21 +15,16 @@
         "children": [
           {
             "type": "TextBody",
-            "text": "Para direcionar o seu atendimento, informe os dados da empresa. Um de nossos atendentes dará continuidade à conversa."
+            "text": "Para direcionar o seu atendimento, informe o CNPJ ou o CPF. Um de nossos atendentes dará continuidade à conversa."
           },
           {
             "type": "TextInput",
             "name": "cnpj",
-            "label": "CNPJ da empresa",
-            "helper-text": "Somente números, 14 dígitos.",
+            "label": "CNPJ ou CPF",
+            "helper-text": "14 dígitos para CNPJ ou 11 para CPF. Somente números, ou com pontuação.",
             "input-type": "text",
             "max-chars": 18,
-            "required": false
-          },
-          {
-            "type": "OptIn",
-            "name": "sem_cnpj",
-            "label": "Não possuo CNPJ (pessoa física)"
+            "required": true
           },
           {
             "type": "Footer",
@@ -42,7 +37,6 @@
               },
               "payload": {
                 "cnpj": "${form.cnpj}",
-                "sem_cnpj": "${form.sem_cnpj}",
                 "whatsapp_padrao": "${data.whatsapp_padrao}"
               }
             }
@@ -58,10 +52,6 @@
         "cnpj": {
           "type": "string",
           "__example__": "00000000000000"
-        },
-        "sem_cnpj": {
-          "type": "boolean",
-          "__example__": false
         },
         "whatsapp_padrao": {
           "type": "string",
@@ -100,7 +90,6 @@
               "name": "complete",
               "payload": {
                 "cnpj": "${data.cnpj}",
-                "sem_cnpj": "${data.sem_cnpj}",
                 "nome_contato": "${form.nome_contato}",
                 "whatsapp_contato": "${form.whatsapp_contato}"
               }

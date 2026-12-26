@@ -5,11 +5,11 @@
 //! reconhecido (cliente, contato do cliente, com e sem o nono dígito) → menu; modo observação e
 //! portaria desligada não enfileiram; eco cancela pendentes e cala o bot; eco antes da mensagem;
 //! eco nas últimas 24 h; reserva cancela ação de sessão que virou humana; Flow com CNPJ válido,
-//! inválido, sem CNPJ, vazio e concorrente; botões e texto livre → OUTRO para Aline; alerta com
+//! inválido, CPF válido, CPF inválido, sem CNPJ, vazio e concorrente; botões e texto livre → OUTRO para Aline; alerta com
 //! telefone mascarado; horário na Bahia (dentro, almoço, depois das 17h, fim de semana, feriado);
 //! expiração e volta do bot só depois de ENCERRADA/EXPIRADA; protocolo único; isolamento entre
 //! empresas; retenção de 12 meses; RLS/REVOKE (anon, authenticated e service_role são criados aqui
-//! se faltarem); idempotência da migration (reaplicada no mesmo banco).
+//! se faltarem); idempotência da migration (0074 reaplicada no mesmo banco, seguida da 0080).
 //!
 //! Requer `DATABASE_URL` apontando para um PostgreSQL local (localhost/127.0.0.1/::1). Aplica as
 //! migrations do repositório. Cria empresas próprias e as apaga no fim. Sucesso = saída 0.
@@ -21,6 +21,7 @@ use url::Url;
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const MIGRATION_0074: &str = include_str!("../../migrations/0074_portaria_digital.sql");
+const MIGRATION_0080: &str = include_str!("../../migrations/0080_portaria_cpf_obrigatorio.sql");
 const PREFIXO_EMAIL: &str = "test-portaria-digital-";
 const NUMERO_A: &str = "880100000001";
 const NUMERO_B: &str = "880100000002";
@@ -263,9 +264,12 @@ async fn main() -> Result<()> {
     let url = database_url()?;
     let pool = PgPoolOptions::new().max_connections(4).connect(&url).await.context("conectar")?;
     MIGRATOR.run(&pool).await.context("aplicar migrations")?;
-    // Idempotência: a 0074 de novo no mesmo banco (duas vezes), sem erro.
+    // Idempotência: a 0074 de novo no mesmo banco (duas vezes), sem erro; a 0080 depois, porque
+    // a 0074 recria o Flow sem CPF.
     sqlx::raw_sql(MIGRATION_0074).execute(&pool).await.context("reaplicar 0074 (1)")?;
     sqlx::raw_sql(MIGRATION_0074).execute(&pool).await.context("reaplicar 0074 (2)")?;
+    sqlx::raw_sql(MIGRATION_0080).execute(&pool).await.context("reaplicar 0080")?;
+    sqlx::raw_sql(MIGRATION_0080).execute(&pool).await.context("reaplicar 0080 (2)")?;
 
     limpar(&pool).await?;
     let empresa_a = criar_empresa(&pool, "a").await?;
@@ -993,6 +997,35 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
     ensure!(conf.payload["com_empresa"] == false && conf.payload["nome_contato"] == "Eva", "confirmação sem empresa: {}", conf.payload);
     ctx.encerrar(sessao).await?;
 
+    // CPF válido (com pontuação) → confirmação, sem CONSULTAR_CNPJ; 11 dígitos persistidos.
+    let de = "5571999990060";
+    let (sessao, token) = ctx.ate_formulario(de).await?;
+    let (res, _, acao) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": "123.456.789-09", "nome_contato": "Iara", "whatsapp_contato": de})).await?;
+    ensure!(res == "CONFIRMAR_EMPRESA" && acao.as_deref() == Some("CONFIRMAR_EMPRESA"), "cpf válido: {res}");
+    ensure!(ctx.marcacoes(sessao).await?.is_empty(), "cpf válido sem marcação");
+    ensure!(ctx.pendentes(sessao).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "cpf não consulta Receita: {:?}", ctx.pendentes(sessao).await?);
+    let doc: Option<String> = sqlx::query_scalar("SELECT cnpj FROM portaria_contatos WHERE empresa_id = $1 AND telefone_chave = '557199990060'")
+        .bind(ctx.empresa_a)
+        .fetch_one(pool)
+        .await?;
+    ensure!(doc.as_deref() == Some("12345678909"), "cpf persistido: {doc:?}");
+    let conf = ctx.enviar_tudo(sessao).await?.into_iter().find(|r| r.tipo == "CONFIRMAR_EMPRESA").context("confirmação cpf")?;
+    ensure!(conf.payload["com_empresa"] == false && conf.payload["cnpj"] == "123.456.789-09" && conf.payload["razao_social"].is_null(), "payload cpf: {}", conf.payload);
+    ctx.encerrar(sessao).await?;
+
+    // CPF com dígito errado → CPF_INVALIDO, persistido, confirmação sem empresa.
+    let de = "5571999990061";
+    let (sessao, token) = ctx.ate_formulario(de).await?;
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": "12345678900", "nome_contato": "Jonas", "whatsapp_contato": de})).await?;
+    ensure!(res == "CONFIRMAR_EMPRESA", "cpf inválido segue: {res}");
+    ensure!(ctx.marcacoes(sessao).await? == vec!["CPF_INVALIDO".to_string()], "marca cpf inválido");
+    let doc: Option<String> = sqlx::query_scalar("SELECT cnpj FROM portaria_contatos WHERE empresa_id = $1 AND telefone_chave = '557199990061'")
+        .bind(ctx.empresa_a)
+        .fetch_one(pool)
+        .await?;
+    ensure!(doc.as_deref() == Some("12345678900"), "cpf inválido persistido: {doc:?}");
+    ctx.encerrar(sessao).await?;
+
     // Concorrente.
     let de = "5571999990053";
     let (sessao, token) = ctx.ate_formulario(de).await?;
@@ -1043,10 +1076,14 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
     ensure!(por.as_deref() == Some("PORTARIA"), "reconhecido pela portaria");
     ctx.encerrar(s.unwrap()).await?;
 
-    // Validação de CNPJ em SQL.
+    // Validação de CNPJ e CPF em SQL.
     for (cnpj, ok) in [("11222333000181", true), ("11222333000182", false), ("00000000000000", false), ("1122233300018", false)] {
         let v: bool = sqlx::query_scalar("SELECT portaria_cnpj_valido($1)").bind(cnpj).fetch_one(pool).await?;
         ensure!(v == ok, "cnpj {cnpj}");
+    }
+    for (cpf, ok) in [("12345678909", true), ("12345678900", false), ("00000000000", false), ("1234567890", false)] {
+        let v: bool = sqlx::query_scalar("SELECT portaria_cpf_valido($1)").bind(cpf).fetch_one(pool).await?;
+        ensure!(v == ok, "cpf {cpf}");
     }
     Ok(())
 }
@@ -2061,6 +2098,7 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
     // que precisa retirá-la.
     sqlx::raw_sql("GRANT ALL ON portaria_sessoes, portaria_eventos, portaria_entradas_pendentes_eco TO anon, authenticated, service_role").execute(pool).await?;
     sqlx::raw_sql(MIGRATION_0074).execute(pool).await.context("reaplicar 0074 com os papéis")?;
+    sqlx::raw_sql(MIGRATION_0080).execute(pool).await.context("reaplicar 0080 com os papéis")?;
 
     let resultado = async {
         let tabelas = [
@@ -2088,6 +2126,7 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
             "SELECT portaria_travar_conversa(1, 'x')".to_string(),
             "SELECT * FROM portaria_reconhecer(1, '557199990099')".to_string(),
             "SELECT portaria_situacao_horario('{}'::jsonb, '{}', 'America/Bahia', now())".to_string(),
+            "SELECT portaria_cpf_valido('12345678909')".to_string(),
         ];
         for papel in ["anon", "authenticated", "service_role"] {
             let mut negadas = Vec::new();

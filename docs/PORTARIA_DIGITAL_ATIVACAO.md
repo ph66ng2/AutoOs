@@ -20,13 +20,13 @@ Tudo aqui mexe em produção ou na Meta e **só começa com o ok explícito do P
 
 Cada passo só começa depois do anterior.
 
-1. **Migration 0074.** Aplicada pelo fluxo normal de migrations. A portaria nasce com `ativa = false` e `modo_observacao = true`. Os assuntos padrão já nascem com o WhatsApp de encaminhamento da Aline BMI (`5571984214556`), Suporte BMI (`5571981650801`) e Medeiros (editável na tela).
+1. **Migrations 0074–0080.** Aplicadas pelo fluxo normal de migrations (0078 ao vivo, 0079 sem cartão, 0080 CNPJ ou CPF obrigatório). A portaria nasce com `ativa = false` e `modo_observacao = true`. Os assuntos padrão já nascem com o WhatsApp de encaminhamento da Aline BMI (`5571984214556`), Suporte BMI (`5571981650801`) e Medeiros (editável na tela).
 2. **Deploy das funções** `whatsapp-webhook` e `portaria-whatsapp`, pelo workflow `deploy-edge-functions.yml` (disparo manual; `portaria-whatsapp` só é publicada quando o nome é pedido).
 3. **Segredos no Supabase** (nunca no repositório):
    - `WHATSAPP_APP_SECRET` (app do BMIBOT), `WHATSAPP_ACCESS_TOKEN` (token do BMIBOT) e `WHATSAPP_WEBHOOK_VERIFY_TOKEN` — já ativos para o BMIBOT, reaproveitados sem precisar de um segundo app (se um dia houver segundo app/token, `WHATSAPP_PORTARIA_APP_SECRET` e `WHATSAPP_PORTARIA_ACCESS_TOKEN` funcionam como override opcional);
    - `PORTARIA_CRON_SECRET` (valor aleatório longo, usado pelo agendador);
    - `WHATSAPP_GRAPH_VERSION`, se quiser fixar a versão.
-4. **Criar e publicar o Flow na WABA do BMIBOT.** No WhatsApp Manager: Flows > Criar > JSON, colar `docs/portaria/flow-triagem-bmi.json`, conferir a pré-visualização (limites de caracteres e `init-value` do WhatsApp), publicar e anotar o `flow_id`. O texto de privacidade é genérico; ajuste-o à identidade configurada da empresa antes de publicar. Os nomes dos campos do JSON (`cnpj`, `sem_cnpj`, `nome_contato`, `whatsapp_contato`) são o contrato com `portaria_registrar_resposta_flow`; a tela inicial se chama `EMPRESA` e recebe `whatsapp_padrao`, como o motor envia. Não renomeie.
+4. **Criar e publicar o Flow na WABA do BMIBOT.** No WhatsApp Manager: Flows > Criar > JSON, colar `docs/portaria/flow-triagem-bmi.json`, conferir a pré-visualização (limites de caracteres e `init-value` do WhatsApp), publicar e anotar o `flow_id`. O texto de privacidade é genérico; ajuste-o à identidade configurada da empresa antes de publicar. Os nomes dos campos do JSON (`cnpj`, `nome_contato`, `whatsapp_contato`) são o contrato com `portaria_registrar_resposta_flow` (`cnpj` obrigatório, CNPJ de 14 dígitos ou CPF de 11; `sem_cnpj` saiu do Flow e só permanece na RPC por compatibilidade); a tela inicial se chama `EMPRESA` e recebe `whatsapp_padrao`, como o motor envia. Não renomeie. Republish o Flow se a versão publicada ainda tiver `sem_cnpj` ou CNPJ opcional.
 5. **Conferir assinatura do webhook na WABA do BMIBOT.** No App Dashboard > Webhooks > WhatsApp Business Account, confirme que o campo `messages` está assinado e apontando para `whatsapp-webhook`. Caso precise confirmar ou refazer a inscrição do app na WABA:
 
    ```bash

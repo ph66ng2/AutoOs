@@ -29,10 +29,15 @@ describe("Flow da triagem", () => {
     expect(flow.screens.map((t: { id: string }) => t.id)).toEqual(["EMPRESA", "CONTATO"]);
     const nomes = new Set<string>();
     coletarNomes(flow, nomes);
-    for (const campo of ["cnpj", "sem_cnpj", "nome_contato", "whatsapp_contato"]) expect(nomes.has(campo)).toBe(true);
+    for (const campo of ["cnpj", "nome_contato", "whatsapp_contato"]) expect(nomes.has(campo)).toBe(true);
+    expect(nomes.has("sem_cnpj")).toBe(false);
     const terminal = flow.screens.find((t: { terminal?: boolean }) => t.terminal);
     const payload = JSON.stringify(terminal);
-    for (const campo of ["cnpj", "sem_cnpj", "nome_contato", "whatsapp_contato"]) expect(payload).toContain(`"${campo}":`);
+    for (const campo of ["cnpj", "nome_contato", "whatsapp_contato"]) expect(payload).toContain(`"${campo}":`);
+    expect(payload).not.toContain("sem_cnpj");
+    const empresa = flow.screens[0].layout.children.find((c: { name?: string }) => c.name === "cnpj");
+    expect(empresa.required).toBe(true);
+    expect(empresa.label).toBe("CNPJ ou CPF");
   });
 
   it("recebe o número padrão na tela inicial, como o motor envia", () => {
