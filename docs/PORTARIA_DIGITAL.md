@@ -36,7 +36,11 @@ Todas têm `empresa_id`, exceto `portaria_cnpj_cache`, que guarda dado público 
 
 A migration `0079_portaria_menu_enxuto_sem_cartao` é genérica e não grava dados de nenhuma empresa: ela só passa a aceitar o código `EQUIPAMENTOS` em `chk_portaria_assuntos_codigo` e para de enfileirar o cartão de contato. O menu de cada empresa (rótulos, responsáveis, encaminhamento e assuntos ativos) é configurado pela própria empresa na tela Portaria > Assuntos.
 
-A mesma migration troca `portaria_concluir_acao` para não enfileirar mais `CARTAO_CONTATO` quando a `PASSAGEM` é concluída. O encaminhamento fica só com a mensagem de protocolo e o link `wa.me`. O tipo `CARTAO_CONTATO` continua válido nas constraints para ações antigas, e a Edge Function `portaria-whatsapp` encerra sem enviar qualquer `CARTAO_CONTATO` que ainda esteja na fila. Atenção: a 0074, se for reaplicada manualmente, recria `portaria_concluir_acao` com o enfileiramento antigo; nesse caso, reaplique a 0079 depois.
+A mesma migration troca `portaria_concluir_acao` para não enfileirar mais `CARTAO_CONTATO` quando a `PASSAGEM` é concluída. O encaminhamento fica só com a mensagem de protocolo e o link `wa.me`. O tipo `CARTAO_CONTATO` continua válido nas constraints para ações antigas, e a Edge Function `portaria-whatsapp` encerra sem enviar qualquer `CARTAO_CONTATO` que ainda esteja na fila. Atenção: a 0074, se for reaplicada manualmente, recria `portaria_concluir_acao` com o enfileiramento antigo; nesse caso, reaplique a 0079 (e a 0080) depois.
+
+### CNPJ ou CPF obrigatório (0080, 26/12/2026)
+
+A migration `0080_portaria_cpf_obrigatorio` é genérica e não grava dados de nenhuma empresa. `portaria_contatos.cnpj` passa a aceitar 11 dígitos (CPF) ou 14 (CNPJ). O Flow pede **CNPJ ou CPF** obrigatório e deixa de ter a opção "Não possuo CNPJ". No banco, `portaria_cpf_valido` confere os dígitos do CPF; CPF válido segue para confirmação sem `CONSULTAR_CNPJ`; CPF inválido leva a marcação `CPF_INVALIDO`. Payloads antigos com `sem_cnpj` ou documento vazio continuam no fallback anterior. Se a 0074 for reaplicada à mão, reaplique a 0080 depois.
 
 O `rotulo` é o título da linha na lista interativa do WhatsApp, que a Meta limita a 24 caracteres (há um `CHECK` para isso). Por esse limite, "Projetos (RFID e coletor de dados)" ficou dividido em `rotulo` "Projetos" e `descricao` "RFID e coletor de dados" (a linha de baixo, até 72 caracteres). A semeadura usa `ON CONFLICT DO NOTHING`, então rodar de novo não desfaz o que a empresa editou.
 
@@ -49,9 +53,10 @@ O `rotulo` é o título da linha na lista interativa do WhatsApp, que a Meta lim
 - Quando a Meta fornece apenas `wa_user_id`, o contato salvo usa `u:<id>` e também é reconhecido nas sessões seguintes; as buscas do cadastro AutoOS continuam restritas às chaves numéricas de telefone.
 - Desconhecido recebe `SAUDACAO_FLOW` mais um `LEMBRETE` agendado (atraso + `lembrete_apos_min`). As duas ações esperam o atraso da primeira resposta.
 - Flow recebido:
-  - CNPJ válido: usa o cache, se existir, e senão enfileira `CONSULTAR_CNPJ` para o motor. Depois vem `CONFIRMAR_EMPRESA`.
-  - CNPJ vazio sem "não possuo CNPJ": o Flow é reenviado uma vez e, na segunda resposta, a sessão segue com `CNPJ_NAO_INFORMADO`.
-  - CNPJ inválido ou "sem CNPJ": vai direto para a confirmação, só com nome e WhatsApp.
+  - CNPJ válido (14 dígitos): usa o cache, se existir, e senão enfileira `CONSULTAR_CNPJ` para o motor. Depois vem `CONFIRMAR_EMPRESA`.
+  - CPF válido (11 dígitos): persiste o CPF, não consulta a Receita e vai direto para `CONFIRMAR_EMPRESA` (a mensagem mostra o CPF, sem razão social).
+  - Documento vazio (payload antigo, sem `sem_cnpj`): o Flow é reenviado uma vez e, na segunda resposta, a sessão segue com `CNPJ_NAO_INFORMADO`.
+  - CNPJ inválido, CPF inválido ou "sem CNPJ" (Flow antigo): vai direto para a confirmação, só com nome e WhatsApp (e o documento quando os 11 ou 14 dígitos foram gravados).
 - Botões, com ids definidos pelo motor:
   - `confirmo` leva ao menu.
   - `corrigir` reenvia o Flow, no máximo 2 vezes. Depois disso, encaminha como OUTRO com a marcação `LIMITE_DE_CORRECOES`.
@@ -62,7 +67,7 @@ O `rotulo` é o título da linha na lista interativa do WhatsApp, que a Meta lim
 - Passagem: grava o assunto e os responsáveis, calcula o horário no banco (`portaria_situacao_horario`: `DENTRO`, `ALMOCO` ou `FORA`), enfileira `PASSAGEM` e cria o alerta `PORTARIA_ENCAMINHADA` no sino. O título do alerta é `Portaria: {assunto} → {responsáveis} · {protocolo}`. O detalhe traz empresa, CNPJ, contato, telefones mascarados, se o cliente foi reconhecido, o horário e as marcações.
 - Em `ENCAMINHADA`, o bot só registra as mensagens. Se o cliente escrever fora do horário e a passagem não tiver levado o aviso, sai um único `AVISO_FORA_HORARIO`.
 
-Marcações: `CNPJ_INVALIDO`, `CNPJ_NAO_ENCONTRADO`, `CNPJ_INATIVO`, `CONCORRENTE`, `SEM_CNPJ`, `CNPJ_NAO_INFORMADO`, `CONSULTA_INDISPONIVEL`, `NUMERO_DIFERENTE_DO_CADASTRO`, `FORMULARIO_ABANDONADO`, `CONFERIR_CADASTRO`, `ASSUNTO_NAO_ESCOLHIDO` e `LIMITE_DE_CORRECOES`. O cliente nunca vê nenhuma delas.
+Marcações: `CNPJ_INVALIDO`, `CPF_INVALIDO`, `CNPJ_NAO_ENCONTRADO`, `CNPJ_INATIVO`, `CONCORRENTE`, `SEM_CNPJ`, `CNPJ_NAO_INFORMADO`, `CONSULTA_INDISPONIVEL`, `NUMERO_DIFERENTE_DO_CADASTRO`, `FORMULARIO_ABANDONADO`, `CONFERIR_CADASTRO`, `ASSUNTO_NAO_ESCOLHIDO` e `LIMITE_DE_CORRECOES`. O cliente nunca vê nenhuma delas.
 
 ## Silêncio do bot
 
@@ -139,7 +144,7 @@ Menu › Atendimento › **Portaria Digital** (`/portaria`, `src/pages/Portaria.
 
 Artefatos versionados, sem nada publicado na Meta nem em produção. O passo a passo, a ordem de publicação, o rollback e o agendamento estão em `docs/PORTARIA_DIGITAL_ATIVACAO.md`.
 
-- `docs/portaria/flow-triagem-bmi.json`: Flow estático (versão 6.0) com os campos `cnpj`, `sem_cnpj`, `nome_contato` e `whatsapp_contato`, que `portaria_registrar_resposta_flow` lê.
+- `docs/portaria/flow-triagem-bmi.json`: Flow estático (versão 6.0) com os campos `cnpj` (obrigatório, CNPJ ou CPF), `nome_contato` e `whatsapp_contato`, que `portaria_registrar_resposta_flow` lê. `sem_cnpj` saiu do JSON; a RPC ainda o aceita por compatibilidade.
 - `docs/portaria/embedded-signup-coexistencia.html`: Embedded Signup v4 (`whatsapp_business_app_onboarding`, `sessionInfoVersion` 3); mostra `waba_id`, `phone_number_id` e `code`, sem segredo no navegador.
 - `scripts/portaria-assinar-webhook.mjs`: assina `messages`, `smb_message_echoes` e `account_update` (`--dry-run` é o padrão; `--executar` chama a Graph API).
 
@@ -151,7 +156,7 @@ Artefatos versionados, sem nada publicado na Meta nem em produção. O passo a p
 
 ## Numeração
 
-A portaria é a 0074, com 75 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 75`; a 74 consta em `REQUIRED_PROMOTION_MIGRATIONS`). Nenhuma versão fica reservada para ela em `scripts/sqlx-reserved-migrations.txt`, que guarda só 45, 46 e 47. A 0074 não foi renumerada: a 0075, a 0076 e a 0077 entraram na `master` antes dela.
+A portaria começou na 0074; o CPF obrigatório é a 0080, com 78 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 78`; 74, 78, 79 e 80 constam em `REQUIRED_PROMOTION_MIGRATIONS`). Nenhuma versão fica reservada para ela em `scripts/sqlx-reserved-migrations.txt`, que guarda só 45, 46 e 47. A 0074 não foi renumerada: a 0075, a 0076 e a 0077 entraram na `master` antes dela.
 
 ## Testes
 

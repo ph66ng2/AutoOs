@@ -288,7 +288,7 @@ const LISTAR_SESSOES: &str = "WITH base AS (
   WHERE s.empresa_id=$1 AND ($2::text IS NULL OR s.estado=$2)
 )
 SELECT b.id,b.empresa_id,b.protocolo,b.estado,b.telefone_wa,b.nome_perfil,
-  COALESCE(b.c_cnpj, CASE WHEN length(b.cl_doc)=14 THEN b.cl_doc END) AS cnpj,
+  COALESCE(b.c_cnpj, CASE WHEN length(b.cl_doc) IN (11, 14) THEN b.cl_doc END) AS cnpj,
   COALESCE(b.c_razao, b.cl_razao, b.cl_fantasia, b.cl_nome) AS razao_social,
   COALESCE(b.c_nome, NULLIF(btrim(b.nome_tratamento),'')) AS nome_contato,
   b.c_whats AS whatsapp_contato, b.c_situacao AS situacao_cnpj,

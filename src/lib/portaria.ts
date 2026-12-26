@@ -66,6 +66,7 @@ export function sessaoAberta(estado: string): boolean {
 
 export const ROTULO_MARCACAO: Record<string, string> = {
   CNPJ_INVALIDO: "CNPJ inválido",
+  CPF_INVALIDO: "CPF inválido",
   CNPJ_NAO_ENCONTRADO: "CNPJ não encontrado",
   CNPJ_INATIVO: "CNPJ inativo",
   CONCORRENTE: "Concorrente",
@@ -86,7 +87,7 @@ export function rotuloMarcacao(marcacao: string): string {
 /** Concorrente pede atenção (vermelho); problemas de CNPJ e cadastro, âmbar; o resto, neutro. */
 export function classeMarcacao(marcacao: string): string {
   if (marcacao === "CONCORRENTE") return "bg-status-bad-bg text-status-bad";
-  if (marcacao.startsWith("CNPJ_") || marcacao === "CONFERIR_CADASTRO" || marcacao === "NUMERO_DIFERENTE_DO_CADASTRO") {
+  if (marcacao.startsWith("CNPJ_") || marcacao === "CPF_INVALIDO" || marcacao === "CONFERIR_CADASTRO" || marcacao === "NUMERO_DIFERENTE_DO_CADASTRO") {
     return "bg-status-wait-bg text-status-wait";
   }
   return "bg-status-neutral-bg text-status-neutral";
@@ -102,6 +103,7 @@ export const LIMITE_DESCRICAO_ASSUNTO = 72;
 
 export function formatarCnpj(valor?: string | null): string {
   const d = (valor ?? "").replace(/\D/g, "");
+  if (d.length === 11) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
   if (d.length !== 14) return valor ?? "";
   return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
 }

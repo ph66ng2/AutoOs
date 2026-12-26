@@ -56,7 +56,12 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
     const nome = s(p.nome_contato, "");
     const razao = s(p.razao_social);
     const cnpj = s(p.cnpj);
-    const summary = razao ? `Localizamos os seguintes dados para o CNPJ informado:\nEmpresa: ${razao}${cnpj ? `\nCNPJ: ${cnpj}` : ""}\nSituação cadastral: ${s(p.situacao, "Não informada")}` : `Recebemos os seus dados${nome ? `, ${nome}` : ""}. Podemos seguir com o atendimento?`;
+    const digitosDoc = cnpj.replace(/\D/g, "");
+    const summary = razao
+      ? `Localizamos os seguintes dados para o CNPJ informado:\nEmpresa: ${razao}${cnpj ? `\nCNPJ: ${cnpj}` : ""}\nSituação cadastral: ${s(p.situacao, "Não informada")}`
+      : digitosDoc.length === 11
+        ? `Recebemos os seus dados${nome ? `, ${nome}` : ""}.\nCPF: ${cnpj}\nPodemos seguir com o atendimento?`
+        : `Recebemos os seus dados${nome ? `, ${nome}` : ""}. Podemos seguir com o atendimento?`;
     return { ...common, type: "interactive", interactive: { type: "button", body: { text: `${summary}\nContato: ${nome || "Não informado"}\nWhatsApp: ${s(p.whatsapp_contato, s(a.destino, "Não informado"))}\nOs dados estão corretos?` }, action: { buttons: [{ type: "reply", reply: { id: "confirmo", title: "Confirmo" } }, { type: "reply", reply: { id: "corrigir", title: "Corrigir" } }] } } };
   }
   if (["MENU_ASSUNTO", "REPETIR_MENU"].includes(a.tipo)) {
@@ -113,8 +118,8 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
     : "Retornaremos no início do próximo expediente.";
   const names = Array.isArray(p.responsaveis) ? p.responsaveis.map((v) => s(v)).filter(Boolean).join(" ou ") : s(p.responsaveis, "nossa equipe");
   const fraseHorario = agenda
-    ? `Nosso atendimento funciona ${agenda}. ${retorno}`
-    : `No momento estamos fora do horário de atendimento. ${retorno}`;
+    ? `Nosso *atendimento humano* funciona ${agenda}. ${retorno}`
+    : `No momento estamos fora do horário de *atendimento humano*. ${retorno}`;
   const horario = situation === "DENTRO" ? "" : ` ${fraseHorario}`;
   let body: string;
   if (a.tipo === "PASSAGEM") {
@@ -135,8 +140,8 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
     }
   } else {
     body = agenda
-      ? `Nosso atendimento humano funciona ${agenda}${sufixoFuso}. ${retorno}`
-      : `No momento estamos fora do horário de atendimento humano. ${retorno}`;
+      ? `Nosso *atendimento humano* funciona ${agenda}${sufixoFuso}. ${retorno}`
+      : `No momento estamos fora do horário de *atendimento humano*. ${retorno}`;
   }
   return { ...common, type: "text", text: { preview_url: false, body } };
 }
