@@ -10,12 +10,14 @@ let outbound: any[];
 let failRegister = false;
 let concluirFailsRemaining = 0;
 let reply: (url: string) => Response | Promise<Response>;
+let backgroundTasks: Promise<unknown>[];
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const action = (tipo: string, payload: any = {}) => ({ acao_id: 5, sessao_id: 9, tipo, destino: "5571999990000", phone_number_id: "12345", flow_id: "67890", flow_token: "pt-token-secret", protocolo: "PT-261222-001", payload });
 
 beforeAll(() => vi.stubGlobal("crypto", globalThis.crypto));
 beforeEach(() => {
-  actions = []; rpcCalls = []; outbound = []; failRegister = false; concluirFailsRemaining = 0;
+  actions = []; rpcCalls = []; outbound = []; backgroundTasks = []; failRegister = false; concluirFailsRemaining = 0;
+  vi.stubGlobal("EdgeRuntime", { waitUntil: (promise: Promise<unknown>) => backgroundTasks.push(promise) });
   Object.assign(envData, { PORTARIA_CRON_SECRET: SECRET, SUPABASE_SERVICE_ROLE_KEY: "service-role-test", WHATSAPP_ACCESS_TOKEN: "", WHATSAPP_PORTARIA_ACCESS_TOKEN: "wa-secret-token" });
   reply = (url) => url.includes("graph.facebook.com") ? json({ messages: [{ id: "wamid.test" }] }) : json({});
 });
@@ -197,6 +199,30 @@ describe("portaria-whatsapp", () => {
     expect(rpcCalls.some((x) => x.name === "portaria_cnpj_cache_gravar")).toBe(false);
     expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_fonte).toBeNull();
     expect(concluded()[0].p_estado).toBe("ENVIADA");
+  });
+  it("consulta rápida fora do cache registra o nome da empresa", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
+    const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("brasilapi")) return json({ razao_social: "Empresa rápida Ltda", situacao_cadastral: "ATIVA" }); return fetchMock(input, init); };
+    await run({ fetcher: f });
+    expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args).toMatchObject({ p_resultado: "ENCONTRADO", p_razao_social: "Empresa rápida Ltda" });
+    expect(rpcCalls.filter((x) => x.name === "portaria_registrar_consulta_cnpj")).toHaveLength(1);
+  });
+  it("após 3 s registra indisponível uma vez e guarda resultado tardio somente no cache", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
+    let resolveBrasil!: (response: Response) => void;
+    const brasil = new Promise<Response>((resolve) => { resolveBrasil = resolve; });
+    const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("brasilapi")) return brasil; if (u.includes("receitaws")) throw new Error("fallback não deve iniciar antes da BrasilAPI concluir"); return fetchMock(input, init); };
+    const started = Date.now();
+    await run({ fetcher: f });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2_900);
+    expect(Date.now() - started).toBeLessThan(3_600);
+    expect(rpcCalls.filter((x) => x.name === "portaria_registrar_consulta_cnpj")).toHaveLength(1);
+    expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_resultado).toBe("INDISPONIVEL");
+    expect(backgroundTasks).toHaveLength(1);
+    resolveBrasil(json({ razao_social: "Empresa tardia Ltda", situacao_cadastral: "ATIVA" }));
+    await Promise.all(backgroundTasks);
+    expect(rpcCalls.filter((x) => x.name === "portaria_registrar_consulta_cnpj")).toHaveLength(1);
+    expect(rpcCalls.find((x) => x.name === "portaria_cnpj_cache_gravar")?.args).toMatchObject({ p_cnpj: "12345678000199", p_razao_social: "Empresa tardia Ltda" });
   });
   it("usa BrasilAPI, cai para ReceitaWS e registra CNPJ encontrado", async () => {
     actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })];
