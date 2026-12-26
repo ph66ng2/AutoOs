@@ -998,13 +998,13 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
     ctx.encerrar(sessao).await?;
 
     // CPF válido (com pontuação) → confirmação, sem CONSULTAR_CNPJ; 11 dígitos persistidos.
-    let de = "5571999990060";
+    let de = "5571999990056";
     let (sessao, token) = ctx.ate_formulario(de).await?;
     let (res, _, acao) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": "123.456.789-09", "nome_contato": "Iara", "whatsapp_contato": de})).await?;
     ensure!(res == "CONFIRMAR_EMPRESA" && acao.as_deref() == Some("CONFIRMAR_EMPRESA"), "cpf válido: {res}");
     ensure!(ctx.marcacoes(sessao).await?.is_empty(), "cpf válido sem marcação");
     ensure!(ctx.pendentes(sessao).await? == vec!["CONFIRMAR_EMPRESA".to_string()], "cpf não consulta Receita: {:?}", ctx.pendentes(sessao).await?);
-    let doc: Option<String> = sqlx::query_scalar("SELECT cnpj FROM portaria_contatos WHERE empresa_id = $1 AND telefone_chave = '557199990060'")
+    let doc: Option<String> = sqlx::query_scalar("SELECT cnpj FROM portaria_contatos WHERE empresa_id = $1 AND telefone_chave = '557199990056'")
         .bind(ctx.empresa_a)
         .fetch_one(pool)
         .await?;
@@ -1014,12 +1014,12 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
     ctx.encerrar(sessao).await?;
 
     // CPF com dígito errado → CPF_INVALIDO, persistido, confirmação sem empresa.
-    let de = "5571999990061";
+    let de = "5571999990057";
     let (sessao, token) = ctx.ate_formulario(de).await?;
     let (res, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": "12345678900", "nome_contato": "Jonas", "whatsapp_contato": de})).await?;
     ensure!(res == "CONFIRMAR_EMPRESA", "cpf inválido segue: {res}");
     ensure!(ctx.marcacoes(sessao).await? == vec!["CPF_INVALIDO".to_string()], "marca cpf inválido");
-    let doc: Option<String> = sqlx::query_scalar("SELECT cnpj FROM portaria_contatos WHERE empresa_id = $1 AND telefone_chave = '557199990061'")
+    let doc: Option<String> = sqlx::query_scalar("SELECT cnpj FROM portaria_contatos WHERE empresa_id = $1 AND telefone_chave = '557199990057'")
         .bind(ctx.empresa_a)
         .fetch_one(pool)
         .await?;
