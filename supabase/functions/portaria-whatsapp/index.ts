@@ -11,6 +11,12 @@ async function concluirComRetry(rpc: Rpc, args: Record<string, unknown>): Promis
   return false;
 }
 const json = (body: Record<string, unknown>, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const CNPJ_LOOKUP_DEADLINE_MS = 3_000;
+
+function keepAlive(promise: Promise<unknown>): void {
+  const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }).EdgeRuntime;
+  try { runtime?.waitUntil?.(promise); } catch { /* O resultado tardio é apenas uma otimização de cache. */ }
+}
 
 async function equalSecret(a: string | null, b: string): Promise<boolean> {
   if (a === null) return false;
@@ -75,7 +81,31 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
       const cached = await rpc("portaria_cnpj_cache_obter", { p_cnpj: cnpj });
       const cachedRow = Array.isArray(cached.data) && cached.data.length ? cached.data[0] : null;
       const fromCache = Boolean(cachedRow);
-      const lookup: any = cachedRow ? { resultado: "ENCONTRADO", ...cachedRow } : await consultarCnpj(cnpj, fetcher);
+      let lookup: any;
+      if (cachedRow) {
+        lookup = { resultado: "ENCONTRADO", ...cachedRow };
+      } else {
+        const consulta = consultarCnpj(cnpj, fetcher).catch(() => ({ resultado: "INDISPONIVEL" as const }));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const terminou = Symbol("consulta-cnpj-pendente");
+        const resultado = await Promise.race([
+          consulta,
+          new Promise<typeof terminou>((resolve) => { timer = setTimeout(() => resolve(terminou), CNPJ_LOOKUP_DEADLINE_MS); }),
+        ]);
+        if (timer !== undefined) clearTimeout(timer);
+        if (resultado === terminou) {
+          lookup = { resultado: "INDISPONIVEL" };
+          // Nunca aplicar esse resultado à sessão: portaria_aplicar_consulta pode enfileirar
+          // outra confirmação. O cache é a única gravação segura após a resposta imediata.
+          keepAlive(consulta.then(async (tardio) => {
+            if (tardio.resultado === "ENCONTRADO" && tardio.fonte) {
+              await rpc("portaria_cnpj_cache_gravar", { p_cnpj: cnpj, p_razao_social: tardio.razao_social, p_nome_fantasia: tardio.nome_fantasia, p_situacao: tardio.situacao, p_municipio: tardio.municipio, p_uf: tardio.uf, p_fonte: tardio.fonte });
+            }
+          }).catch(() => undefined));
+        } else {
+          lookup = resultado;
+        }
+      }
       if (!fromCache && lookup.resultado === "ENCONTRADO" && lookup.fonte) {
         await rpc("portaria_cnpj_cache_gravar", { p_cnpj: cnpj, p_razao_social: lookup.razao_social, p_nome_fantasia: lookup.nome_fantasia, p_situacao: lookup.situacao, p_municipio: lookup.municipio, p_uf: lookup.uf, p_fonte: lookup.fonte });
       }
