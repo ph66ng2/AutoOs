@@ -31,19 +31,19 @@ describe("ReleaseHighlightsDialog", () => {
     runtime.write.mockImplementation(async () => { runtime.savedVersion = runtime.version; });
   });
 
-  it("usa a versão real e mostra os textos do JSON da 0.7.0", async () => {
-    runtime.version = "0.7.0";
+  it("usa a versão real e mostra os textos do JSON da 0.7.1", async () => {
+    runtime.version = "0.7.1";
     render(<ReleaseHighlightsDialog enabled />);
 
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("Versão 0.7.0")).toBeInTheDocument();
+    expect(screen.getByText("Versão 0.7.1")).toBeInTheDocument();
     for (const text of [
       "Novidades do AutoOS",
       "O que mudou no seu dia a dia.",
-      "Visual novo no app inteiro, no tema claro e no escuro.",
-      "As telas se atualizam sozinhas quando outro computador muda algo.",
-      "Nova página Suporte para pedir ajuda, com prints.",
-      "No Balcão, a busca acha pelo CPF/CNPJ e pelos contatos.",
+      "Nova Triagem WhatsApp: o BMIBOT recebe e encaminha o cliente.",
+      "Nova tela Notas fiscais para anexar o PDF e o XML das notas.",
+      "Equipamentos filtra por data de entrada e status.",
+      "Equipamentos abre mais rápido na primeira vez.",
     ]) expect(screen.getByText(text)).toBeInTheDocument();
     expect(runtime.getVersion).toHaveBeenCalled();
 
@@ -51,7 +51,7 @@ describe("ReleaseHighlightsDialog", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("ul")?.querySelectorAll("li")).toHaveLength(5);
     expect(dialog.querySelector("details")?.open).toBe(false);
-    expect(screen.getByText("Ver mais 8 novidades")).toBeInTheDocument();
+    expect(screen.getByText("Ver mais 13 novidades")).toBeInTheDocument();
   });
 
   it("grava na apresentação e mostra uma vez por versão, mesmo sem dispensar", async () => {

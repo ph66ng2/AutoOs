@@ -1,6 +1,18 @@
 AutoOS 0.7.1
 
+- Nova Triagem WhatsApp: o BMIBOT recebe o cliente no WhatsApp, pede CNPJ ou CPF e encaminha ao setor certo com um link direto.
+- Em Suporte Técnico e Equipamentos, a triagem pergunta qual é o problema antes de encaminhar. Fora do expediente, destaca o atendimento humano.
+- A tela Triagem WhatsApp mostra os atendimentos, os assuntos e responsáveis, os horários e feriados, e o sino avisa quando um cliente é encaminhado.
+- Nova tela Notas fiscais, no menu e numa aba da OS: anexe o PDF e o XML, e os dados vêm preenchidos pelo arquivo.
+- Notas fiscais aceita NFC-e, NFS-e e CNPJ com letras. Dá para corrigir uma nota salva e acrescentar o PDF ou o XML que faltava.
 - O Início mostra cada seção assim que os dados chegam. O gráfico exibe o ano e esconde os meses futuros.
 - Equipamentos pode ser filtrado por data de entrada e status. Ctrl e Shift ajudam a selecionar várias OS.
 - Marque OS como Pronto em lote e prepare um aviso por cliente.
+- Equipamentos abre mais rápido na primeira vez, e a atualização ao vivo ficou mais leve.
 - Venda de consumíveis tem filtro de período. Os cards de estoque do Balcão têm altura uniforme.
+- O orçamento de venda de consumíveis pode ser enviado pelo WhatsApp oficial, e o cliente recebe um aviso quando uma OS é aberta.
+- O envio de WhatsApp agora usa só a API oficial da Meta.
+- O PIN do perfil vale em todos os computadores, e entrar ficou mais rápido. A tela de perfis lembra o último perfil usado.
+- Se a internet oscilar, o login mostra "Reconectando" em vez de travar.
+- SMTP e Slack de suporte ficam configurados uma vez para toda a empresa.
+- Ícones novos no menu lateral, telas mais fáceis de ler e troca de tema sem piscar.
