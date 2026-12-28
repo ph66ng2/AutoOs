@@ -94,8 +94,8 @@ O formulário é marcado como abandonado (`FORMULARIO_ABANDONADO`, com o alerta 
 
 | Quem chama | Funções |
 | --- | --- |
-| Webhook (service_role) | `portaria_empresa_do_numero`, `portaria_registrar_entrada`, `portaria_registrar_eco`, `portaria_registrar_resposta_flow(phone_number_id, wamid, de, wa_user_id, flow_token, resposta, momento)`, `portaria_registrar_botao(phone_number_id, wamid, de, wa_user_id, id_botao, momento)`, `portaria_marcar_offboarded` |
-| Motor (service_role) | `portaria_reservar_acoes(limite, abandono_min)`, `portaria_concluir_acao(acao, estado, wamid, erro)`, `portaria_cnpj_cache_obter`, `portaria_cnpj_cache_gravar`, `portaria_registrar_consulta_cnpj(sessao, cnpj_consultado, resultado, ...)` (a conclusão precisa devolver o CNPJ da ação; resultados de consultas antigas são ignorados) |
+| Webhook (service_role) | `portaria_empresa_do_numero`, `portaria_registrar_entrada` (compatibilidade), `portaria_registrar_entrada_texto` (entrada com texto, persiste só a resposta à pergunta), `portaria_registrar_eco`, `portaria_registrar_resposta_flow(phone_number_id, wamid, de, wa_user_id, flow_token, resposta, momento)`, `portaria_registrar_botao` (compatibilidade), `portaria_registrar_botao_v2`, `portaria_marcar_offboarded` |
+| Motor (service_role) | `portaria_reservar_acoes(limite, abandono_min)`, `portaria_encaminhar_problemas_expirados()` (30 min), `portaria_concluir_acao(acao, estado, wamid, erro)`, `portaria_cnpj_cache_obter`, `portaria_cnpj_cache_gravar`, `portaria_registrar_consulta_cnpj(sessao, cnpj_consultado, resultado, ...)` (a conclusão precisa devolver o CNPJ da ação; resultados de consultas antigas são ignorados) |
 | Manutenção (service_role) | `portaria_expirar_sessoes()`, `portaria_limpar_retencao()` |
 | Tela (dono; o comando Rust confere a sessão e passa a empresa da sessão) | `portaria_encerrar_sessao(empresa, sessao, perfil)`. Concorrentes, assuntos, contatos e configuração são lidos e gravados direto pelos comandos de `commands/portaria.rs` |
 
@@ -150,13 +150,15 @@ Artefatos versionados, sem nada publicado na Meta nem em produção. O passo a p
 
 ## LGPD e retenção
 
-- O banco não guarda conteúdo de mensagem nenhuma. Dos ecos da equipe ficam só o `wamid`, o número e o horário.
+- O banco não guarda conteúdo de mensagem geral. Exceção: quando a sessão aguarda a pergunta de problema, guarda apenas a resposta textual aparada (até 1000 caracteres) em `portaria_sessoes.problema_descricao`; mídia e mensagens fora desse estado não são persistidas. A exclusão LGPD do contato limpa a descrição. Dos ecos da equipe ficam só o `wamid`, o número e o horário.
+- `TECNICO` e `EQUIPAMENTOS` perguntam: “Para agilizar o seu atendimento, poderia descrever, em poucas palavras, qual é o problema?” A primeira resposta inválida (mídia ou texto vazio) repete a mesma frase; a segunda encaminha com `PROBLEMA_NAO_DESCRITO`. Se não houver resposta, `portaria-whatsapp` chama `portaria_encaminhar_problemas_expirados()` a cada rodada e encaminha após 30 minutos. A sessão continua sujeita à expiração normal.
+- A 0081 adiciona `portaria_registrar_botao_v2` e `portaria_registrar_entrada_texto`; as RPCs antigas permanecem. Deploy gradual: aplicar a migration 0081 primeiro, depois publicar webhook e `portaria-whatsapp`; por último publicar o AutoOS Desktop que mostra a descrição e a remove na exclusão LGPD. O webhook novo depende das RPCs da 0081.
 - `portaria_limpar_retencao()` apaga, por empresa, sessões, eventos e ações com mais de `retencao_meses` (padrão 12), o cache de CNPJ com mais de 30 dias e os contadores de protocolo antigos sem sessão daquele dia. Se um contador antigo já tiver sido removido, a próxima geração recompõe a sequência pelo maior sufixo de protocolo ainda retido. `portaria_contatos` fica enquanto houver relação comercial; a exclusão a pedido é feita pela tela (aba Contatos).
 - **Agendamento:** nenhuma migration do repositório usa `cron.schedule`, e o ambiente de teste não tem pg_cron. Por isso, a 0074 não agenda nada. O motor (PR 3) chama `portaria_expirar_sessoes()` a cada rodada e `portaria_limpar_retencao()` uma vez por dia. Outra opção é agendar no Supabase com `cron.schedule('portaria-retencao', '17 3 * * *', 'SELECT public.portaria_limpar_retencao()')` e `cron.schedule('portaria-expirar', '*/5 * * * *', 'SELECT public.portaria_expirar_sessoes()')`, o que é uma ação em produção e depende do ok do Paulo.
 
 ## Numeração
 
-A portaria começou na 0074; o CPF obrigatório é a 0080, com 78 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 78`; 74, 78, 79 e 80 constam em `REQUIRED_PROMOTION_MIGRATIONS`). Nenhuma versão fica reservada para ela em `scripts/sqlx-reserved-migrations.txt`, que guarda só 45, 46 e 47. A 0074 não foi renumerada: a 0075, a 0076 e a 0077 entraram na `master` antes dela.
+A portaria começou na 0074; o CPF obrigatório é a 0080 e a pergunta de problema é a 0081, com 79 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 79`; 74, 78, 79, 80 e 81 constam em `REQUIRED_PROMOTION_MIGRATIONS`). Nenhuma versão fica reservada para ela em `scripts/sqlx-reserved-migrations.txt`, que guarda só 45, 46 e 47. A 0074 não foi renumerada: a 0075, a 0076 e a 0077 entraram na `master` antes dela.
 
 ## Testes
 

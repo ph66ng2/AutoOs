@@ -10,6 +10,7 @@ export type EstadoSessaoPortaria =
   | "AGUARDANDO_FORMULARIO"
   | "AGUARDANDO_CONFIRMACAO"
   | "AGUARDANDO_ASSUNTO"
+  | "AGUARDANDO_PROBLEMA"
   | "ENCAMINHADA"
   | "EM_ATENDIMENTO_HUMANO"
   | "ENCERRADA"
@@ -20,6 +21,7 @@ export const ROTULO_ESTADO: Record<EstadoSessaoPortaria, string> = {
   AGUARDANDO_FORMULARIO: "Aguardando formulário",
   AGUARDANDO_CONFIRMACAO: "Aguardando confirmação",
   AGUARDANDO_ASSUNTO: "Aguardando assunto",
+  AGUARDANDO_PROBLEMA: "Aguardando descrição do problema",
   ENCAMINHADA: "Encaminhada",
   EM_ATENDIMENTO_HUMANO: "Atendimento humano",
   ENCERRADA: "Encerrada",
@@ -33,6 +35,7 @@ export const FILTROS_ESTADO: { valor: EstadoSessaoPortaria | null; rotulo: strin
   { valor: "AGUARDANDO_FORMULARIO", rotulo: ROTULO_ESTADO.AGUARDANDO_FORMULARIO },
   { valor: "AGUARDANDO_CONFIRMACAO", rotulo: ROTULO_ESTADO.AGUARDANDO_CONFIRMACAO },
   { valor: "AGUARDANDO_ASSUNTO", rotulo: ROTULO_ESTADO.AGUARDANDO_ASSUNTO },
+  { valor: "AGUARDANDO_PROBLEMA", rotulo: ROTULO_ESTADO.AGUARDANDO_PROBLEMA },
   { valor: "ENCAMINHADA", rotulo: ROTULO_ESTADO.ENCAMINHADA },
   { valor: "EM_ATENDIMENTO_HUMANO", rotulo: ROTULO_ESTADO.EM_ATENDIMENTO_HUMANO },
   { valor: "ENCERRADA", rotulo: ROTULO_ESTADO.ENCERRADA },
@@ -78,6 +81,7 @@ export const ROTULO_MARCACAO: Record<string, string> = {
   CONFERIR_CADASTRO: "Conferir cadastro",
   ASSUNTO_NAO_ESCOLHIDO: "Assunto não escolhido",
   LIMITE_DE_CORRECOES: "Limite de correções",
+  PROBLEMA_NAO_DESCRITO: "Problema não descrito",
 };
 
 export function rotuloMarcacao(marcacao: string): string {

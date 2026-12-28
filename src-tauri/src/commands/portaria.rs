@@ -188,6 +188,7 @@ pub struct PortariaSessaoResumo {
     pub whatsapp_contato: Option<String>,
     pub situacao_cnpj: Option<String>,
     pub assunto_codigo: Option<String>,
+    pub problema_descricao: Option<String>,
     pub responsaveis: Option<Vec<String>>,
     pub marcacoes: Vec<String>,
     pub reconhecido_autoos: bool,
@@ -292,7 +293,7 @@ SELECT b.id,b.empresa_id,b.protocolo,b.estado,b.telefone_wa,b.nome_perfil,
   COALESCE(b.c_razao, b.cl_razao, b.cl_fantasia, b.cl_nome) AS razao_social,
   COALESCE(b.c_nome, NULLIF(btrim(b.nome_tratamento),'')) AS nome_contato,
   b.c_whats AS whatsapp_contato, b.c_situacao AS situacao_cnpj,
-  b.assunto_codigo,b.responsaveis,b.marcacoes,b.reconhecido_autoos,b.ultima_entrada_em::text,b.encaminhada_em::text,
+  b.assunto_codigo,b.problema_descricao,b.responsaveis,b.marcacoes,b.reconhecido_autoos,b.ultima_entrada_em::text,b.encaminhada_em::text,
   (SELECT count(*) FROM portaria_acoes ac WHERE ac.sessao_id=b.id AND ac.estado IN ('PENDENTE','ENVIANDO')) AS pendentes
 FROM base b
 WHERE $3::text IS NULL
@@ -607,8 +608,9 @@ pub async fn portaria_excluir_contato(empresa_id: i32, contato_id: i64) -> Resul
     };
     // Sessões ligadas ao contato ou ao mesmo número (inclui as que já perderam o contato_id).
     sqlx::query(
-        "UPDATE portaria_sessoes SET nome_tratamento=NULL, atualizado_em=statement_timestamp()
-         WHERE empresa_id=$1 AND (contato_id=$2 OR telefone_chave=$3) AND nome_tratamento IS NOT NULL",
+        "UPDATE portaria_sessoes SET nome_tratamento=NULL, problema_descricao=NULL, atualizado_em=statement_timestamp()
+         WHERE empresa_id=$1 AND (contato_id=$2 OR telefone_chave=$3)
+           AND (nome_tratamento IS NOT NULL OR problema_descricao IS NOT NULL)",
     )
     .bind(a)
     .bind(contato_id)
