@@ -180,6 +180,7 @@ function LinhaSessao({ sessao, ocupado, onEncerrar }: { sessao: PortariaSessaoRe
         ) : (
           <span className="text-sm text-muted-foreground">—</span>
         )}
+        {sessao.problemaDescricao && <p className="mt-1 whitespace-pre-wrap text-xs text-muted-foreground">Problema: {sessao.problemaDescricao}</p>}
       </TableCell>
       <TableCell className="max-w-[260px] py-3"><Marcacoes marcacoes={sessao.marcacoes} /></TableCell>
       <TableCell className="whitespace-nowrap py-3 text-sm text-muted-foreground">

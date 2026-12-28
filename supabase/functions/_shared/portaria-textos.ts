@@ -68,6 +68,10 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
     const rows = (Array.isArray(p.assuntos) ? p.assuntos : []).slice(0, 10).map((x: any) => ({ id: s(x.id).slice(0, 200), title: s(x.titulo ?? x.rotulo).slice(0, 24), ...(s(x.descricao) ? { description: s(x.descricao).slice(0, 72) } : {}) }));
     return { ...common, type: "interactive", interactive: { type: "list", body: { text: textoMenuAssunto(a.tipo, p) }, action: { button: "Escolher assunto", sections: [{ title: "Assuntos", rows }] } } };
   }
+  if (a.tipo === "PERGUNTA_PROBLEMA") {
+    const body = "Para agilizar o seu atendimento, poderia descrever, em poucas palavras, qual é o problema?";
+    return { ...common, type: "text", text: { preview_url: false, body } };
+  }
   const situation = s(p.horario ?? p.situacao_horario);
   const abertura = s(p.abertura_hoje);
   const proximaAbertura = s(p.proxima_abertura_hoje);

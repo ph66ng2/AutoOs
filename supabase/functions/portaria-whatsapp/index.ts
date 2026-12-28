@@ -61,6 +61,8 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
   const limit = Math.max(1, Math.min(50, Number.isInteger(body.limite) ? body.limite : 10));
   const expired = await rpc("portaria_expirar_sessoes", {});
   if (!expired.ok) return json({ error: "manutencao_indisponivel" }, 503);
+  const problemTimeout = await rpc("portaria_encaminhar_problemas_expirados", {});
+  if (!problemTimeout.ok) return json({ error: "manutencao_indisponivel" }, 503);
   let retention: any = null;
   if (body.limpar_retencao === true) { const r = await rpc("portaria_limpar_retencao", {}); if (!r.ok) return json({ error: "retencao_indisponivel" }, 503); retention = r.data; }
   const result = { expiradas: Number(expired.data?.[0]?.expiradas ?? 0), abandonos: Number(expired.data?.[0]?.abandonos ?? 0), processadas: 0, enviadas: 0, falhas: 0, incertas: 0, ...(retention ? { retencao: retention } : {}) };

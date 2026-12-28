@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { handlePortariaRequest } from "../../supabase/functions/portaria-whatsapp/index.ts";
+import { buildPortariaMessage } from "../../supabase/functions/_shared/portaria-textos.ts";
+import { processarMensagemDaPortaria } from "../../supabase/functions/_shared/portaria-webhook.ts";
 
 const SECRET = "portaria-secret-test-123456789";
 const envData: Record<string, string> = { PORTARIA_CRON_SECRET: SECRET, SUPABASE_SERVICE_ROLE_KEY: "service-role-test", SUPABASE_URL: "https://db.example", WHATSAPP_PORTARIA_ACCESS_TOKEN: "wa-secret-token" };
@@ -66,10 +68,20 @@ describe("portaria-whatsapp", () => {
   });
   it("expira no início, limita reserva e só limpa retenção quando solicitado", async () => {
     await run({ body: { limite: 90 } });
-    expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_reservar_acoes"]);
-    expect(rpcCalls[1].args.p_limite).toBe(1);
+    expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_encaminhar_problemas_expirados", "portaria_reservar_acoes"]);
+    expect(rpcCalls[2].args.p_limite).toBe(1);
     rpcCalls = []; await run({ body: { limpar_retencao: true, limite: 3 } });
-    expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_limpar_retencao", "portaria_reservar_acoes"]);
+    expect(rpcCalls.map((x) => x.name)).toEqual(["portaria_expirar_sessoes", "portaria_encaminhar_problemas_expirados", "portaria_limpar_retencao", "portaria_reservar_acoes"]);
+  });
+  it("faz a pergunta curta de problema como texto", () => {
+    const msg = buildPortariaMessage(action("PERGUNTA_PROBLEMA")) as any;
+    expect(msg.type).toBe("text");
+    expect(msg.text.body).toBe("Para agilizar o seu atendimento, poderia descrever, em poucas palavras, qual é o problema?");
+  });
+  it("repassa apenas texto e texto.body para a RPC compatível", async () => {
+    const callRpc = vi.fn(async () => ({ ok: true as const, data: {} }));
+    await processarMensagemDaPortaria({ id: "wamid.problem", from: "5571999990000", type: "text", text: { body: "  Impressora sem conexão  " } }, [], "12345", callRpc);
+    expect(callRpc).toHaveBeenCalledWith("portaria_registrar_entrada_texto", expect.objectContaining({ p_tipo: "text", p_texto: "Impressora sem conexão" }));
   });
   it.each(["SAUDACAO_FLOW", "REENVIAR_FLOW"]) ("envia Flow %s", async (tipo) => {
     actions = [action(tipo)]; await run();

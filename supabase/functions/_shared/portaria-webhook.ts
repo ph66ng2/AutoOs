@@ -2,7 +2,7 @@
 // (migration 0074). No número compartilhado, status de entrega e respostas citando aviso de OS
 // seguem para o BMIBOT; todo o resto vai para a Portaria Digital.
 //
-// LGPD: nenhum conteúdo de mensagem (do cliente ou da equipe) é lido, guardado ou logado aqui.
+// LGPD: conteúdo só é repassado para a RPC que o guarda se a sessão aguarda a descrição do problema.
 // Só vão ao banco ids, números, tipo normalizado e horário. A exceção é a resposta estruturada do
 // Flow (`nfm_reply`), que o motor precisa para o cadastro e segue direto para a RPC, sem log.
 
@@ -136,12 +136,13 @@ export async function processarMensagemDaPortaria(
       p_momento: momento,
     };
   } else if (message.type === "interactive" && (str(interactive?.button_reply?.id) || str(interactive?.list_reply?.id))) {
-    name = "portaria_registrar_botao";
+    name = "portaria_registrar_botao_v2";
     args = { ...base, p_id_botao: str(interactive?.button_reply?.id) ?? str(interactive?.list_reply?.id), p_momento: momento };
   } else {
     const contato = contacts?.find((item) => typeof item?.wa_id === "string" && item.wa_id.replace(/\D/g, "") === de);
-    name = "portaria_registrar_entrada";
-    args = { ...base, p_nome_perfil: str(contato?.profile?.name, 80), p_tipo: normalizarTipo(message.type), p_momento: momento };
+    name = "portaria_registrar_entrada_texto";
+    args = { ...base, p_nome_perfil: str(contato?.profile?.name, 80), p_tipo: normalizarTipo(message.type),
+      p_texto: message.type === "text" ? str((message.text as Json | undefined)?.body, 1000) : null, p_momento: momento };
   }
   const result = await callRpc(name, args);
   if (!result.ok) {
