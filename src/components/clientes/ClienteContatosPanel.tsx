@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { formatarDocumentoCompleto } from "@/lib/documento";
 import { Edit, KeyRound, Mail, Phone, Plus, UserRound, UserX } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -43,10 +44,7 @@ interface ClienteContatosPanelProps {
 }
 
 function formatarDocumentoCliente(valor: string) {
-  const d = valor.replace(/\D/g, "");
-  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
-  if (d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
-  return valor;
+  return formatarDocumentoCompleto(valor) ?? valor;
 }
 
 export function ClienteContatosPanel({ cliente, empresaId }: ClienteContatosPanelProps) {

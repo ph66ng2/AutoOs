@@ -21,6 +21,7 @@
  * ╚══════════════════════════════════════════════════════════════╝
  */
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { normalizarDocumento } from "@/lib/documento";
 import { classeDestaque } from "@/lib/ao-vivo";
 import { useDeslizeDaLista } from "@/hooks/useDeslizeDaLista";
 import { useEstadoLembrado, usePrimeiraPaginaAoFiltrar } from "@/hooks/useEstadoLembrado";
@@ -197,7 +198,7 @@ export default function Clientes() {
       const eraPj = Boolean(
         editando && (
           editando.tipo_pessoa === "PJ"
-          || (editando.documento || editando.cpf_cnpj || "").replace(/\D/g, "").length === 14
+          || detectarTipoDocumento(editando.documento || editando.cpf_cnpj || "") === "CNPJ"
         ),
       );
       if (editando && !eraPj) {
@@ -379,7 +380,7 @@ export default function Clientes() {
     setErroDocumentoDuplicado(null);
     setEditando(c);
     const doc = c.documento || c.cpf_cnpj || "";
-    const isPj = c.tipo_pessoa === "PJ" || doc.replace(/\D/g, "").length === 14;
+    const isPj = c.tipo_pessoa === "PJ" || detectarTipoDocumento(doc) === "CNPJ";
     setTipoPessoa(isPj ? "PJ" : "PF");
     form.reset({
       documento: doc ? formatarDocumento(doc) : "",
@@ -418,12 +419,12 @@ export default function Clientes() {
     setErroDocumentoDuplicado(null);
     setSalvando(true);
     try {
-      const docNumeros = data.documento.replace(/\D/g, "");
-      const isPJ = docNumeros.length === 14;
+      const documento = normalizarDocumento(data.documento);
+      const isPJ = detectarTipoDocumento(documento) === "CNPJ";
       const payload: Omit<Cliente, "id"> = {
         tipo_pessoa: isPJ ? "PJ" : "PF",
-        documento: docNumeros,
-        cpf_cnpj: docNumeros,
+        documento,
+        cpf_cnpj: documento,
         nome: isPJ ? (data.nome_fantasia || data.razao_social || "") : (data.nome || ""),
         razao_social: isPJ ? (data.razao_social || null) : null,
         nome_fantasia: isPJ ? (data.nome_fantasia || null) : null,
@@ -747,7 +748,7 @@ export default function Clientes() {
                     <p className="flex items-center gap-1 font-mono text-xs text-muted-foreground">
                       {documentoExibicaoCliente(clienteAberto)}
                       {documentoExibicaoCliente(clienteAberto) !== "—" && (
-                        <BotaoCopiar valor={(clienteAberto.documento || clienteAberto.cpf_cnpj || "").replace(/\D/g, "")} rotulo="CPF/CNPJ" />
+                        <BotaoCopiar valor={normalizarDocumento(clienteAberto.documento || clienteAberto.cpf_cnpj)} rotulo="CPF/CNPJ" />
                       )}
                     </p>
                   </div>
@@ -916,7 +917,7 @@ export default function Clientes() {
         erroDocumentoDuplicado={erroDocumentoDuplicado}
         onDismissDuplicate={() => setErroDocumentoDuplicado(null)}
         onBuscarClienteExistente={() => {
-          const documento = form.getValues("documento").replace(/\D/g, "");
+          const documento = normalizarDocumento(form.getValues("documento"));
           setBusca(documento);
           setErroDocumentoDuplicado(null);
           setDialogOpen(false);

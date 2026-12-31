@@ -1,11 +1,14 @@
 import { validarCNPJ } from "@/lib/validations";
 import { db } from "@/lib/db";
+import { normalizarDocumento } from "@/lib/documento";
 
 const BRASIL_API_CNPJ_URL = "https://brasilapi.com.br/api/cnpj/v1";
 const DEFAULT_TIMEOUT_MS = 8_000;
 
 export type CnpjLookupErrorCode =
   | "invalid"
+  /** As consultas públicas ainda não reconhecem este CNPJ com letras. */
+  | "unsupported"
   | "not_found"
   | "rate_limited"
   | "unavailable"
@@ -99,10 +102,6 @@ class HttpStatusError extends Error {
 const cache = new Map<string, CnpjLookupResult>();
 const inFlight = new Map<string, Promise<CnpjLookupResult>>();
 
-function somenteDigitos(cnpj: string): string {
-  return cnpj.replace(/\D/g, "");
-}
-
 function texto(value: unknown): string {
   if (typeof value === "string" || typeof value === "number") {
     return String(value).trim();
@@ -134,7 +133,13 @@ function normalizarResposta(payload: unknown): CnpjLookupResult {
   };
 }
 
-function erroHttp(status: number): CnpjLookupError {
+const MENSAGEM_CNPJ_COM_LETRAS =
+  "A consulta pública ainda não reconhece este CNPJ com letras. Preencha os dados manualmente.";
+
+function erroHttp(status: number, cnpj: string): CnpjLookupError {
+  if ([400, 404, 422].includes(status) && /[A-Z]/.test(cnpj)) {
+    return new CnpjLookupError("unsupported", MENSAGEM_CNPJ_COM_LETRAS);
+  }
   if (status === 400) {
     return new CnpjLookupError("invalid", "O CNPJ informado foi rejeitado pela consulta.");
   }
@@ -186,7 +191,7 @@ class TauriCnpjProvider implements CnpjLookupProvider {
 
 function erroDoBackend(error: unknown): CnpjLookupError | null {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  const match = /^CNPJ_LOOKUP\|(invalid|not_found|rate_limited|unavailable|timeout|offline)\|(.+)$/s.exec(message);
+  const match = /^CNPJ_LOOKUP\|(invalid|unsupported|not_found|rate_limited|unavailable|timeout|offline)\|(.+)$/s.exec(message);
   if (!match) return null;
 
   return new CnpjLookupError(match[1] as CnpjLookupErrorCode, match[2]);
@@ -210,6 +215,8 @@ function mensagemErroGenerica(code: CnpjLookupErrorCode): string {
   switch (code) {
     case "invalid":
       return "Informe um CNPJ válido para consultar.";
+    case "unsupported":
+      return MENSAGEM_CNPJ_COM_LETRAS;
     case "not_found":
       return "CNPJ não encontrado na base consultada.";
     case "rate_limited":
@@ -260,7 +267,7 @@ async function consultarSemCache(
       throw error;
     }
     if (error instanceof HttpStatusError) {
-      throw erroHttp(error.status);
+      throw erroHttp(error.status, cnpj);
     }
     const backendError = erroDoBackend(error);
     if (backendError) {
@@ -290,25 +297,25 @@ export function consultarCnpj(
   cnpj: string,
   options: CnpjLookupOptions = {},
 ): Promise<CnpjLookupResult> {
-  const numeros = somenteDigitos(cnpj);
-  if (!validarCNPJ(numeros)) {
+  const documento = normalizarDocumento(cnpj);
+  if (!validarCNPJ(documento)) {
     return Promise.reject(new CnpjLookupError("invalid", mensagemErroGenerica("invalid")));
   }
 
-  const cached = cache.get(numeros);
+  const cached = cache.get(documento);
   if (cached) return Promise.resolve(cached);
 
-  const running = inFlight.get(numeros);
+  const running = inFlight.get(documento);
   if (running) return running;
 
-  const request = consultarSemCache(numeros, options);
-  inFlight.set(numeros, request);
+  const request = consultarSemCache(documento, options);
+  inFlight.set(documento, request);
   void request.then(
     () => {
-      if (inFlight.get(numeros) === request) inFlight.delete(numeros);
+      if (inFlight.get(documento) === request) inFlight.delete(documento);
     },
     () => {
-      if (inFlight.get(numeros) === request) inFlight.delete(numeros);
+      if (inFlight.get(documento) === request) inFlight.delete(documento);
     },
   );
   return request;

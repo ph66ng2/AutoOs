@@ -1,5 +1,6 @@
 /** Aba Concorrentes: CNPJs que a portaria marca como CONCORRENTE. Só a equipe vê. */
 import { useState, type FormEvent } from "react";
+import { mascararCnpj, tipoDocumento } from "@/lib/documento";
 import { EyeOff, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,8 +31,8 @@ export function PortariaConcorrentes({ podeEditar }: { podeEditar: boolean }) {
 
   async function enviar(evento: FormEvent) {
     evento.preventDefault();
-    if (cnpj.replace(/\D/g, "").length !== 14) {
-      setErroForm("Informe os 14 dígitos do CNPJ.");
+    if (tipoDocumento(cnpj) !== "CNPJ") {
+      setErroForm("Informe as 14 posições do CNPJ (pode ter letras).");
       return;
     }
     setSalvando(true);
@@ -70,7 +71,7 @@ export function PortariaConcorrentes({ podeEditar }: { podeEditar: boolean }) {
         <form onSubmit={(evento) => void enviar(evento)} className="grid gap-3 rounded-xl border p-4 sm:grid-cols-[180px_1fr_1fr_auto] sm:items-end" aria-label="Adicionar concorrente">
           <div className="space-y-2">
             <Label htmlFor="concorrente-cnpj">CNPJ</Label>
-            <Input id="concorrente-cnpj" inputMode="numeric" value={cnpj} onChange={(e) => setCnpj(e.target.value)} placeholder="00.000.000/0000-00" />
+            <Input id="concorrente-cnpj" autoCapitalize="characters" value={cnpj} onChange={(e) => setCnpj(mascararCnpj(e.target.value))} placeholder="00.000.000/0000-00" />
           </div>
           <div className="space-y-2">
             <Label htmlFor="concorrente-nome">Nome (opcional)</Label>

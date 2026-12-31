@@ -40,7 +40,11 @@ A mesma migration troca `portaria_concluir_acao` para não enfileirar mais `CART
 
 ### CNPJ ou CPF obrigatório (0080, 26/12/2026)
 
-A migration `0080_portaria_cpf_obrigatorio` é genérica e não grava dados de nenhuma empresa. `portaria_contatos.cnpj` passa a aceitar 11 dígitos (CPF) ou 14 (CNPJ). O Flow pede **CNPJ ou CPF** obrigatório e deixa de ter a opção "Não possuo CNPJ". No banco, `portaria_cpf_valido` confere os dígitos do CPF; CPF válido segue para confirmação sem `CONSULTAR_CNPJ`; CPF inválido leva a marcação `CPF_INVALIDO`. Payloads antigos com `sem_cnpj` ou documento vazio continuam no fallback anterior. Se a 0074 for reaplicada à mão, reaplique a 0080 depois.
+A migration `0080_portaria_cpf_obrigatorio` é genérica e não grava dados de nenhuma empresa. `portaria_contatos.cnpj` passa a aceitar 11 dígitos (CPF) ou 14 (CNPJ). O Flow pede **CNPJ ou CPF** obrigatório e deixa de ter a opção "Não possuo CNPJ". No banco, `portaria_cpf_valido` confere os dígitos do CPF; CPF válido segue para confirmação sem `CONSULTAR_CNPJ`; CPF inválido leva a marcação `CPF_INVALIDO`. Payloads antigos com `sem_cnpj` ou documento vazio continuam no fallback anterior. Se a 0074 for reaplicada à mão, reaplique a 0080 e a 0082 depois.
+
+### CNPJ alfanumérico (0082, 30/12/2026)
+
+O CNPJ pode ter letras nas 12 primeiras posições (IN RFB 2.229/2024); os 2 dígitos verificadores são números. A `0082_cnpj_alfanumerico` abre os `CHECK` de `portaria_contatos`, `portaria_concorrentes` e `portaria_cnpj_cache`, ensina `portaria_cnpj_valido` e `portaria_formatar_cnpj` a lidar com letras e troca a leitura "só dígitos" por `autoos_documento_normalizado` (tira máscara e rótulo, letras em maiúsculas, nunca descarta letra). Documento com letra fora do formato de CNPJ (`529982247A25`) leva `CNPJ_INVALIDO` ou `CPF_INVALIDO` e não é gravado; texto sem nenhum número conta como não informado. As fontes públicas podem ainda não conhecer esses CNPJs: nesse caso 404 conta como `INDISPONIVEL`, não como `NAO_ENCONTRADO`, e o atendimento segue. Não grava dados de nenhuma empresa.
 
 O `rotulo` é o título da linha na lista interativa do WhatsApp, que a Meta limita a 24 caracteres (há um `CHECK` para isso). Por esse limite, "Projetos (RFID e coletor de dados)" ficou dividido em `rotulo` "Projetos" e `descricao` "RFID e coletor de dados" (a linha de baixo, até 72 caracteres). A semeadura usa `ON CONFLICT DO NOTHING`, então rodar de novo não desfaz o que a empresa editou.
 
@@ -53,10 +57,10 @@ O `rotulo` é o título da linha na lista interativa do WhatsApp, que a Meta lim
 - Quando a Meta fornece apenas `wa_user_id`, o contato salvo usa `u:<id>` e também é reconhecido nas sessões seguintes; as buscas do cadastro AutoOS continuam restritas às chaves numéricas de telefone.
 - Desconhecido recebe `SAUDACAO_FLOW` mais um `LEMBRETE` agendado (atraso + `lembrete_apos_min`). As duas ações esperam o atraso da primeira resposta.
 - Flow recebido:
-  - CNPJ válido (14 dígitos): usa o cache, se existir, e senão enfileira `CONSULTAR_CNPJ` para o motor. Depois vem `CONFIRMAR_EMPRESA`.
+  - CNPJ válido (14 posições, com ou sem letras): usa o cache, se existir, e senão enfileira `CONSULTAR_CNPJ` para o motor. Depois vem `CONFIRMAR_EMPRESA`.
   - CPF válido (11 dígitos): persiste o CPF, não consulta a Receita e vai direto para `CONFIRMAR_EMPRESA` (a mensagem mostra o CPF, sem razão social).
   - Documento vazio (payload antigo, sem `sem_cnpj`): o Flow é reenviado uma vez e, na segunda resposta, a sessão segue com `CNPJ_NAO_INFORMADO`.
-  - CNPJ inválido, CPF inválido ou "sem CNPJ" (Flow antigo): vai direto para a confirmação, só com nome e WhatsApp (e o documento quando os 11 ou 14 dígitos foram gravados).
+  - CNPJ inválido, CPF inválido ou "sem CNPJ" (Flow antigo): vai direto para a confirmação, só com nome e WhatsApp (e o documento quando o CPF ou CNPJ foi gravado).
 - Botões, com ids definidos pelo motor:
   - `confirmo` leva ao menu.
   - `corrigir` reenvia o Flow, no máximo 2 vezes. Depois disso, encaminha como OUTRO com a marcação `LIMITE_DE_CORRECOES`.
@@ -158,7 +162,7 @@ Artefatos versionados, sem nada publicado na Meta nem em produção. O passo a p
 
 ## Numeração
 
-A portaria começou na 0074; o CPF obrigatório é a 0080 e a pergunta de problema é a 0081, com 79 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 79`; 74, 78, 79, 80 e 81 constam em `REQUIRED_PROMOTION_MIGRATIONS`). Nenhuma versão fica reservada para ela em `scripts/sqlx-reserved-migrations.txt`, que guarda só 45, 46 e 47. A 0074 não foi renumerada: a 0075, a 0076 e a 0077 entraram na `master` antes dela.
+A portaria começou na 0074; o CPF obrigatório é a 0080 a pergunta de problema é a 0081 e o CNPJ alfanumérico é a 0082, com 80 arquivos de migration nesta branch (`EXPECTED_MIGRATION_COUNT = 80`; 74, 78, 79, 80, 81 e 82 constam em `REQUIRED_PROMOTION_MIGRATIONS`). Nenhuma versão fica reservada para ela em `scripts/sqlx-reserved-migrations.txt`, que guarda só 45, 46 e 47. A 0074 não foi renumerada: a 0075, a 0076 e a 0077 entraram na `master` antes dela.
 
 ## Testes
 

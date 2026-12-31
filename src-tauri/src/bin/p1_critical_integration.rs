@@ -600,6 +600,54 @@ async fn main() -> Result<()> {
     // Marcador de resultado (não é debug): writeln por causa do filtro do pre-qa-check.
     std::io::Write::write_all(&mut std::io::stdout(), b"P1_INTEGRATION_SIMPLE_LISTING_SEARCH=ok\n")?;
 
+    // CNPJ alfanumérico: a busca acha com máscara, minúsculas ou só um trecho, em todas as listas.
+    sqlx::query("UPDATE clientes SET documento = '00000000E08G12', cpf_cnpj = '00000000E08G12' WHERE id = $1")
+        .bind(cliente.id)
+        .execute(&pool)
+        .await?;
+    for busca in ["00.000.000/E08G-12", "00000000e08g12", "000/e08g"] {
+        let achados = equipamentos::listar_equipamentos_on_connection(
+            &mut legacy_first_connection,
+            empresa_id,
+            Some(0),
+            Some(busca),
+            None,
+        )
+        .await
+        .map_err(|error| anyhow!(error))?;
+        if !achados.iter().any(|item| item.id == equipamento.id) {
+            return Err(anyhow!("equipment listing did not find the alphanumeric CNPJ by {}", busca));
+        }
+        let clientes_achados = clientes::listar_clientes_paginados(None, Some(busca.to_string()), None, None)
+            .await
+            .map_err(|error| anyhow!(error))?;
+        if !clientes_achados.items.iter().any(|item| item.id == cliente.id) {
+            return Err(anyhow!("client listing did not find the alphanumeric CNPJ by {}", busca));
+        }
+        // Estas consultas são montadas em tempo de execução: aqui basta o banco aceitá-las.
+        commands::portaria::portaria_listar_sessoes(empresa_id, None, Some(busca.to_string()), None, None, None)
+            .await
+            .map_err(|error| anyhow!(error))?;
+        commands::portaria::portaria_listar_contatos(empresa_id, Some(busca.to_string()), None, None, None)
+            .await
+            .map_err(|error| anyhow!(error))?;
+        commands::orcamentos_insumos::listar_orcamentos_insumos(
+            Some(commands::orcamentos_insumos::FiltrosOrcamentosInsumos {
+                busca: Some(busca.to_string()),
+                ..Default::default()
+            }),
+            None,
+        )
+        .await
+        .map_err(|error| anyhow!(error))?;
+    }
+    sqlx::query("UPDATE clientes SET documento = $2, cpf_cnpj = $2 WHERE id = $1")
+        .bind(cliente.id)
+        .bind(&documento_cliente)
+        .execute(&pool)
+        .await?;
+    std::io::Write::write_all(&mut std::io::stdout(), b"P1_INTEGRATION_ALPHANUMERIC_CNPJ_SEARCH=ok\n")?;
+
     verificacoes::salvar_verificacao_tecnica(VerificacaoInput {
         equipamento_id: equipamento.id,
         empresa_id: Some(empresa_id),

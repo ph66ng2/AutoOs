@@ -23,6 +23,7 @@ static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const MIGRATION_0074: &str = include_str!("../../migrations/0074_portaria_digital.sql");
 const MIGRATION_0080: &str = include_str!("../../migrations/0080_portaria_cpf_obrigatorio.sql");
 const MIGRATION_0081: &str = include_str!("../../migrations/0081_portaria_pergunta_problema.sql");
+const MIGRATION_0082: &str = include_str!("../../migrations/0082_cnpj_alfanumerico.sql");
 const PREFIXO_EMAIL: &str = "test-portaria-digital-";
 const NUMERO_A: &str = "880100000001";
 const NUMERO_B: &str = "880100000002";
@@ -452,6 +453,12 @@ async fn main() -> Result<()> {
         .execute(&pool)
         .await
         .context("reaplicar 0081 (2)")?;
+    for vez in 1..=2 {
+        sqlx::raw_sql(MIGRATION_0082)
+            .execute(&pool)
+            .await
+            .with_context(|| format!("reaplicar 0082 ({vez})"))?;
+    }
 
     limpar(&pool).await?;
     let empresa_a = criar_empresa(&pool, "a").await?;
@@ -1954,6 +1961,87 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
     ensure!(m.contains(&"CNPJ_INATIVO".to_string()), "inativo: {m:?}");
     ctx.encerrar(sessao).await?;
 
+    // CNPJ alfanumérico (0082), com máscara e minúsculas: gravado normalizado, consultado e em cache.
+    // O cache é global (dado público): uma execução anterior no mesmo banco pularia a consulta.
+    sqlx::query("DELETE FROM portaria_cnpj_cache WHERE cnpj = '00000000E08G12'")
+        .execute(pool)
+        .await?;
+    let de = "5571999990058";
+    let (sessao, token) = ctx.ate_formulario(de).await?;
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": "00.000.000/e08g-12", "nome_contato": "Íris", "whatsapp_contato": de})).await?;
+    ensure!(res == "CONSULTAR_CNPJ", "CNPJ com letras é consultado: {res}");
+    ensure!(ctx.marcacoes(sessao).await?.is_empty(), "sem marcação");
+    let consulta = ctx
+        .reservar()
+        .await?
+        .into_iter()
+        .find(|r| r.sessao_id == sessao)
+        .context("consulta alfanumérica")?;
+    ensure!(consulta.payload["cnpj"] == "00000000E08G12", "payload: {}", consulta.payload);
+    let aplicada: String = sqlx::query_scalar("SELECT portaria_registrar_consulta_cnpj($1, '00000000E08G12', 'ENCONTRADO', 'Banco Exemplo SA', NULL, 'ATIVA', NULL, NULL, 'BRASILAPI')")
+        .bind(sessao)
+        .fetch_one(pool)
+        .await?;
+    ensure!(aplicada == "CONFIRMAR_EMPRESA", "consulta aplicada: {aplicada}");
+    ctx.concluir(consulta.acao_id, "ENVIADA", None).await?;
+    let conf = ctx
+        .enviar_tudo(sessao)
+        .await?
+        .into_iter()
+        .find(|r| r.tipo == "CONFIRMAR_EMPRESA")
+        .context("confirmação alfanumérica")?;
+    ensure!(conf.payload["cnpj"] == "00.000.000/E08G-12", "máscara: {}", conf.payload);
+    let em_cache: Option<String> = sqlx::query_scalar("SELECT razao_social FROM portaria_cnpj_cache_obter('00.000.000/E08G-12')")
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+    ensure!(em_cache.as_deref() == Some("Banco Exemplo SA"), "cache: {em_cache:?}");
+    sqlx::query("INSERT INTO portaria_concorrentes (empresa_id, cnpj) VALUES ($1, '12ABC34501DE35')")
+        .bind(ctx.empresa_a)
+        .execute(pool)
+        .await
+        .context("concorrente com letras")?;
+    ctx.encerrar(sessao).await?;
+
+    // Letra fora do formato de CNPJ: marcado inválido, nunca vira outro documento (529.982.247-25).
+    for (de, documento, marca) in [
+        ("5571999980761", "529982247A25", "CNPJ_INVALIDO"),
+        ("5571999980762", "529982247A2B5C", "CNPJ_INVALIDO"),
+        ("5571999980763", "529.982.247-2A", "CPF_INVALIDO"),
+    ] {
+        let (sessao, token) = ctx.ate_formulario(de).await?;
+        let (res, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": documento, "nome_contato": "Lia", "whatsapp_contato": de})).await?;
+        ensure!(res == "CONFIRMAR_EMPRESA", "{documento} segue sem consulta: {res}");
+        let m = ctx.marcacoes(sessao).await?;
+        ensure!(m == vec![marca.to_string()], "{documento}: {m:?}");
+        let gravado: Option<String> = sqlx::query_scalar("SELECT pc.cnpj FROM portaria_contatos pc JOIN portaria_sessoes s ON s.contato_id = pc.id WHERE s.id = $1")
+            .bind(sessao)
+            .fetch_one(pool)
+            .await?;
+        ensure!(gravado.is_none(), "{documento} gravado como {gravado:?}");
+        ctx.encerrar(sessao).await?;
+    }
+    // Texto sem número é documento não informado, não documento inválido.
+    let de = "5571999980764";
+    let (sessao, token) = ctx.ate_formulario(de).await?;
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": "não tenho", "nome_contato": "Lia", "whatsapp_contato": de})).await?;
+    ensure!(res == "PEDIR_CNPJ", "texto sem número pede de novo: {res}");
+    ctx.encerrar(sessao).await?;
+    for (entrada, esperado) in [
+        ("CPF: 529.982.247-25", "52998224725"),
+        ("cnpj: 00.000.000/e08g-12", "00000000E08G12"),
+        ("CNPJ 11.222.333/0001-81", "11222333000181"),
+        ("529982247A25", "529982247A25"),
+        ("00000000E08G1A", "00000000E08G1A"),
+        ("", ""),
+    ] {
+        let v: String = sqlx::query_scalar("SELECT autoos_documento_normalizado($1)")
+            .bind(entrada)
+            .fetch_one(pool)
+            .await?;
+        ensure!(v == esperado, "normaliza {entrada}: {v}");
+    }
+
     // Sem CNPJ (pessoa física).
     let de = "5571999990054";
     let (sessao, token) = ctx.ate_formulario(de).await?;
@@ -2038,6 +2126,13 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
         ("11222333000182", false),
         ("00000000000000", false),
         ("1122233300018", false),
+        ("00000000E08G12", true),
+        ("12ABC34501DE35", true),
+        ("00000000000191", true),
+        ("00000000E08G13", false),
+        ("00000000E08G22", false),
+        ("00000000e08g12", false),
+        ("00000000E08G1A", false),
     ] {
         let v: bool = sqlx::query_scalar("SELECT portaria_cnpj_valido($1)")
             .bind(cnpj)
@@ -4564,6 +4659,10 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
     sqlx::query("DELETE FROM portaria_assuntos WHERE codigo='EQUIPAMENTOS'")
         .execute(pool)
         .await?;
+    // A 0080 só aceita CNPJ numérico; a 0082 volta a aceitar letras logo abaixo.
+    sqlx::query("UPDATE portaria_contatos SET cnpj = NULL WHERE cnpj ~ '[A-Z]'")
+        .execute(pool)
+        .await?;
     sqlx::raw_sql("GRANT ALL ON portaria_sessoes, portaria_eventos, portaria_entradas_pendentes_eco TO anon, authenticated, service_role").execute(pool).await?;
     sqlx::raw_sql(MIGRATION_0074)
         .execute(pool)
@@ -4577,6 +4676,10 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
         .execute(pool)
         .await
         .context("reaplicar 0081 com os papéis")?;
+    sqlx::raw_sql(MIGRATION_0082)
+        .execute(pool)
+        .await
+        .context("reaplicar 0082 com os papéis")?;
 
     let resultado = async {
         let tabelas = [
@@ -4608,6 +4711,7 @@ async fn cenario_permissoes(ctx: &Ctx) -> Result<()> {
             "SELECT * FROM portaria_reconhecer(1, '557199990099')".to_string(),
             "SELECT portaria_situacao_horario('{}'::jsonb, '{}', 'America/Bahia', now())".to_string(),
             "SELECT portaria_cpf_valido('12345678909')".to_string(),
+            "SELECT autoos_documento_normalizado('00.000.000/E08G-12')".to_string(),
         ];
         for papel in ["anon", "authenticated", "service_role"] {
             let mut negadas = Vec::new();

@@ -182,7 +182,7 @@ fn validate_new_company(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_string);
+        .map(str::to_ascii_uppercase);
     Ok((nome.to_string(), email, cnpj))
 }
 

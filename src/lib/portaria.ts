@@ -4,6 +4,7 @@
  * Funções puras: a tela e os testes usam as mesmas.
  */
 import { parseTimestampPostgres } from "@/lib/date-utils";
+import { formatarDocumentoCompleto } from "@/lib/documento";
 
 export type EstadoSessaoPortaria =
   | "NOVA"
@@ -106,10 +107,7 @@ export const LIMITE_ROTULO_ASSUNTO = 24;
 export const LIMITE_DESCRICAO_ASSUNTO = 72;
 
 export function formatarCnpj(valor?: string | null): string {
-  const d = (valor ?? "").replace(/\D/g, "");
-  if (d.length === 11) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
-  if (d.length !== 14) return valor ?? "";
-  return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+  return formatarDocumentoCompleto(valor) ?? valor ?? "";
 }
 
 /** Telefone do WhatsApp (só dígitos, com DDI) com os 4 últimos visíveis na lista. */

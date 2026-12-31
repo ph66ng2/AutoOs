@@ -143,6 +143,25 @@ describe("consultarCnpj", () => {
     await expect(consultarCnpj(CNPJ, { fetcher })).rejects.toMatchObject({ code });
   });
 
+  it("envia o CNPJ com letras normalizado", async () => {
+    const consultarNoBackend = vi.spyOn(db, "consultarCnpj").mockResolvedValue(respostaCompleta);
+    await consultarCnpj("00.000.000/e08g-12");
+    expect(consultarNoBackend).toHaveBeenCalledWith("00000000E08G12");
+  });
+
+  it.each([400, 404, 422])("CNPJ com letras recusado (HTTP %s) pede o preenchimento manual", async (status) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response({}, status));
+    await expect(consultarCnpj("00000000E08G12", { fetcher })).rejects.toMatchObject({
+      code: "unsupported",
+      message: expect.stringContaining("manualmente"),
+    });
+  });
+
+  it("entende o código unsupported vindo do backend", async () => {
+    vi.spyOn(db, "consultarCnpj").mockRejectedValue("CNPJ_LOOKUP|unsupported|Preencha os dados manualmente.");
+    await expect(consultarCnpj("00000000E08G12")).rejects.toMatchObject({ code: "unsupported" });
+  });
+
   it("mapeia timeout e erro de rede", async () => {
     const timeoutFetcher = vi.fn<typeof fetch>().mockImplementation(
       (_url, init) => new Promise((_resolve, reject) => {

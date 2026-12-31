@@ -13,7 +13,8 @@ export async function consultarCnpj(cnpj: string, fetcher: typeof fetch = fetch)
   for (const [source, url] of [["BRASILAPI", `https://brasilapi.com.br/api/cnpj/v1/${cnpj}`], ["RECEITAWS", `https://receitaws.com.br/v1/cnpj/${cnpj}`]] as const) {
     try {
       const response = await fetcher(url, { signal: AbortSignal.timeout(8_000) });
-      if (response.status === 404) return { resultado: "NAO_ENCONTRADO" };
+      // Fonte que ainda não conhece CNPJ com letras responde 404: isso não prova que ele não existe.
+      if (response.status === 404 && !/[A-Z]/.test(cnpj)) return { resultado: "NAO_ENCONTRADO" };
       if (!response.ok) continue;
       const data = normalize(await response.json(), source);
       if (data) return { resultado: "ENCONTRADO", ...data };

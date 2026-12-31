@@ -150,6 +150,15 @@ describe("ClienteFormularioCampos — consulta de CNPJ", () => {
     expect(consultarSpy).not.toHaveBeenCalled();
   });
 
+  it("documento em maiúsculas; letra no fim do CPF não troca a máscara", () => {
+    render(<FormHarness defaultValues={{ ...valoresVazios, documento: "", tipo_pessoa: "PF" }} />);
+    const campo = screen.getByLabelText("CPF ou CNPJ *");
+    fireEvent.change(campo, { target: { value: "529.982.247-2a" } });
+    expect(campo).toHaveValue("529.982.247-2A");
+    fireEvent.change(campo, { target: { value: "12.abc.345/01de-35" } });
+    expect(campo).toHaveValue("12.ABC.345/01DE-35");
+  });
+
   it("mostra spinner, bloqueia segunda chamada e preenche somente campos vazios", async () => {
     const user = userEvent.setup();
     let resolveLookup: ((result: cnpjService.CnpjLookupResult) => void) | undefined;
