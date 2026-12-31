@@ -185,6 +185,12 @@ export function ProfileSessionDialog({
   const [errorShakes, setErrorShakes] = useState(0);
   /** Só no login: em qual modo este computador entra (a mesma preferência de Perfil › Modo). */
   const [modoEntrada, setModoEntrada] = useState<AppMode>(() => getAppMode() ?? "standard");
+  // A tela fica montada entre um bloqueio e outro: a cada abertura, parte do modo atual deste
+  // computador (que pode ter mudado no app depois da última entrada). Só na abertura, para não
+  // desfazer a escolha feita aqui enquanto a tela está aberta.
+  useEffect(() => {
+    if (open) setModoEntrada(getAppMode() ?? "standard");
+  }, [open]);
   const [versao, setVersao] = useState<string | null>(null);
   useEffect(() => {
     if (mode !== "startup") return;
