@@ -106,7 +106,7 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     expect(await screen.findByRole("button", { name: /Admin/ })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("reabre o seletor bloqueado com o último perfil lembrado", async () => {
+  it("com a sessão bloqueada, um novo pedido de perfil espera o mesmo login e mantém o último perfil lembrado", async () => {
     const profiles = [
       { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_configured: true, is_default: true, ativo: true },
       { id: 2, nome: "Operador", role: "ATENDENTE", permissions: [], pin_configured: true, is_default: false, ativo: true },
@@ -116,13 +116,17 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     mockInvoke.mockImplementation((cmd: string) => cmd === "get_sensitive_access_status" ? Promise.resolve(locked) : Promise.resolve(null));
     render(<TestHarness><HookInspector capture={captureHook} /></TestHarness>);
     await screen.findByRole("button", { name: /Operador/ });
-    await userEvent.setup().click(screen.getByRole("button", { name: "Cancelar" }));
-
-    let pedido!: Promise<boolean>;
-    act(() => { pedido = hookRef!.openProfileSelector({ title: "Quem está usando?" }); });
-    expect(await screen.findByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
-    await userEvent.setup().click(screen.getByRole("button", { name: "Fechar" }));
-    await expect(pedido).resolves.toBe(false);
+    // A tela de login não tem como ser dispensada.
+    expect(screen.queryByRole("button", { name: "Cancelar" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Fechar" })).not.toBeInTheDocument();
+    let resultado: boolean | undefined;
+    await act(async () => { void hookRef!.openProfileSelector({ title: "Perfis da sessão" }).then((r) => { resultado = r; }); });
+    // O pedido entra na fila da tela já aberta: o título e o perfil escolhido não mudam.
+    expect(screen.getByRole("heading", { name: "Quem está usando?" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Operador/ })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.setup().keyboard("{Escape}");
+    expect(screen.getByRole("heading", { name: "Quem está usando?" })).toBeInTheDocument();
+    expect(resultado).toBeUndefined();
   });
 
   it("abre o gate do Balcão bloqueado com o último perfil selecionado", async () => {
@@ -144,7 +148,8 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     const profile = { id: 1, nome: "Admin", role: "ADMIN", permissions: [], pin_required: true, pin_configured: true, is_default: true, ativo: true };
     const locked = { ...EMPTY_STATUS, pin_configured: true, active_profile_id: 1, active_profile_name: "Admin", profiles: [profile] };
     const unlocked = { ...locked, unlocked: true };
-    let current: SensitiveAccessStatus = locked;
+    // Sessão já aberta (recarga da janela): a entrada é uma janela comum, com Cancelar.
+    let current: SensitiveAccessStatus = unlocked;
     mockInvoke.mockImplementation((cmd: string) => {
       if (cmd === "get_sensitive_access_status") return Promise.resolve(current);
       if (cmd === "unlock_sensitive_access") { current = unlocked; return Promise.resolve(unlocked); }
@@ -207,8 +212,13 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     expect(screen.getByText("Nova confirmação")).toBeInTheDocument();
     expect(nextResult).toBeUndefined();
     expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "unlock_sensitive_access")).toHaveLength(1);
-    await user.click(screen.getByRole("button", { name: "Fechar" }));
-    await waitFor(() => expect(nextResult).toBe(false));
+    // A sessão voltou bloqueada: o novo pedido é a tela de login, que só sai entrando.
+    expect(screen.queryByRole("button", { name: "Fechar" })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.getByText("Nova confirmação")).toBeInTheDocument();
+    expect(nextResult).toBeUndefined();
+    await user.type(screen.getByLabelText("PIN do perfil"), "2580{Enter}");
+    await waitFor(() => expect(nextResult).toBe(true), { timeout: 3000 });
   });
 
   it("libera os controles quando o PIN local desaparece entre abrir e confirmar", async () => {
@@ -224,7 +234,7 @@ describe("useSensitiveAccess — integração com novos recursos de auth", () =>
     await user.type(await screen.findByLabelText("PIN do perfil"), "1234");
     await user.click(screen.getByRole("button", { name: "Entrar" }));
     await screen.findByText(/ainda não tem PIN neste computador. Use o código que o administrador te passou/);
-    expect(screen.getByRole("button", { name: "Cancelar" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Esqueci minha senha" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Validando..." })).not.toBeInTheDocument();
     expect(mockInvoke.mock.calls.some(([cmd]) => cmd === "unlock_session_without_pin")).toBe(false);
   });

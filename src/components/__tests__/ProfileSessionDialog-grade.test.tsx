@@ -8,7 +8,7 @@ const perfil = (id: number, nome: string, extra: Partial<SecurityProfile> = {}):
 });
 
 const base = (profiles: SecurityProfile[], selecionado: SecurityProfile): React.ComponentProps<typeof ProfileSessionDialog> => ({
-  open: true, mandatory: false, mode: "selector", title: "Trocar de perfil", description: "Escolha um perfil",
+  open: true, telaInteira: false, mode: "selector", title: "Trocar de perfil", description: "Escolha um perfil",
   profiles, activeProfileId: selecionado.id, unlocked: true,
   selectedProfileId: String(selecionado.id), selectedProfile: selecionado,
   pin: "", confirmPin: "", busy: false, error: null,

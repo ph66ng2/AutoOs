@@ -37,7 +37,7 @@ const noPinProfile2: SecurityProfile = {
 function renderDialog(props: Partial<React.ComponentProps<typeof ProfileSessionDialog>> = {}) {
   const defaults: React.ComponentProps<typeof ProfileSessionDialog> = {
     open: true,
-    mandatory: true,
+    telaInteira: true,
     mode: "startup",
     title: "Entrada do aplicativo",
     description: "Selecione um perfil para continuar.",

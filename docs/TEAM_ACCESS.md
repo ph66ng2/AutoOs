@@ -82,6 +82,7 @@ Ao aceitar um PIN, o seletor mantém o campo com o cadeadinho verde até fechar.
 - A exceção de primeiro acesso é apenas o administrador inicial sem histórico de segurança e com um único perfil. Configurar o primeiro PIN marca a identidade como protegida. O comando de desbloqueio sem PIN não libera administradores.
 - Perfis existentes passam a exigir PIN na migration. Perfis antigos intencionalmente sem PIN precisam de provisionamento administrativo; a API ainda aceita criação explicitamente sem PIN para perfis não administrativos por compatibilidade.
 - A seleção ativa é mantida na memória desta instância, inclusive após bloquear a sessão. Trocar de pessoa não altera `is_default` nem `atualizado_em` no banco compartilhado. Ao reiniciar, a interface pré-seleciona o último perfil daquele navegador/WebView e pede autenticação.
+- Com a sessão bloqueada (abertura do app, Ctrl+L, cadeado do menu, inatividade) a escolha de perfil é uma tela de login inteira que só sai entrando: não tem X, Fechar nem Cancelar, e Esc ou clique fora não a dispensam. Primeiro acesso, "Esqueci meu PIN" e "Esqueci minha senha" continuam nela. Trocar de perfil e confirmar uma ação sensível com a sessão aberta continuam janelas que se fecham.
 
 Esta alteração não implementa uma conta central com credencial única entre PCs. Antes de distribuir em produção, valide a migration em homologação e atualize todos os computadores: versões anteriores não fiscalizam `pin_required`.
 
