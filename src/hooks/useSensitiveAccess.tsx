@@ -525,7 +525,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     ? Promise.resolve(false)
     : ensureSensitiveAccess({
       title: "PIN necessário para continuar",
-      description: "Sua sessão de segurança expirou. Informe o PIN e o AutoOS continuará esta ação automaticamente.",
+      description: "Sua sessão está bloqueada. Informe o PIN e o AutoOS continuará esta ação automaticamente.",
     })), [ensureSensitiveAccess]);
 
   const openProfileSelector = useCallback(async (options?: ProfileSelectorOptions) => {
@@ -570,6 +570,7 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     setStatus((atual) => atual && { ...atual, unlocked: false, can_manage_profiles: false });
     try {
       await SensitiveAccessService.lock();
+      toast.success("Sessão bloqueada manualmente");
     } finally {
       await refreshStatus();
     }

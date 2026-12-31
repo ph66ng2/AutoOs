@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useState } from "react";
 import { db } from "@/lib/db";
 import { CheckCircle2, Download, FileDown, MessageCircle, MessagesSquare, MoveRight, X } from "lucide-react";
@@ -57,7 +58,7 @@ export function AcoesEmLote({
   const emManutencao = selecionados.filter(podeMarcarPronto).length;
   const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 
-  function relatar(acao: string, resultado: ResultadoLote, feito: (n: number) => string) {
+  function relatar(acao: string, resultado: ResultadoLote, feito: (n: number) => string, destacarFeitas: boolean) {
     const partes = [
       resultado.feitos > 0 ? feito(resultado.feitos) : null,
       resultado.naFila ? `${plural(resultado.naFila, "aviso na fila de envio", "avisos na fila de envio")} (o resultado aparece no histórico de comunicações)` : null,
@@ -66,19 +67,23 @@ export function AcoesEmLote({
     const resumo = partes.join(" · ") || "Nada a fazer nas selecionadas.";
     if (resultado.falhas.length === 0) {
       onRelatorioChange(null);
-      success("Equipamentos", resumo, acao);
+      if (destacarFeitas && resultado.feitos > 0) {
+        toast.success(feito(resultado.feitos), { description: partes.slice(1).join(" · ") || undefined });
+      } else {
+        success("Equipamentos", resumo, acao);
+      }
       return;
     }
     // Falhas nunca vão só para um aviso que some: a lista inteira fica na tela, com copiar.
     onRelatorioChange({ acao, resumo, falhas: resultado.falhas });
   }
 
-  async function executar(acao: string, tarefa: () => Promise<ResultadoLote>, feito: (n: number) => string, recarregar: boolean) {
+  async function executar(acao: string, tarefa: () => Promise<ResultadoLote>, feito: (n: number) => string, recarregar: boolean, destacarFeitas = false) {
     if (ocupado) return;
     setOcupado(true);
     try {
       const resultado = await tarefa();
-      relatar(acao, resultado, feito);
+      relatar(acao, resultado, feito, destacarFeitas);
       await onConcluido(resultado.idsComFalha, recarregar);
     } catch (erro) {
       showError("Equipamentos", acao, erro);
@@ -127,7 +132,7 @@ export function AcoesEmLote({
     }
     if (atual.tipo === "pronto") {
       // Só muda a etapa: o aviso é outro passo, então funciona com o WhatsApp desligado.
-      await executar("Marcar como Pronto", () => lote.marcarPronto(selecionados), (n) => plural(n, "OS marcada como Pronto", "OS marcadas como Pronto"), true);
+      await executar("Marcar como Pronto", () => lote.marcarPronto(selecionados), (n) => plural(n, "OS marcada como Pronto", "OS marcadas como Pronto"), true, true);
       return;
     }
     await executar(`Mover para ${STATUS_LABELS[atual.etapa]}`, () => lote.moverEtapa(selecionados, atual.etapa), (n) => plural(n, "OS movida", "OS movidas"), true);
@@ -158,15 +163,21 @@ export function AcoesEmLote({
       <Button type="button" size="sm" variant="outline" disabled={ocupado} onClick={() => void executar("Baixar ordens de serviço", () => lote.baixarOrdens(selecionados), (n) => `${plural(n, "PDF salvo", "PDFs salvos")} em Documentos › AutoOS › Ordens de Servico`, false)}>
         <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" /> Baixar OS (PDF)
       </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || emManutencao === 0} title={emManutencao === 0 ? "Nenhuma das selecionadas está Em Manutenção" : "Só muda a etapa; nenhum aviso é enviado"} onClick={() => setPendente({ tipo: "pronto", aptas: emManutencao })}>
-        <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" /> Marcar Pronto{emManutencao > 0 ? ` (${emManutencao})` : ""}
-      </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Um WhatsApp por OS, pela integração"} onClick={() => setPendente({ tipo: "avisar", prontas })}>
-        <MessageCircle className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisar pronto{prontas > 0 ? ` (${prontas})` : ""}
-      </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Uma mensagem por cliente e destinatário"} onClick={() => void abrirAvisosAgrupados()}>
-        <MessagesSquare className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisos por cliente
-      </Button>
+      <span title={ocupado ? "Aguarde a conclusão da ação em lote." : emManutencao === 0 ? "Selecione uma OS em manutenção para marcá-la como pronta." : undefined}>
+        <Button type="button" size="sm" variant="outline" disabled={ocupado || emManutencao === 0} title={emManutencao > 0 ? "Só muda a etapa; nenhum aviso é enviado" : undefined} onClick={() => setPendente({ tipo: "pronto", aptas: emManutencao })}>
+          <CheckCircle2 className="mr-junto h-4 w-4" aria-hidden="true" /> Marcar Pronto{emManutencao > 0 ? ` (${emManutencao})` : ""}
+        </Button>
+      </span>
+      <span title={ocupado ? "Aguarde a conclusão da ação em lote." : prontas === 0 ? "Selecione uma OS pronta para avisar o cliente." : undefined}>
+        <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas > 0 ? "Um WhatsApp por OS, pela integração" : undefined} onClick={() => setPendente({ tipo: "avisar", prontas })}>
+          <MessageCircle className="mr-junto h-4 w-4" aria-hidden="true" /> Avisar pronto{prontas > 0 ? ` (${prontas})` : ""}
+        </Button>
+      </span>
+      <span title={ocupado ? "Aguarde a conclusão da ação em lote." : prontas === 0 ? "Selecione uma OS pronta para preparar os avisos por cliente." : undefined}>
+        <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas > 0 ? "Uma mensagem por cliente e destinatário" : undefined} onClick={() => void abrirAvisosAgrupados()}>
+          <MessagesSquare className="mr-junto h-4 w-4" aria-hidden="true" /> Avisos por cliente
+        </Button>
+      </span>
       <Select value="" onValueChange={(etapa) => setPendente({ tipo: "mover", etapa: etapa as EtapaEmLote, aptas: selecionados.filter((eq) => podeIrPara(eq, etapa as EtapaEmLote)).length })} disabled={ocupado}>
         <SelectTrigger aria-label="Mover as selecionadas para a etapa" className="h-9 w-auto gap-1.5 bg-card text-sm">
           <MoveRight className="h-4 w-4" aria-hidden="true" /> Mover para…

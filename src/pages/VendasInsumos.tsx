@@ -20,10 +20,10 @@ export default function VendasInsumos() {
     <OrcamentosInsumosTab
       contagemPorStatus={resumo?.orcamentosPorStatus}
       onEstoqueAlterado={() => void recarregar()}
-      renderCabecalho={(botaoNovo) => (
+      renderCabecalho={(botaoNovo, descricaoPeriodo) => (
         <PageHeader
           titulo="Venda de consumíveis"
-          descricao={descricao}
+          descricao={descricaoPeriodo ?? descricao}
         >
           {botaoNovo}
         </PageHeader>

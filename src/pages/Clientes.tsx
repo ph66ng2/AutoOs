@@ -1,3 +1,4 @@
+import { formatCurrency } from "@/lib/utils";
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║  Clientes.tsx — Página de Gestão de Clientes (PF/PJ)       ║
@@ -576,7 +577,6 @@ export default function Clientes() {
     const porFiltro: Record<FiltroClientes, number> = { TODOS: contagem.todos, EMPRESAS: contagem.empresas, PESSOAS: contagem.pessoas, COM_OS_ABERTA: contagem.comOsAberta, PORTAL_ATIVO: contagem.portalAtivo };
     return porFiltro[valor];
   };
-  const moedaCompacta = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", notation: "compact", maximumFractionDigits: 1 });
   const situacaoPortal = (ct: ClienteContato) =>
     ct.portal_acesso === "NENHUM" || !ct.portal_acesso ? "sem portal" : ct.portal_senha_definida_em ? "portal ativo" : "sem senha";
   const canaisContato = (ct: ClienteContato) => [ct.telefone ? "WhatsApp" : null, ct.email ? "e-mail" : null].filter(Boolean).join(" · ") || "sem canal";
@@ -698,10 +698,10 @@ export default function Clientes() {
                                 </div>
                               </div>
                             </td>
-                            <td className="max-w-[12rem] truncate">{c.contato_principal || <span className="text-muted-foreground">—</span>}</td>
-                            <td className="max-w-[10rem] truncate text-muted-foreground">{c.cidade || "—"}</td>
+                            <td className="max-w-[12rem] truncate">{c.contato_principal?.trim() || <span className="text-muted-foreground">—</span>}</td>
+                            <td className="max-w-[10rem] truncate text-muted-foreground">{c.cidade?.trim() || "—"}</td>
                             <td className="text-right font-semibold tabular-nums">{c.os_abertas ?? "—"}</td>
-                            <td className="tabular-nums text-muted-foreground">{c.ultimo_atendimento ? formatDatePtBr(c.ultimo_atendimento).slice(0, 5) : "—"}</td>
+                            <td className="tabular-nums text-muted-foreground">{formatDatePtBr(c.ultimo_atendimento).slice(0, 5)}</td>
                             <td onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
                               <ActionPriorityRow
                                 acaoDaLinha
@@ -790,7 +790,7 @@ export default function Clientes() {
                   {faturado != null && (
                     <div className="flex flex-col justify-between gap-1 rounded-xl bg-muted p-3" title="Entregues no ano: valor final ou orçado. Só para quem vê Finanças.">
                       <p className="text-xs text-muted-foreground">Faturado</p>
-                      <p className="whitespace-nowrap text-lg font-extrabold tabular-nums">{moedaCompacta.format(faturado)}</p>
+                      <p className="whitespace-nowrap text-lg font-extrabold tabular-nums">{formatCurrency(faturado)}</p>
                     </div>
                   )}
                 </div>

@@ -1,3 +1,5 @@
+import { formatDateTimeSalvador, formatRelativeTimePtBr as quando, parseDbTimestampUtc } from "@/lib/date-utils";
+import { mensagemDoSino } from "@/lib/notificacao-textos";
 /**
  * Central de notificações (sino no cabeçalho do celular ou no pé do menu no computador).
  *
@@ -117,20 +119,11 @@ export function alertaDaPortaria(alerta: Pick<AlertaPortal, "tipo">): boolean {
   return alerta.tipo.startsWith("PORTARIA_");
 }
 
-function quando(value: string) {
-  const data = new Date(value);
-  const minutos = Math.round((Date.now() - data.getTime()) / 60_000);
-  if (minutos < 1) return "agora";
-  if (minutos < 60) return `há ${minutos} min`;
-  if (minutos < 24 * 60) return `há ${Math.floor(minutos / 60)} h`;
-  return new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(data);
-}
-
 function notificar(alerta: AlertaPortal, ver: () => void) {
   const visual = visualDoAlerta(alerta);
   const opcoes = {
     id: `portal-alerta-${alerta.id}`,
-    description: alerta.detalhe ?? undefined,
+    description: alerta.detalhe ? mensagemDoSino(alerta.detalhe) : undefined,
     icon: (
       <span className={cn("inline-flex h-7 w-7 items-center justify-center rounded-lg", visual.chip)}>
         <visual.Icone className="h-4 w-4" />
@@ -141,8 +134,8 @@ function notificar(alerta: AlertaPortal, ver: () => void) {
     action: { label: "Ver", onClick: ver },
     classNames: { description: "!whitespace-pre-line", icon: "!m-0 !h-7 !w-7", toast: visual.toast },
   };
-  if (visual.erro) toast.error(alerta.titulo, opcoes);
-  else toast(alerta.titulo, opcoes);
+  if (visual.erro) toast.error(mensagemDoSino(alerta.titulo), opcoes);
+  else toast(mensagemDoSino(alerta.titulo), opcoes);
 }
 
 /** Posição `fixed` para o painel caber na janela, seja o sino no topo (celular) ou no pé do menu. */
@@ -330,7 +323,7 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
           .reverse()
           .forEach((alerta) => {
             notificados.current.push(`portal-alerta-${alerta.id}`);
-            void notificarSistema(alerta.titulo, alerta.detalhe);
+            void notificarSistema(mensagemDoSino(alerta.titulo), alerta.detalhe ? mensagemDoSino(alerta.detalhe) : undefined);
             notificar(alerta, () => {
               // "Ver" conta como leitura, igual a abrir pelo painel.
               void db.marcarAlertasPortalLidos(alerta.id).then(() => verificarRef.current()).catch(() => undefined);
@@ -660,14 +653,14 @@ function ItemPortal({ alerta, onAbrir, onMarcar }: { alerta: AlertaPortal; onAbr
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className={cn("text-sm leading-snug", alerta.lidoEm ? "font-semibold" : "font-extrabold")}>{alerta.titulo}</h3>
+          <h3 className={cn("text-sm leading-snug", alerta.lidoEm ? "font-semibold" : "font-extrabold")}>{mensagemDoSino(alerta.titulo)}</h3>
           <span className="flex shrink-0 items-center gap-1.5">
-            <time className="text-xs text-muted-foreground" dateTime={alerta.criadoEm}>{quando(alerta.criadoEm)}</time>
+            <time className="text-xs text-muted-foreground" dateTime={alerta.criadoEm} title={formatDateTimeSalvador(parseDbTimestampUtc(alerta.criadoEm))}>{quando(alerta.criadoEm)}</time>
             {!alerta.lidoEm && <span className="h-2 w-2 rounded-full bg-primary" aria-label="Não lida" />}
           </span>
         </div>
         {alerta.detalhe && (
-          <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-[13px] leading-relaxed text-muted-foreground">{alerta.detalhe}</p>
+          <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-[13px] leading-relaxed text-muted-foreground">{mensagemDoSino(alerta.detalhe)}</p>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">{portaria ? "Triagem WhatsApp" : "Portal"}</span>
@@ -700,13 +693,13 @@ function ItemAviso({ aviso, onAbrir, onMarcar }: { aviso: AvisoInterno; onAbrir:
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className={cn("text-sm leading-snug", aviso.lido ? "font-semibold" : "font-extrabold")}>{aviso.titulo}</h3>
+          <h3 className={cn("text-sm leading-snug", aviso.lido ? "font-semibold" : "font-extrabold")}>{mensagemDoSino(aviso.titulo)}</h3>
           <span className="flex shrink-0 items-center gap-1.5">
-            {aviso.quando && <time className="text-xs text-muted-foreground" dateTime={aviso.quando}>{quando(aviso.quando)}</time>}
+            {aviso.quando && <time className="text-xs text-muted-foreground" dateTime={aviso.quando} title={formatDateTimeSalvador(parseDbTimestampUtc(aviso.quando))}>{quando(aviso.quando)}</time>}
             {!aviso.lido && <span className="h-2 w-2 rounded-full bg-primary" aria-label="Não lida" />}
           </span>
         </div>
-        {aviso.detalhe && <p className="mt-0.5 line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">{aviso.detalhe}</p>}
+        {aviso.detalhe && <p className="mt-0.5 line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">{mensagemDoSino(aviso.detalhe)}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">{visual.rotulo}</span>
           {destinoDoAviso(aviso) && (
@@ -740,17 +733,18 @@ function ItemErro({ registro }: { registro: ErroRegistrado }) {
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className={cn("text-sm leading-snug", registro.lido ? "font-semibold" : "font-extrabold")}>{erro.context} — {erro.action}</h3>
+          <h3 className={cn("text-sm leading-snug", registro.lido ? "font-semibold" : "font-extrabold")}>{mensagemDoSino(erro.context)} — {mensagemDoSino(erro.action)}</h3>
           <span className="flex shrink-0 items-center gap-1.5">
-            <time className="text-xs text-muted-foreground" dateTime={erro.timestamp.toISOString()}>{quando(erro.timestamp.toISOString())}</time>
+            <time className="text-xs text-muted-foreground" dateTime={erro.timestamp.toISOString()} title={formatDateTimeSalvador(erro.timestamp)}>{quando(erro.timestamp.toISOString())}</time>
             {!registro.lido && <span className="h-2 w-2 rounded-full bg-primary" aria-label="Não lido" />}
           </span>
         </div>
-        <p className="mt-0.5 line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">{erro.message}</p>
+        <p className="mt-0.5 line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">{mensagemDoSino(erro.message)}</p>
         {erro.codigo && (
-          <p className="mt-1 font-mono text-[11px] text-foreground/80">
-            {erro.codigo}{erro.referencia && <span className="text-muted-foreground"> · ref {erro.referencia}</span>}
-          </p>
+          <details className="mt-1 text-xs text-muted-foreground">
+            <summary className="cursor-pointer">Detalhes técnicos</summary>
+            <p className="break-all font-mono">{erro.codigo}{erro.referencia && ` · ref ${erro.referencia}`}</p>
+          </details>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1">
           <span className="text-[11px] font-bold uppercase tracking-[0.06em] text-muted-foreground">AutoOS</span>

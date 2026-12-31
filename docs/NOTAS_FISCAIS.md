@@ -23,6 +23,10 @@ Desde a `0077` (segunda parte):
 - **Editar nota** (⋯ › Nota): tipo, número, série, chave, valor, emissão, emitente, CNPJ/CPF,
   OS, cliente e observação. Os arquivos mudam só por "Acrescentar/Trocar".
 
+Quando um registro está sem PDF e sem XML, a coluna Arquivos mostra “—”.
+Quem pode editar vê **Acrescentar arquivo** na linha e abre a inclusão de PDF.
+Para incluir um XML, use **Acrescentar XML** no menu da nota.
+
 ## Quem vê e quem mexe
 
 | Ação | Regra (backend) | Perfis-modelo |

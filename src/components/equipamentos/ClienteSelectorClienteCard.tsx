@@ -1,3 +1,4 @@
+import { rotuloStatusEquipamento } from "@/pages/equipamentos/equipamento-anterior";
 import {
   Building2,
   Mail,
@@ -111,7 +112,7 @@ export function ClienteSelectorClienteCard({
                     eq.status === "EM_MANUTENCAO" ? "bg-status-work-bg text-status-work" :
                     "bg-muted text-foreground"
                   }`}>
-                    {eq.status.replace(/_/g, " ")}
+                    {rotuloStatusEquipamento(eq.status).toLocaleLowerCase("pt-BR").replace(/^./, (letra) => letra.toLocaleUpperCase("pt-BR"))}
                   </span>
                 </button>
               ))}

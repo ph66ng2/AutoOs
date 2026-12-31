@@ -76,6 +76,18 @@ beforeEach(() => {
 });
 
 describe("OrcamentosInsumosTab", () => {
+  it("inclui o total filtrado e as datas no subtítulo do período lembrado", async () => {
+    sessionStorage.setItem("autoos:lista:vendas:periodo:de", JSON.stringify("2026-10-01"));
+    sessionStorage.setItem("autoos:lista:vendas:periodo:ate", JSON.stringify("2026-10-31"));
+    try {
+      render(<OrcamentosInsumosTab renderCabecalho={(_, descricao) => <p>{descricao}</p>} />);
+      expect(await screen.findByText("2 orçamentos de 01/10/2026 até 31/10/2026")).toBeVisible();
+      expect(mocks.listar).toHaveBeenCalledWith(expect.objectContaining({ criado_de: "2026-10-01", criado_ate: "2026-10-31" }));
+    } finally {
+      sessionStorage.removeItem("autoos:lista:vendas:periodo:de");
+      sessionStorage.removeItem("autoos:lista:vendas:periodo:ate");
+    }
+  });
   it("mostra selo Vencido só em orçamento em aberto com validade passada", async () => {
     mocks.listar.mockResolvedValue({
       items: [

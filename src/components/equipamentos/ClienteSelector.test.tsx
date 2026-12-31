@@ -35,7 +35,7 @@ describe("ClienteSelector equipamentos anteriores", () => {
 
   it("busca pelo cliente_id, mesmo para PJ sem nome fantasia", async () => {
     mocks.listarEquipamentosCliente.mockResolvedValue([
-      { id: 9, cliente_id: 42, serial_number: "SN-9", marca: "Zebra", modelo: "ZD220", tipo: "Impressora", status: "PRONTO" } as Equipamento,
+      { id: 9, cliente_id: 42, serial_number: "SN-9", marca: "Zebra", modelo: "ZD220", tipo: "Impressora", status: "AGUARDANDO_APROVACAO" } as Equipamento,
     ]);
     render(
       <MemoryRouter>
@@ -45,5 +45,6 @@ describe("ClienteSelector equipamentos anteriores", () => {
     await waitFor(() => expect(mocks.listarEquipamentosCliente).toHaveBeenCalledWith(42, expect.arrayContaining(["ACME COMERCIO LTDA"])));
     expect(mocks.listarEquipamentos).not.toHaveBeenCalled();
     expect(await screen.findByText(/SN-9/)).toBeInTheDocument();
+    expect(screen.getByText("Aguardando aprovação")).toBeVisible();
   });
 });

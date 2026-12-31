@@ -1,3 +1,4 @@
+import { rotuloEventoAuditoria } from "@/lib/eventos-auditoria";
 /**
  * ╔══════════════════════════════════════════════════════════════╗
  * ║  Configuracoes.tsx — Página de Configurações do Sistema      ║
@@ -141,7 +142,7 @@ export default function Configuracoes() {
   ).entries());
   const filteredAuditEvents = auditEvents.filter((event) => {
     const search = auditSearch.trim().toLowerCase();
-    const matchesSearch = !search || [event.event_type, event.profile_name, event.details]
+    const matchesSearch = !search || [rotuloEventoAuditoria(event.event_type), event.event_type, event.profile_name, event.details]
       .filter(Boolean)
       .some((value) => String(value).toLowerCase().includes(search));
     const matchesOutcome = auditOutcomeFilter === "ALL"

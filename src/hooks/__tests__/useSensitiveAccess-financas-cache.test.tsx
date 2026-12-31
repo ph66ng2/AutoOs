@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { act, render, waitFor } from "@testing-library/react";
 import { SensitiveAccessProvider, useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { gravarCacheFinancas, lerCacheFinancas } from "@/lib/financas-cache";
@@ -6,6 +7,7 @@ import type { CargaFinancas, SensitiveAccessStatus } from "@/types";
 
 const mockInvoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => mockInvoke(...args) }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 vi.mock("next-themes", () => ({ useTheme: () => ({ setTheme: vi.fn() }) }));
 
 const CARGA: CargaFinancas = { fixos: [], variaveis: [], meses: [] };
@@ -48,11 +50,12 @@ describe("cache de Finanças e a sessão", () => {
     expect(lerCacheFinancas(chave(1), 11, 2026)).toBeNull();
   });
 
-  it("bloquear apaga o cache", async () => {
+  it("bloquear manualmente apaga o cache e confirma o bloqueio", async () => {
     await montarComCache();
     atual = { ...atual, unlocked: false };
     await act(async () => { await ctx?.lockSensitiveAccess(); });
     expect(mockInvoke).toHaveBeenCalledWith("lock_sensitive_access");
+    expect(toast.success).toHaveBeenCalledWith("Sessão bloqueada manualmente");
     expect(lerCacheFinancas(chave(1), 11, 2026)).toBeNull();
   });
 

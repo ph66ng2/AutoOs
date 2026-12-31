@@ -148,9 +148,12 @@ export function useAcoesNotaFiscal({ podeGerenciar, excluir, editar, acrescentar
     return {
       primary: {
         id: `abrir-${nota.id}`,
-        label: pdf ? "Abrir" : "Baixar XML",
-        disabled: ocupado,
-        onClick: () => void abrirNota(nota),
+        label: pdf ? "Abrir" : xml ? "Baixar XML" : podeGerenciar ? "Acrescentar arquivo" : "Sem arquivo disponível",
+        disabled: ocupado || (!pdf && !xml && !podeGerenciar),
+        onClick: () => {
+          if (pdf || xml) void abrirNota(nota);
+          else if (podeGerenciar) void pedirArquivo(nota, "PDF");
+        },
       },
       overflow,
     };

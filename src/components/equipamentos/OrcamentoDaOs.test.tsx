@@ -68,7 +68,7 @@ describe("OrcamentoDaOs", () => {
       />,
     );
     expect(screen.getByRole("heading", { name: "Orçamento enviado em 09/11 às 14:02" })).toBeInTheDocument();
-    expect(screen.getByText("Prazo de aprovação: 15/11/2026")).toBeInTheDocument();
+    expect(screen.getByText("Prazo de aprovação: 15 de novembro de 2026")).toBeInTheDocument();
     screen.getByRole("button", { name: "Alterar Orçamento" }).click();
     expect(onAlterar).toHaveBeenCalled();
     const linhaRolete = screen.getByText("Rolete").closest("tr")!;

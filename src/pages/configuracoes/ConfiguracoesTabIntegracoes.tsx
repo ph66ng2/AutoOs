@@ -180,7 +180,7 @@ export function ConfiguracoesTabIntegracoes({
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="from_email">Email do Remetente</Label>
+                  <Label htmlFor="from_email">E-mail do remetente</Label>
                   <Input id="from_email" placeholder="contato@dominio.com" {...register("from_email")} disabled={!smtpEditUnlocked || saving} />
                 </div>
 

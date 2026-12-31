@@ -1,5 +1,6 @@
 import { formatDateTimeSalvador, parseDbTimestampUtc } from "@/lib/date-utils";
-import { EVENT_LABELS, resumirStatusAuditado } from "@/lib/eventos-auditoria";
+import { DetalhesEventoAuditoria } from "@/components/DetalhesEventoAuditoria";
+import { rotuloEventoAuditoria } from "@/lib/eventos-auditoria";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ErrorAlert } from "@/components/ui/error-alert";
@@ -76,59 +77,62 @@ export function ConfiguracoesTabObservabilidade({
                 <div className="rounded-lg border bg-muted/40 p-4 text-sm">
                   <div className="text-muted-foreground">Logs locais</div>
                   <div className="font-medium">{supportStatus.recent_log_files.length} arquivo(s)</div>
-                  <div className="text-xs text-muted-foreground break-all">{supportStatus.log_directory}</div>
                 </div>
                 <div className="rounded-lg border bg-muted/40 p-4 text-sm">
                   <div className="text-muted-foreground">Pacotes de suporte</div>
                   <div className="font-medium">{supportStatus.recent_support_files.length} arquivo(s)</div>
-                  <div className="text-xs text-muted-foreground break-all">{supportStatus.support_directory}</div>
                 </div>
                 <div className="rounded-lg border bg-muted/40 p-4 text-sm">
-                  <div className="text-muted-foreground">Housekeeping</div>
+                  <div className="text-muted-foreground">Manutenção</div>
                   <div className="font-medium">
                     {supportStatus.housekeeping.temp_files_removed
                       + supportStatus.housekeeping.log_files_removed
                       + supportStatus.housekeeping.support_files_removed} remoções nesta rodada
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    temp {supportStatus.housekeeping.temp_files_removed} • logs {supportStatus.housekeeping.log_files_removed} • suporte {supportStatus.housekeeping.support_files_removed}
+                    Temporários: {supportStatus.housekeeping.temp_files_removed} • logs {supportStatus.housekeeping.log_files_removed} • suporte {supportStatus.housekeeping.support_files_removed}
                   </div>
                 </div>
               </div>
 
-              <div className="grid gap-4 md:grid-cols-3">
-                <div className="rounded-lg border p-4 text-sm space-y-2">
-                  <div className="font-medium">Logs recentes</div>
-                  {supportStatus.recent_log_files.length === 0 ? (
-                    <div className="text-muted-foreground">Nenhum log local encontrado ainda.</div>
-                  ) : supportStatus.recent_log_files.map((file) => (
-                    <div key={file.file_path} className="text-muted-foreground">
-                      <div className="font-medium text-foreground">{file.file_name}</div>
-                      <div>{file.modified_at ? new Date(file.modified_at).toLocaleString("pt-BR") : "sem data"}</div>
-                    </div>
-                  ))}
-                </div>
+              <details>
+                <summary className="cursor-pointer text-sm font-medium">Arquivos e diagnóstico local</summary>
+                <div className="mt-3 grid gap-4 md:grid-cols-3">
+                  <div className="rounded-lg border p-4 text-sm space-y-2">
+                    <div className="font-medium">Logs recentes</div>
+                    <p className="break-all text-xs text-muted-foreground">{supportStatus.log_directory}</p>
+                    {supportStatus.recent_log_files.length === 0 ? (
+                      <div className="text-muted-foreground">Nenhum log local encontrado ainda.</div>
+                    ) : supportStatus.recent_log_files.map((file) => (
+                      <div key={file.file_path} className="text-muted-foreground">
+                        <div className="font-medium text-foreground">{file.file_name}</div>
+                        <div>{file.modified_at ? new Date(file.modified_at).toLocaleString("pt-BR") : "sem data"}</div>
+                      </div>
+                    ))}
+                  </div>
 
-                <div className="rounded-lg border p-4 text-sm space-y-2">
-                  <div className="font-medium">Pacotes recentes</div>
-                  {supportStatus.recent_support_files.length === 0 ? (
-                    <div className="text-muted-foreground">Nenhum pacote de suporte exportado ainda.</div>
-                  ) : supportStatus.recent_support_files.map((file) => (
-                    <div key={file.file_path} className="text-muted-foreground">
-                      <div className="font-medium text-foreground">{file.file_name}</div>
-                      <div>{file.modified_at ? new Date(file.modified_at).toLocaleString("pt-BR") : "sem data"}</div>
-                    </div>
-                  ))}
-                </div>
+                  <div className="rounded-lg border p-4 text-sm space-y-2">
+                    <div className="font-medium">Pacotes recentes</div>
+                    <p className="break-all text-xs text-muted-foreground">{supportStatus.support_directory}</p>
+                    {supportStatus.recent_support_files.length === 0 ? (
+                      <div className="text-muted-foreground">Nenhum pacote de suporte exportado ainda.</div>
+                    ) : supportStatus.recent_support_files.map((file) => (
+                      <div key={file.file_path} className="text-muted-foreground">
+                        <div className="font-medium text-foreground">{file.file_name}</div>
+                        <div>{file.modified_at ? new Date(file.modified_at).toLocaleString("pt-BR") : "sem data"}</div>
+                      </div>
+                    ))}
+                  </div>
 
-                <div className="rounded-lg border p-4 text-sm space-y-2">
-                  <div className="font-medium">Checklist mínimo em incidente</div>
-                  <div className="text-muted-foreground">1. Confirmar versão/build do app e perfil ativo.</div>
-                  <div className="text-muted-foreground">2. Exportar pacote local de suporte e anexar ao chamado.</div>
-                  <div className="text-muted-foreground">3. Informar banco/schema, arquivo afetado e passos de reprodução.</div>
-                  <div className="text-muted-foreground">4. Verificar backups disponíveis antes de qualquer ação destrutiva.</div>
+                  <div className="rounded-lg border p-4 text-sm space-y-2">
+                    <div className="font-medium">Lista de verificação para incidentes</div>
+                    <div className="text-muted-foreground">1. Confirmar versão/build do app e perfil ativo.</div>
+                    <div className="text-muted-foreground">2. Exportar pacote local de suporte e anexar ao chamado.</div>
+                    <div className="text-muted-foreground">3. Informar banco/schema, arquivo afetado e passos de reprodução.</div>
+                    <div className="text-muted-foreground">4. Verificar backups disponíveis antes de qualquer ação destrutiva.</div>
+                  </div>
                 </div>
-              </div>
+              </details>
             </>
           ) : null}
 
@@ -206,32 +210,21 @@ export function ConfiguracoesTabObservabilidade({
           <div className="space-y-3">
             {filteredAuditEvents.length === 0 ? (
               <p className="text-sm text-muted-foreground">Nenhum evento de auditoria encontrado para os filtros atuais.</p>
-            ) : filteredAuditEvents.map((event) => {
-              const resumo = resumirStatusAuditado(event.details);
-              return (
-                <div key={event.id} className="rounded-lg border p-3 text-sm">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="font-medium">{EVENT_LABELS[event.event_type] ?? event.event_type}</div>
-                    <span className={event.success ? "text-status-ok" : "text-destructive"}>
-                      {event.success ? "sucesso" : "falha"}
-                    </span>
-                  </div>
-                  <div className="text-muted-foreground">Perfil: {event.profile_name || "sistema"}</div>
-                  {resumo ? (
-                    <div className="text-muted-foreground">
-                      <p>{resumo}</p>
-                      <details>
-                        <summary className="cursor-pointer">Detalhes completos</summary>
-                        <p className="whitespace-pre-wrap break-words">{event.details}</p>
-                      </details>
-                    </div>
-                  ) : event.details && <div className="text-muted-foreground">{event.details}</div>}
-                  <div className="text-xs text-muted-foreground mt-1">
-                    {formatDateTimeSalvador(parseDbTimestampUtc(event.created_at), "sem data")}
-                  </div>
+            ) : filteredAuditEvents.map((event) => (
+              <div key={event.id} className="rounded-lg border p-3 text-sm">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="font-medium">{rotuloEventoAuditoria(event.event_type)}</div>
+                  <span className={event.success ? "text-status-ok" : "text-destructive"}>
+                    {event.success ? "sucesso" : "falha"}
+                  </span>
                 </div>
-              );
-            })}
+                <div className="text-muted-foreground">Perfil: {event.profile_name || "sistema"}</div>
+                <DetalhesEventoAuditoria evento={event} />
+                <div className="text-xs text-muted-foreground mt-1">
+                  {formatDateTimeSalvador(parseDbTimestampUtc(event.created_at), "sem data")}
+                </div>
+              </div>
+            ))}
           </div>
         </CardContent>
       </Card>

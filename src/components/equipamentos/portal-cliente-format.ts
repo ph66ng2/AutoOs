@@ -1,3 +1,4 @@
+import { formatCurrency } from "@/lib/utils";
 import type { RespostaOrcamentoInfo, SolicitacaoOrcamentoInfo } from "@/types";
 
 export const DECISAO_TEXTO: Record<RespostaOrcamentoInfo["decisao"], string> = {
@@ -56,9 +57,7 @@ export function formatarQuando(value?: string | null, agora = new Date()) {
   return `${dia} ${hora}`;
 }
 
-export function formatarValor(value: number) {
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
-}
+export { formatCurrency as formatarValor };
 
 export function origemTexto(item: RespostaOrcamentoInfo) {
   if (item.origem === "PORTAL_CLIENTE") return `Cliente no portal (${item.contato ?? "contato"})`;

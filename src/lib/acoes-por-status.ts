@@ -50,7 +50,7 @@ export interface AcoesDoStatus {
 }
 
 const A = {
-  status: { id: "status", rotulo: "Status" },
+  status: { id: "status", rotulo: "Ver OS" },
   mudarStatus: { id: "mudar_status", rotulo: "Mudar Status" },
   osPdf: { id: "os_pdf", rotulo: "OS PDF" },
   whatsappOrcamento: { id: "whatsapp_orcamento", rotulo: "WhatsApp" },

@@ -167,7 +167,7 @@ export const clienteSchema = z.object({
    telefone: z.string().optional().or(z.literal("")),
    telefone_secundario: z.string().optional().or(z.literal("")),
    email: z
-     .union([z.literal(""), z.string().email("Email inválido")]),
+     .union([z.literal(""), z.string().email("E-mail inválido")]),
 
    // Endereço
    cep: z.string().optional().or(z.literal("")),
@@ -246,7 +246,7 @@ export type ClienteFormData = z.infer<typeof clienteSchema>;
  */
 export const clienteContatoSchema = z.object({
   nome: z.string().trim().min(1, "Nome é obrigatório").max(160, "Nome muito longo"),
-  email: z.union([z.literal(""), z.string().email("Email inválido")]),
+  email: z.union([z.literal(""), z.string().email("E-mail inválido")]),
   telefone: z.string().refine(
     (value) => {
       if (!value.trim()) return true;

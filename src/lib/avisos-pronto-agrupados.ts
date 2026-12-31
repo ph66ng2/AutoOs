@@ -1,3 +1,4 @@
+import { formatCurrency } from "@/lib/utils";
 import { resolveRecipient } from "@/lib/recipient-resolver";
 import { montarLinkWhatsapp, telefoneParaExibir, telefoneParaWhatsapp } from "@/lib/contato-cliente";
 import type { Equipamento } from "@/types";
@@ -29,15 +30,13 @@ export interface ResultadoAgrupamento {
 
 const nomeEquipamento = (eq: Equipamento) => `${eq.marca ?? ""} ${eq.modelo ?? ""}`.trim() || "Equipamento";
 
-const brl = (valor: number) => valor.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-
 /** Texto do aviso agrupado: saudação, um item por equipamento e o pedido de documento. */
 export function textoAvisoAgrupado(destinatario: string, equipamentos: Equipamento[]): string {
   const um = equipamentos.length === 1;
   const linhas = equipamentos.map((eq) => {
     const serie = eq.serial_number?.trim() ? ` · SN ${eq.serial_number.trim()}` : "";
     const valor = eq.valor_final ?? eq.valor_orcamento ?? 0;
-    return `• ${nomeEquipamento(eq)}${serie} (OS #${eq.id})${valor > 0 ? ` · ${brl(valor)}` : ""}`;
+    return `• ${nomeEquipamento(eq)}${serie} (OS #${eq.id})${valor > 0 ? ` · ${formatCurrency(valor)}` : ""}`;
   });
   return [
     `Olá, ${destinatario}!`,

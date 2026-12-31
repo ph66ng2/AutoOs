@@ -84,7 +84,7 @@ export function VinculoEmpresaPerfilDialog({ open, previa, loading, onOpenChange
               <Input id="nova-empresa-nome" value={nome} onChange={(event) => setNome(event.target.value)} disabled={loading} />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="nova-empresa-email">Email administrativo *</Label>
+              <Label htmlFor="nova-empresa-email">E-mail administrativo *</Label>
               <Input id="nova-empresa-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} disabled={loading} />
             </div>
             <div className="space-y-2">

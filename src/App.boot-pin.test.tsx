@@ -205,7 +205,7 @@ describe("cancelar o primeiro PIN", () => {
       throw "Acesso sensível bloqueado. Informe o PIN para continuar.";
     }).catch(() => false);
     expect(await screen.findByRole("heading", { name: "PIN necessário para continuar" })).toBeInTheDocument();
-    expect(screen.getByText(/Sua sessão de segurança expirou/i)).toBeInTheDocument();
+    expect(screen.getByText(/Sua sessão está bloqueada/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Fechar" }));
     await expect(consultaExpirada).resolves.toBe(false);
   }, 15000);

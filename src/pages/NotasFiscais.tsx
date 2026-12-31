@@ -188,7 +188,7 @@ export default function NotasFiscais() {
                                   <p className="truncate text-sm text-muted-foreground">{nota.cliente_nome ?? (nota.equipamento_id ? "" : "—")}</p>
                                 </TableCell>
                                 <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                                  {nota.arquivos.map((arquivo) => arquivo.tipo).join(" · ")}
+                                  {nota.arquivos.map((arquivo) => arquivo.tipo).join(" · ") || "—"}
                                 </TableCell>
                                 <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
                                   {nota.valor_total != null ? formatCurrency(nota.valor_total) : "—"}

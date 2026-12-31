@@ -108,7 +108,7 @@ export function PortalContatoEmpresaCard() {
             <Input id="portal-whatsapp" inputMode="tel" placeholder="71 99999-0000" {...campo("whatsapp")} />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="portal-email">Email</Label>
+            <Label htmlFor="portal-email">E-mail</Label>
             <Input id="portal-email" type="email" maxLength={120} {...campo("email")} />
           </div>
           <div className="space-y-2">

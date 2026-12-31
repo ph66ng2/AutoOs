@@ -82,9 +82,9 @@ const NUMERICOS: { campo: "atraso" | "expira" | "lembrete" | "retencao"; rotulo:
 ];
 
 function validar(f: Formulario): string | null {
-  if (!/^\d{1,40}$/.test(f.phoneNumberId.trim())) return "Informe o phone_number_id (só números).";
-  if (f.wabaId.trim() && !/^\d{1,40}$/.test(f.wabaId.trim())) return "O waba_id tem só números.";
-  if (f.flowId.trim() && !/^\d{1,40}$/.test(f.flowId.trim())) return "O flow_id tem só números.";
+  if (!/^\d{1,40}$/.test(f.phoneNumberId.trim())) return "Informe o identificador do número de WhatsApp (só números).";
+  if (f.wabaId.trim() && !/^\d{1,40}$/.test(f.wabaId.trim())) return "O identificador da conta do WhatsApp tem só números.";
+  if (f.flowId.trim() && !/^\d{1,40}$/.test(f.flowId.trim())) return "O identificador do formulário do WhatsApp tem só números.";
   if (!f.fuso.trim()) return "Informe o fuso horário.";
   for (const { campo, rotulo, min, max } of NUMERICOS) {
     const n = Number(f[campo]);
@@ -204,9 +204,9 @@ export function PortariaConfiguracao({ podeEditar }: { podeEditar: boolean }) {
         <section className="space-y-3">
           <h3 className="font-bold">WhatsApp (Meta)</h3>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Campo id="portaria-phone" rotulo="phone_number_id" valor={form.phoneNumberId} onChange={(v) => mudar("phoneNumberId", v)} mono />
-            <Campo id="portaria-waba" rotulo="waba_id" valor={form.wabaId} onChange={(v) => mudar("wabaId", v)} mono />
-            <Campo id="portaria-flow" rotulo="flow_id" valor={form.flowId} onChange={(v) => mudar("flowId", v)} mono />
+            <Campo id="portaria-phone" rotulo="Identificador do número de WhatsApp" valor={form.phoneNumberId} onChange={(v) => mudar("phoneNumberId", v)} mono />
+            <Campo id="portaria-waba" rotulo="Identificador da conta do WhatsApp" valor={form.wabaId} onChange={(v) => mudar("wabaId", v)} mono />
+            <Campo id="portaria-flow" rotulo="Identificador do formulário do WhatsApp" valor={form.flowId} onChange={(v) => mudar("flowId", v)} mono />
             <Campo id="portaria-fuso" rotulo="Fuso horário" valor={form.fuso} onChange={(v) => mudar("fuso", v)} />
           </div>
         </section>

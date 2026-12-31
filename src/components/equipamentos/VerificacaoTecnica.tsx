@@ -404,7 +404,7 @@ export function VerificacaoTecnica({
 
       <section className="rounded-2xl border bg-card p-5">
         <div className="mb-3 flex items-baseline justify-between gap-3">
-          <h2 id="verificacao-checklist" className="text-base font-bold">Checklist</h2>
+          <h2 id="verificacao-checklist" className="text-base font-bold">Lista de verificação</h2>
           <span className="text-xs tabular-nums text-muted-foreground">{marcados} de {checklist.length}</span>
         </div>
         <div role="group" aria-labelledby="verificacao-checklist" className="grid gap-x-6 gap-y-1 sm:grid-cols-2">

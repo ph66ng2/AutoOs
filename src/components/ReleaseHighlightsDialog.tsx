@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Check, ChevronDown, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,6 +23,7 @@ export const NOVIDADES_VISIVEIS = 5;
  */
 export function ReleaseHighlightsDialog({ enabled }: { enabled: boolean }) {
   const { version, open, dismiss } = useReleaseHighlights(enabled);
+  const [expandido, setExpandido] = useState(false);
   const content = getReleaseHighlightsContent(version ?? "");
   const primeiras = content.highlights.slice(0, NOVIDADES_VISIVEIS);
   const resto = content.highlights.slice(NOVIDADES_VISIVEIS);
@@ -39,7 +41,10 @@ export function ReleaseHighlightsDialog({ enabled }: { enabled: boolean }) {
     <Dialog
       open={open}
       onOpenChange={(open) => {
-        if (!open) dismiss();
+        if (!open) {
+          setExpandido(false);
+          dismiss();
+        }
       }}
     >
       {/* Modal padrão do app: cabeçalho e rodapé em faixa, só o meio rola. */}
@@ -68,13 +73,13 @@ export function ReleaseHighlightsDialog({ enabled }: { enabled: boolean }) {
           <DialogDescription className="pt-2">{content.description}</DialogDescription>
         </DialogHeader>
 
-        <DialogBody>
+        <DialogBody className="overflow-y-scroll pb-6 [scrollbar-width:thin]">
           {primeiras.length > 0 && <ul className="grid gap-3">{primeiras.map(item)}</ul>}
           {resto.length > 0 && (
-            <details className="group mt-4 border-t pt-3">
+            <details className="group mt-4 border-t pt-3" onToggle={(event) => setExpandido(event.currentTarget.open)}>
               <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-primary [&::-webkit-details-marker]:hidden">
                 <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden="true" />
-                {resto.length === 1 ? "Ver mais 1 novidade" : `Ver mais ${resto.length} novidades`}
+                {expandido ? "Ver menos" : resto.length === 1 ? "Ver mais 1 novidade" : `Ver mais ${resto.length} novidades`}
               </summary>
               <ul className="mt-3 grid gap-3">{resto.map(item)}</ul>
             </details>
