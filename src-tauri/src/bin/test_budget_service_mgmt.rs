@@ -2,6 +2,8 @@
 mod db;
 #[path = "../commands/mod.rs"]
 mod commands;
+#[path = "../test_support/perfil_padrao.rs"]
+mod perfil_padrao;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
@@ -107,9 +109,7 @@ async fn main() -> Result<()> {
     .await
     .context("create restricted profile failed")?;
 
-    sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
-        .bind(restricted_profile_id)
-        .execute(&pool)
+    perfil_padrao::definir_perfil_padrao(&pool, restricted_profile_id)
         .await
         .context("set restricted profile default failed")?;
 
@@ -151,9 +151,7 @@ async fn main() -> Result<()> {
     .await
     .context("create privileged profile failed")?;
 
-    sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
-        .bind(privileged_profile_id)
-        .execute(&pool)
+    perfil_padrao::definir_perfil_padrao(&pool, privileged_profile_id)
         .await
         .context("set privileged profile default failed")?;
 
@@ -246,9 +244,7 @@ async fn main() -> Result<()> {
         .await
         .context("cleanup temporary profiles failed")?;
     if let Some(previous_default_id) = previous_default_id {
-        sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
-            .bind(previous_default_id)
-            .execute(&pool)
+        perfil_padrao::definir_perfil_padrao(&pool, previous_default_id)
             .await
             .context("restore previous default profile failed")?;
     }
