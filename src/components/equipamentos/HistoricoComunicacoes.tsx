@@ -143,7 +143,7 @@ export function HistoricoComunicacoes({
                   variant={com.canal === "WHATSAPP" ? "default" : "secondary"}
                   className="text-xs"
                 >
-                  {com.canal === "WHATSAPP" ? "WhatsApp" : "Email"}
+                  {com.canal === "WHATSAPP" ? "WhatsApp" : "E-mail"}
                 </Badge>
                 <Badge variant="outline" className="text-xs">
                   {com.tipo}

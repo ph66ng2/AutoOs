@@ -73,6 +73,25 @@ describe("Notas fiscais", () => {
     expect(mocks.db.listarNotasFiscais).toHaveBeenCalledWith(expect.objectContaining({ pagina: 1 }));
   });
 
+  it("nota sem arquivo oferece acrescentar PDF e mantém XML no menu", async () => {
+    mocks.db.listarNotasFiscais.mockResolvedValue({ itens: [{ ...nota, arquivos: [] }], total: 1 });
+    renderizar();
+    const linha = (await screen.findByText("Fornecedor Exemplo")).closest("tr")!;
+    expect(within(linha).getByRole("cell", { name: "—" })).toBeInTheDocument();
+    await userEvent.click(within(linha).getByRole("button", { name: "Acrescentar arquivo" }));
+    expect(await screen.findByRole("dialog", { name: "Acrescentar PDF" })).toBeInTheDocument();
+    expect(mocks.ensure).toHaveBeenCalledWith(expect.objectContaining({ permission: "FINANCIAL_ACTIONS" }));
+    expect(mocks.db.baixarArquivoNotaFiscal).not.toHaveBeenCalled();
+  });
+
+  it("nota sem arquivo fica indisponível para quem só consulta", async () => {
+    mocks.permissoes = ["VIEW_EXPENSES"];
+    mocks.db.listarNotasFiscais.mockResolvedValue({ itens: [{ ...nota, arquivos: [] }], total: 1 });
+    renderizar();
+    expect(await screen.findByRole("button", { name: "Sem arquivo disponível" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Baixar XML" })).not.toBeInTheDocument();
+  });
+
   it("financeiro vê o único CTA \"Anexar nota\"; quem só consulta não vê", async () => {
     const { unmount } = renderizar();
     expect(await screen.findByRole("button", { name: "Anexar nota" })).toBeInTheDocument();

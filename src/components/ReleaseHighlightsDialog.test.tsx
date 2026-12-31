@@ -51,7 +51,14 @@ describe("ReleaseHighlightsDialog", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("ul")?.querySelectorAll("li")).toHaveLength(5);
     expect(dialog.querySelector("details")?.open).toBe(false);
-    expect(screen.getByText("Ver mais 15 novidades")).toBeInTheDocument();
+    const expansor = screen.getByText("Ver mais 15 novidades");
+    fireEvent.click(expansor);
+    expect(await screen.findByText("Ver menos")).toBeVisible();
+    expect(dialog.querySelector("details")?.open).toBe(true);
+    expect(dialog.querySelectorAll("li")).toHaveLength(20);
+    fireEvent.click(expansor);
+    expect(await screen.findByText("Ver mais 15 novidades")).toBeVisible();
+    expect(dialog.querySelector("details")?.open).toBe(false);
   });
 
   it("grava na apresentação e mostra uma vez por versão, mesmo sem dispensar", async () => {

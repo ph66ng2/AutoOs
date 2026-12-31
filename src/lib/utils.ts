@@ -11,6 +11,7 @@
  */
 import { type ClassValue, clsx } from "clsx"
 import { extendTailwindMerge } from "tailwind-merge"
+import { isoDateToBr } from "./date-utils"
 
 /**
  * Tokens da régua de espaço (tailwind.config.js › theme.extend.spacing).
@@ -45,11 +46,10 @@ export function cn(...inputs: ClassValue[]) {
  * @param value - Valor numérico a formatar
  * @returns String formatada (ex: "R$ 1.234,56")
  */
+const moedaBrasileira = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
 export function formatCurrency(value: number): string {
-  return new Intl.NumberFormat('pt-BR', {
-    style: 'currency',
-    currency: 'BRL',
-  }).format(value);
+  return moedaBrasileira.format(value);
 }
 
 /** Peça ou serviço sem preço cadastrado: não mostra R$ 0,00. */
@@ -84,12 +84,5 @@ export function parseDecimalBr(value: string): number {
  * @returns String formatada (ex: "15/01/2024") ou vazio se inválido
  */
 export function formatDate(dateString: string): string {
-  if (!dateString) return '';
-  
-  // Parse direto do formato ISO para evitar problemas de timezone
-  const match = dateString.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return '';
-  
-  const [, year, month, day] = match;
-  return `${day}/${month}/${year}`;
+  return dateString ? isoDateToBr(dateString) : "";
 }

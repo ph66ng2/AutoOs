@@ -4,7 +4,8 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Equipamento } from "@/types";
 
-const m = vi.hoisted(() => ({ baixarOrdens: vi.fn(), success: vi.fn(), marcarPronto: vi.fn(), avisarPronto: vi.fn(), ensure: vi.fn(), abrirUrl: vi.fn(), buscarEquipamento: vi.fn() }));
+const m = vi.hoisted(() => ({ baixarOrdens: vi.fn(), success: vi.fn(), toastSuccess: vi.fn(), marcarPronto: vi.fn(), avisarPronto: vi.fn(), ensure: vi.fn(), abrirUrl: vi.fn(), buscarEquipamento: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: m.toastSuccess } }));
 vi.mock("@/hooks/useAcoesEmLote", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useAcoesEmLote")>()),
   useAcoesEmLote: () => ({ exportar: vi.fn(), baixarOrdens: m.baixarOrdens, avisarPronto: m.avisarPronto, moverEtapa: vi.fn(), marcarPronto: m.marcarPronto }),
@@ -39,6 +40,22 @@ function Pagina({ onConcluido, itens = [eq(1), eq(2)] }: { onConcluido: (ids: nu
 }
 
 describe("AcoesEmLote", () => {
+  it("explica o status exigido nos botões desabilitados", async () => {
+    const user = userEvent.setup();
+    for (const [acao, dica] of [
+      ["Marcar Pronto", /OS em manutenção/],
+      ["Avisar pronto", /OS pronta/],
+      ["Avisos por cliente", /OS pronta/],
+    ] as const) {
+      const { unmount } = render(<Pagina onConcluido={vi.fn()} />);
+      const botao = screen.getByRole("button", { name: acao });
+      expect(botao).toBeDisabled();
+      await user.hover(botao.parentElement as HTMLElement);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(dica);
+      unmount();
+    }
+  });
+
   it("mostra a lista inteira de falhas (nunca corta) e mantém só as que falharam", async () => {
     const user = userEvent.setup();
     const falhas = Array.from({ length: 8 }, (_, i) => `OS #${i + 1}: sem modelo`);
@@ -77,7 +94,7 @@ describe("AcoesEmLote", () => {
     await waitFor(() => expect(m.marcarPronto).toHaveBeenCalledWith(itens));
     expect(m.ensure).not.toHaveBeenCalled();
     expect(m.avisarPronto).not.toHaveBeenCalled();
-    expect(m.success).toHaveBeenCalledWith("Equipamentos", "2 OS marcadas como Pronto · 1 OS não se aplica", "Marcar como Pronto");
+    expect(m.toastSuccess).toHaveBeenCalledWith("2 OS marcadas como Pronto", { description: "1 OS não se aplica" });
     expect(onConcluido).toHaveBeenCalledWith([], true);
   });
 

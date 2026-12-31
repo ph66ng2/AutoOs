@@ -11,7 +11,7 @@ import { menuVenda } from "@/components/vendas/menu-venda";
 import { useLarguraMinima } from "@/hooks/useLarguraMinima";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { useVendaInsumos } from "@/hooks/useVendaInsumos";
-import { parseTimestampPostgres, todayLocalIsoDate } from "@/lib/date-utils";
+import { formatDateLongPtBr, formatDatePtBr, todayLocalIsoDate } from "@/lib/date-utils";
 import {
   formaPagamentoRotulo,
   orcamentoInsumosVencido,
@@ -25,28 +25,6 @@ import { AcaoVendaDialog } from "@/components/vendas/AcaoVendaDialog";
 import type { AcaoInicialOrcamentoInsumos } from "@/lib/orcamento-insumos";
 import { SENSITIVE_PERMISSIONS, type OrcamentoInsumosDetalhe, type StatusOrcamentoInsumos } from "@/types";
 import { CarregandoSkeleton, SkeletonPagina, SkeletonTabela } from "@/components/ui/skeleton";
-
-const FUSO = { timeZone: "America/Bahia" } as const;
-
-function instante(valor?: string | null): Date | null {
-  if (!valor) return null;
-  const data = parseTimestampPostgres(valor);
-  return Number.isNaN(data.getTime()) ? null : data;
-}
-
-/** "09/11" de um instante ou de uma data AAAA-MM-DD. */
-function diaMes(valor?: string | null): string {
-  const soData = valor?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (soData) return `${soData[3]}/${soData[2]}`;
-  const data = instante(valor);
-  return data ? data.toLocaleDateString("pt-BR", { ...FUSO, day: "2-digit", month: "2-digit" }) : "";
-}
-
-function dataHora(valor?: string | null): string {
-  const data = instante(valor);
-  if (!data) return "—";
-  return `${diaMes(valor)} ${data.toLocaleTimeString("pt-BR", { ...FUSO, hour: "2-digit", minute: "2-digit" })}`;
-}
 
 function diasAte(validade: string, hoje: string): number {
   const [a, b] = [new Date(`${validade}T00:00:00`), new Date(`${hoje}T00:00:00`)];
@@ -107,7 +85,7 @@ function etapasDaVenda(venda: OrcamentoInsumosDetalhe, vencido: boolean): EtapaD
   }
   return rotulos.map((rotulo, indice) => ({
     rotulo,
-    detalhe: indice <= atual ? diaMes(datas[indice]) : "",
+    detalhe: indice <= atual ? formatDatePtBr(datas[indice], "").slice(0, 5) : "",
     estado: indice < atual ? "feita" : indice === atual ? "atual" : "futura",
     cor: indice === atual ? cor : undefined,
   }));
@@ -157,7 +135,8 @@ function foiAprovadoAntes(venda: OrcamentoInsumosDetalhe): boolean {
 function eventosDaVenda(venda: OrcamentoInsumosDetalhe): { titulo: string; data: string; familia: StatusFamilia }[] {
   const eventos: { titulo: string; data: string; familia: StatusFamilia }[] = [];
   const empurrar = (titulo: string, valor: string | null | undefined, familia: StatusFamilia) => {
-    if (instante(valor)) eventos.push({ titulo, data: dataHora(valor), familia });
+    const data = formatDateLongPtBr(valor, "");
+    if (data) eventos.push({ titulo, data, familia });
   };
   empurrar("Criado", venda.criado_em, "neutral");
   empurrar("Enviado", venda.enviado_em, "wait");
@@ -197,7 +176,7 @@ export default function VendaDetalhe() {
       onClick={() => navigate("/vendas")}
       className="inline-flex min-h-11 items-center gap-1 text-sm md:min-h-0 text-muted-foreground transition-colors duration-rapida hover:text-foreground"
     >
-      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> Venda de consumíveis
+      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> Vendas de insumos
     </button>
   );
 
@@ -261,9 +240,9 @@ export default function VendaDetalhe() {
     if (!aberto) return venda.status === "APROVADO" || venda.status === "ENTREGUE" ? "não se aplica depois da aprovação" : "—";
     if (!venda.validade) return "sem validade";
     const dias = diasAte(venda.validade, hoje);
-    if (dias < 0) return `venceu ${diaMes(venda.validade)}`;
-    if (dias === 0) return `vence ${diaMes(venda.validade)} · vence hoje`;
-    return `vence ${diaMes(venda.validade)} · ${dias === 1 ? "falta 1 dia" : `faltam ${dias} dias`}`;
+    if (dias < 0) return `venceu ${formatDateLongPtBr(venda.validade)}`;
+    if (dias === 0) return `vence ${formatDateLongPtBr(venda.validade)} · vence hoje`;
+    return `vence ${formatDateLongPtBr(venda.validade)} · ${dias === 1 ? "falta 1 dia" : `faltam ${dias} dias`}`;
   })();
   const pagamento = venda.forma_pagamento_codigo
     ? formaPagamentoRotulo(venda.forma_pagamento_codigo, venda.forma_pagamento_detalhe)
@@ -322,12 +301,12 @@ export default function VendaDetalhe() {
           {aberto && vencido && (
             <div role="alert" className="rounded-xl border border-status-bad/30 bg-status-bad-bg px-4 py-3 text-sm text-status-bad">
               <p className="font-semibold">Orçamento vencido</p>
-              <p>A validade passou em {diaMes(venda.validade)}. Para aprovar, mude a validade, salve e envie de novo ao cliente.</p>
+              <p>A validade passou em {formatDateLongPtBr(venda.validade)}. Para aprovar, mude a validade, salve e envie de novo ao cliente.</p>
             </div>
           )}
           {venda.status === "APROVADO" && (
             <p className="rounded-xl border border-status-ok/30 bg-status-ok-bg px-4 py-3 text-sm text-status-ok">
-              Aprovado em {diaMes(venda.decidido_em)}
+              Aprovado em {formatDateLongPtBr(venda.decidido_em)}
               {venda.forma_pagamento_codigo ? ` com pagamento ${formaPagamentoRotulo(venda.forma_pagamento_codigo)}` : ""}. Os itens já saíram do estoque.
             </p>
           )}

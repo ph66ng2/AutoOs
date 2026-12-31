@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatDateTimeSalvador } from "@/lib/date-utils";
+import { formatDateLongPtBr } from "@/lib/date-utils";
 import { statusFamilia } from "@/lib/status-familia";
 import { ItemLinhaDoTempo } from "@/components/detalhe/LinhaDoTempo";
 import { STATUS_LABELS, type EquipamentoHistoricoEvento, type StatusEquipamento } from "@/types";
@@ -35,7 +35,7 @@ export function HistoricoOs({ eventos }: { eventos: EquipamentoHistoricoEvento[]
         const ultimo = indice === eventos.length - 1;
         const aberto = abertos.has(indice);
         const corpoId = `${base}-evento-${indice}`;
-        const data = ev.data_confiavel !== false ? formatDateTimeSalvador(ev.data) : "Horário legado inconsistente";
+        const data = ev.data_confiavel !== false ? formatDateLongPtBr(ev.data) : "Horário legado inconsistente";
         const titulo = ev.status_anterior ? `${rotulo(ev.status_anterior)} → ${rotulo(ev.status)}` : rotulo(ev.status);
         return (
           <ItemLinhaDoTempo key={`${ev.data}-${ev.status}-${indice}`} familia={statusFamilia(ev.status)} ultimo={ultimo}>

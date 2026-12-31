@@ -28,6 +28,7 @@ import type { jsPDF } from "jspdf";
 import { invoke } from "@tauri-apps/api/core";
 import { db } from "@/lib/db";
 import { publicarPdfOficial, referenciaPdfPortal, type ReferenciaPdfPortal } from "@/lib/portal-documentos";
+import { formatCurrency } from "@/lib/utils";
 import { formatDateTimeSalvador, parseTimestampPostgres } from "@/lib/date-utils";
 import { STATUS_LABELS } from "@/types";
 import type {
@@ -150,10 +151,6 @@ function converterDataDocumento(data?: string): Date {
  * Formata valor monetário brasileiro.
  * Ex: 1500.50 → "R$ 1.500,50"
  */
-function formatarMoeda(valor: number): string {
-  return valor.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-}
-
 /**
  * Gera número da OS a partir do ID do equipamento.
  * Ex: ID 42 → "OS-00042"
@@ -1031,8 +1028,8 @@ export const PdfService = {
           s.descricao,
           `${equipamento.marca} ${equipamento.modelo}`,
           "01",
-          formatarMoeda(s.valor),
-          formatarMoeda(s.valor),
+          formatCurrency(s.valor),
+          formatCurrency(s.valor),
         ]);
       });
 
@@ -1042,8 +1039,8 @@ export const PdfService = {
           p.nome,
           `${equipamento.marca} ${equipamento.modelo}`,
           String(p.quantidade).padStart(2, "0"),
-          formatarMoeda(p.valorUnitario),
-          formatarMoeda(p.valorTotal),
+          formatCurrency(p.valorUnitario),
+          formatCurrency(p.valorTotal),
         ]);
       });
 
@@ -1056,7 +1053,7 @@ export const PdfService = {
       if (exibirBlocosFinanceiros) {
         // Se não houver itens detalhados mas houver custo agregado, adicionar linha única
         if (linhasTabela.length === 0) {
-          linhasTabela.push(["Serviços técnicos", `${equipamento.marca} ${equipamento.modelo}`, "01", formatarMoeda(custoTotal), formatarMoeda(custoTotal)]);
+          linhasTabela.push(["Serviços técnicos", `${equipamento.marca} ${equipamento.modelo}`, "01", formatCurrency(custoTotal), formatCurrency(custoTotal)]);
         }
 
         autoTable(doc, {
@@ -1091,7 +1088,7 @@ export const PdfService = {
             0: { halign: "right", cellWidth: CONTENT_WIDTH * 0.6 },
             1: { halign: "right", cellWidth: CONTENT_WIDTH * 0.4 },
           },
-          body: [["VALOR TOTAL:", formatarMoeda(custoTotal)]],
+          body: [["VALOR TOTAL:", formatCurrency(custoTotal)]],
         });
 
         y = yAposUltimaTabela(doc);
@@ -1256,8 +1253,8 @@ export const PdfService = {
           s.descricao,
           `${equipamento.marca} ${equipamento.modelo}`,
           "01",
-          formatarMoeda(s.valor),
-          formatarMoeda(s.valor),
+          formatCurrency(s.valor),
+          formatCurrency(s.valor),
         ]);
       });
 
@@ -1266,8 +1263,8 @@ export const PdfService = {
           p.nome,
           `${equipamento.marca} ${equipamento.modelo}`,
           String(p.quantidade).padStart(2, "0"),
-          formatarMoeda(p.valorUnitario),
-          formatarMoeda(p.valorTotal),
+          formatCurrency(p.valorUnitario),
+          formatCurrency(p.valorTotal),
         ]);
       });
 
@@ -1275,7 +1272,7 @@ export const PdfService = {
 
       if (exibirBlocosFinanceiros) {
         if (linhasTabela.length === 0) {
-          linhasTabela.push(["Serviços técnicos", `${equipamento.marca} ${equipamento.modelo}`, "01", formatarMoeda(custoTotal), formatarMoeda(custoTotal)]);
+          linhasTabela.push(["Serviços técnicos", `${equipamento.marca} ${equipamento.modelo}`, "01", formatCurrency(custoTotal), formatCurrency(custoTotal)]);
         }
 
         autoTable(doc, {
@@ -1310,7 +1307,7 @@ export const PdfService = {
             0: { halign: "right", cellWidth: CONTENT_WIDTH * 0.6 },
             1: { halign: "right", cellWidth: CONTENT_WIDTH * 0.4 },
           },
-          body: [["VALOR TOTAL:", formatarMoeda(custoTotal)]],
+          body: [["VALOR TOTAL:", formatCurrency(custoTotal)]],
         });
 
         y = yAposUltimaTabela(doc);
@@ -1797,18 +1794,18 @@ export const PdfService = {
           item.descricao,
           item.categoria,
           String(item.quantidade).padStart(2, "0"),
-          formatarMoeda(item.valor_unitario),
-          formatarMoeda(item.valor_total),
+          formatCurrency(item.valor_unitario),
+          formatCurrency(item.valor_total),
         ]),
       });
       y = yAposUltimaTabela(doc);
 
       const linhasTotais: string[][] = [];
       if (orcamento.desconto > 0) {
-        linhasTotais.push(["SUBTOTAL:", formatarMoeda(orcamento.valor_subtotal)]);
-        linhasTotais.push(["DESCONTO:", `- ${formatarMoeda(orcamento.desconto)}`]);
+        linhasTotais.push(["SUBTOTAL:", formatCurrency(orcamento.valor_subtotal)]);
+        linhasTotais.push(["DESCONTO:", `- ${formatCurrency(orcamento.desconto)}`]);
       }
-      linhasTotais.push(["VALOR TOTAL:", formatarMoeda(orcamento.valor_total)]);
+      linhasTotais.push(["VALOR TOTAL:", formatCurrency(orcamento.valor_total)]);
       autoTable(doc, {
         ...opcoesTabelaMonocromatica(),
         startY: y,

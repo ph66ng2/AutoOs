@@ -73,13 +73,19 @@ export function ConfiguracoesTabInfra({
       <h2 className="text-xl font-bold">Banco de dados</h2>
       <Card>
         <CardHeader>
-          <CardTitle>Banco e schema</CardTitle>
+          <CardTitle>Atualizações do banco</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           {schemaLoading && !schemaStatus ? (
-            <CarregandoSkeleton rotulo="Carregando banco e schema"><SkeletonTexto linhas={4} /></CarregandoSkeleton>
+            <CarregandoSkeleton rotulo="Carregando atualizações do banco"><SkeletonTexto linhas={4} /></CarregandoSkeleton>
           ) : schemaError ? (
-            <ErrorAlert variant="warning" context="Schema" message={schemaError} />
+            <div className="space-y-2">
+              <ErrorAlert variant="warning" message="Não foi possível consultar as atualizações do banco." />
+              <details className="text-sm text-muted-foreground">
+                <summary className="cursor-pointer">Detalhes técnicos</summary>
+                <p className="whitespace-pre-wrap break-words">{schemaError}</p>
+              </details>
+            </div>
           ) : schemaStatus ? (
             <>
               <div className="grid gap-4 md:grid-cols-4">
@@ -100,7 +106,7 @@ export function ConfiguracoesTabInfra({
                   <div className="text-muted-foreground">Migrações</div>
                   <div className="font-medium">{schemaStatus.applied_count} de {schemaStatus.known_count}</div>
                   <div className={`text-xs ${schemaStatus.pending_count === 0 ? "text-status-ok" : "text-status-wait"}`}>
-                    {schemaStatus.pending_count === 0 ? "schema atualizado" : `${schemaStatus.pending_count} pendente(s)`}
+                    {schemaStatus.pending_count === 0 ? "Banco atualizado" : `${schemaStatus.pending_count} pendente(s)`}
                   </div>
                 </div>
               </div>
@@ -110,7 +116,8 @@ export function ConfiguracoesTabInfra({
                 As versões 45 e 46 foram reservadas para a edição SaaS.
               </p>
 
-              <div className="space-y-3">
+              <details className="space-y-3">
+                <summary className="cursor-pointer text-sm font-medium">Detalhes das migrações</summary>
                 {schemaStatus.migrations.map((migration) => (
                   <div key={migration.version} className="rounded-lg border p-3 text-sm">
                     <div className="flex items-center justify-between gap-3">
@@ -124,13 +131,13 @@ export function ConfiguracoesTabInfra({
                     </div>
                   </div>
                 ))}
-              </div>
+              </details>
             </>
           ) : null}
 
           <div className="flex justify-end">
             <Button type="button" variant="outline" onClick={() => void loadSchemaStatus()} disabled={schemaLoading}>
-              {schemaLoading ? "Atualizando..." : "Atualizar status do schema"}
+              {schemaLoading ? "Atualizando..." : "Consultar atualizações do banco"}
             </Button>
           </div>
 
@@ -139,7 +146,7 @@ export function ConfiguracoesTabInfra({
 
       <Card>
         <CardHeader>
-          <CardTitle>Backup e restore do banco</CardTitle>
+          <CardTitle>Cópia de segurança e restauração</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           {!canManageProfiles ? (
@@ -241,9 +248,9 @@ export function ConfiguracoesTabInfra({
 
               {backupToolsStatus && <div className="space-y-4 border-t pt-4">
                 <div>
-                  <div className="font-medium">Restore manual</div>
+                  <div className="font-medium">Restauração manual</div>
                   <p className="text-sm text-muted-foreground">
-                    Use apenas em manutenção controlada. O restore substitui os dados atuais do banco configurado na DATABASE_URL.
+                    Use apenas em manutenção controlada. A restauração substitui os dados atuais do banco configurado.
                   </p>
                 </div>
 

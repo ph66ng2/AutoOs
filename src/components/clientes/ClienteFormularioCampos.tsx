@@ -303,7 +303,7 @@ export function ClienteFormularioCampos({
           </div>
         </div>
         <div className="space-y-2">
-          <Label>Email</Label>
+          <Label>E-mail</Label>
           <Input {...form.register("email")} aria-invalid={Boolean(form.formState.errors.email) || undefined} placeholder="email@exemplo.com" type="email" />
             <FormValidationError message={form.formState.errors.email?.message} />
         </div>

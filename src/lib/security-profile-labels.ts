@@ -11,5 +11,9 @@ export function securityRoleLabel(role?: string | null): string {
 }
 
 export function securityPermissionLabel(permission: string): string {
-  return SENSITIVE_PERMISSION_LABELS[permission as SensitivePermission] ?? "Permissão adicional";
+  if (!Object.prototype.hasOwnProperty.call(SENSITIVE_PERMISSION_LABELS, permission)) {
+    return "Permissão adicional";
+  }
+  const label = SENSITIVE_PERMISSION_LABELS[permission as SensitivePermission];
+  return label.charAt(0).toLocaleUpperCase("pt-BR") + label.slice(1);
 }

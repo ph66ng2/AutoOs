@@ -40,8 +40,8 @@ export function mensagemResultadoCanais(resultado: ResultadoAutomacao) {
   if (email) {
     linhas.push(
       email.enviado
-        ? "Email: enviado com sucesso."
-        : `Email: não enviado${email.erro ? ` (${email.erro})` : "."}`
+        ? "E-mail: enviado com sucesso."
+        : `E-mail: não enviado${email.erro ? ` (${email.erro})` : "."}`
     );
   }
   return linhas.join("\n");
@@ -203,6 +203,7 @@ const SECAO_POR_ACAO_OS: Record<string, (typeof SECOES_ACOES_OS)[number]> = {
   alterar_orcamento: "Orçamento",
   pecas_os: "Orçamento",
   whatsapp_orcamento: "Orçamento",
+  reenviar_orcamento_email: "Orçamento",
   corrigir_status: "Corrigir um engano",
   corrigir_decisao: "Corrigir um engano",
   desfazer_aprovacao: "Corrigir um engano",

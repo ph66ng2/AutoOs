@@ -17,6 +17,7 @@ describe("PreferenciasNotificacao", () => {
     const onSaved = vi.fn();
     render(<PreferenciasNotificacao desligados={["portal"]} onSaved={onSaved} />);
     expect(screen.getByRole("switch", { name: "Respostas do Portal do Cliente" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Venda de insumos aprovada" })).toBeChecked();
     await user.click(screen.getByRole("switch", { name: "Estoque baixo" }));
     await waitFor(() => expect(m.salvar).toHaveBeenLastCalledWith(["portal", "estoque-baixo"]));
     expect(onSaved).toHaveBeenCalled();

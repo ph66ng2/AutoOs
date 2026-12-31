@@ -172,7 +172,7 @@ export const EmailService = {
       });
       return { sucesso: true };
     } catch (error: any) {
-      const erroMsg = typeof error === "string" ? error : (error?.message || "Falha ao enviar o link por email.");
+      const erroMsg = typeof error === "string" ? error : (error?.message || "Falha ao enviar o link por e-mail.");
       await registrarComunicacaoSegura({
         equipamento_id: equipamento.id!,
         tipo: "STATUS_PUBLICO",
@@ -447,10 +447,6 @@ function parseJsonList<T>(value?: string): T[] {
   }
 }
 
-function formatarMoeda(valor?: number) {
-  return `R$ ${(valor || 0).toFixed(2)}`;
-}
-
 function formatarData(data?: string) {
   return formatDatePtBr(data);
 }
@@ -590,7 +586,7 @@ PARA RETIRADA:
 Horário: Segunda a Sexta, 8h às 17h
 
 Por favor, traga a OS do seu equipamento para retirada.
-${valor ? `\nValor a pagar: ${formatarMoeda(valor)}` : ""}
+${valor ? `\nValor a pagar: ${formatCurrency(valor)}` : ""}
 
 ${fraseContatoTecnicoTexto(emailTecnico)}
 
@@ -612,7 +608,7 @@ function gerarCorpoEquipamentoProntoHtml(equipamento: Equipamento, emailTecnico?
         <tbody>
           <tr><td style="padding:6px 0;font-weight:600;">Marca/Modelo</td><td style="padding:6px 0;">${escapeHtml(`${equipamento.marca} ${equipamento.modelo}`)}</td></tr>
           <tr><td style="padding:6px 0;font-weight:600;">Serial Number</td><td style="padding:6px 0;">${escapeHtml(equipamento.serial_number)}</td></tr>
-          ${valor ? `<tr><td style="padding:6px 0;font-weight:600;">Valor a pagar</td><td style="padding:6px 0;">${escapeHtml(formatarMoeda(valor))}</td></tr>` : ""}
+          ${valor ? `<tr><td style="padding:6px 0;font-weight:600;">Valor a pagar</td><td style="padding:6px 0;">${escapeHtml(formatCurrency(valor))}</td></tr>` : ""}
         </tbody>
       </table>
       <p>Horário de retirada: Segunda a Sexta, 8h às 17h.</p>

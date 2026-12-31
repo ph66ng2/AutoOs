@@ -279,6 +279,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
     valorFinal?: number,
     expectedUpdatedEm?: string,
     motivoCorrecao?: string,
+    aposGravar?: () => void,
   ) => {
     try {
       await db.atualizarStatusEquipamento(
@@ -290,6 +291,7 @@ export function useEquipamentos(params?: UseEquipamentosParams) {
         expectedUpdatedEm,
         motivoCorrecao,
       );
+      aposGravar?.();
       return { sucesso: true as const, ...(await recarregarAposGravacao()) };
     } catch (err: any) {
       return { sucesso: false as const, erro: err?.toString() };

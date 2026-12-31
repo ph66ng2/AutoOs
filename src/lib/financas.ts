@@ -1,19 +1,18 @@
+import { formatCurrency } from "@/lib/utils";
 import type { GastoFixo, GastoVariavel } from "@/types";
 
 export const NOMES_MES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 export const MES_CURTO = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 
-const moeda = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-
 /** R$ com a opção de ocultar valores (olho no topo de Finanças). */
 export function dinheiro(valor: number, ocultar = false): string {
-  return ocultar ? "R$ •••••" : moeda.format(valor);
+  return ocultar ? "R$ •••••" : formatCurrency(valor);
 }
 
 /** "+R$ 1.240,00" ou "−R$ 300,00". */
 export function dinheiroComSinal(valor: number, ocultar = false): string {
   if (ocultar) return "R$ •••••";
-  return `${valor < 0 ? "−" : "+"}${moeda.format(Math.abs(valor))}`;
+  return `${valor < 0 ? "−" : "+"}${formatCurrency(Math.abs(valor))}`;
 }
 
 export function totaisDoMes(fixos: GastoFixo[], variaveis: GastoVariavel[]) {

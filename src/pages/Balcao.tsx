@@ -76,7 +76,7 @@ import { useTecnicos } from "@/hooks/useTecnicos";
 import { useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import { useEscSai } from "@/hooks/useEscSai";
 import { avisoBalcaoSemTecnicos, linhaTecnicoInicial, tecnicoDoBalcao, tecnicoPadrao } from "@/lib/tecnicos";
-import { todayLocalIsoDate } from "@/lib/date-utils";
+import { formatDatePtBr, todayLocalIsoDate } from "@/lib/date-utils";
 import { canTransition, getTransitionError } from "@/lib/status-fsm";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -1733,7 +1733,7 @@ function ClientCycles({
                 eq.status}
             </span>
             <p>
-              Serial: {eq.serial_number} · {eq.data_entrada}
+              Serial: {eq.serial_number} · {formatDatePtBr(eq.data_entrada)}
             </p>
           </button>
         ))}
@@ -1794,8 +1794,8 @@ function EquipmentDetail({ equipamento }: { equipamento: Equipamento }) {
           <Info label="Defeito" value={current.defeito_relatado || "—"} />
           <Info label="Acessórios" value={current.acessorios || "—"} />
           <Info label="Observações" value={current.observacoes || "—"} />
-          <Info label="Entrada" value={current.data_entrada} />
-          <Info label="Saída" value={current.data_saida || "—"} />
+          <Info label="Entrada" value={formatDatePtBr(current.data_entrada)} />
+          <Info label="Saída" value={formatDatePtBr(current.data_saida)} />
         </dl>
         <DocumentosEquipamento equipamento={current} />
         {error && (
@@ -1946,8 +1946,8 @@ function OperationalPanel({ onBack }: { onBack: () => void }) {
             <p>
               {eq.cliente_nome} · {eq.serial_number} ·{" "}
               {status === "ENTREGUE"
-                ? `Entregue em: ${eq.data_saida || "data indisponível"}`
-                : `Entrada: ${eq.data_entrada}`}
+                ? `Entregue em: ${formatDatePtBr(eq.data_saida, "data indisponível")}`
+                : `Entrada: ${formatDatePtBr(eq.data_entrada)}`}
             </p>
           </button>
         ))}

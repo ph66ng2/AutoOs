@@ -2,6 +2,7 @@
  * Lista da página Vendas de insumos (/vendas): lista dos orçamentos de venda avulsa (OI-<n>)
  * com busca e filtro de status. Editar é página; cada ação abre o seu modal (AcaoVendaDialog).
  */
+import { formatDatePtBr } from "@/lib/date-utils";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { classeDestaque } from "@/lib/ao-vivo";
 import { useDeslizeDaLista } from "@/hooks/useDeslizeDaLista";
@@ -48,7 +49,7 @@ interface OrcamentosInsumosTabProps {
   /** Quantos orçamentos há em cada situação, para os filtros. Sem ele, os filtros aparecem sem número. */
   contagemPorStatus?: { status: StatusOrcamentoInsumos; total: number }[];
   /** Desenha o cabeçalho da página com o botão "+ Novo orçamento" (null sem a permissão). */
-  renderCabecalho?: (botaoNovo: ReactNode | null) => ReactNode;
+  renderCabecalho?: (botaoNovo: ReactNode | null, descricaoPeriodo?: string) => ReactNode;
 }
 
 const COLUNAS = 7;
@@ -112,6 +113,10 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
     criadoPor: minhasLigado ? perfilId : null,
     perfilId,
   });
+  const periodo = [de && `de ${formatDatePtBr(de)}`, ate && `até ${formatDatePtBr(ate)}`].filter(Boolean).join(" ");
+  const descricaoPeriodo = periodo
+    ? `${loading || error ? "Orçamentos" : `${total} ${total === 1 ? "orçamento" : "orçamentos"}`} ${periodo}`
+    : undefined;
   const paginas = totalPages(total);
   const tabelaAoVivoRef = useRef<HTMLTableSectionElement>(null);
   const cartoesAoVivoRef = useRef<HTMLUListElement>(null);
@@ -173,7 +178,7 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
   return (
     <div className="space-y-secao">
       {/* Na lista vazia o botão fica só no centro, junto da explicação. */}
-      {renderCabecalho ? renderCabecalho(listaVazia ? null : botaoNovo) : !listaVazia && botaoNovo && <div className="flex justify-end">{botaoNovo}</div>}
+      {renderCabecalho ? renderCabecalho(listaVazia ? null : botaoNovo, descricaoPeriodo) : !listaVazia && botaoNovo && <div className="flex justify-end">{botaoNovo}</div>}
 
       {listaVazia ? (
         <Card className="rounded-2xl">

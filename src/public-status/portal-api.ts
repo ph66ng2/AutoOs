@@ -1,3 +1,4 @@
+import { formatCurrency } from "@/lib/utils";
 /** Cliente da Edge Function `portal-cliente`. Só JSON; nenhuma chave do Supabase no navegador. */
 import { useSyncExternalStore } from "react";
 import { formatarDocumentoCompleto } from "../lib/documento";
@@ -249,8 +250,7 @@ export const portalApi = {
   sair: (sessao: string) => post<{ ok: boolean }>({ acao: "sair", sessao }),
 };
 
-export const money = (value: number) =>
-  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
+export const money = formatCurrency;
 
 export const shortTime = (value: string) =>
   new Intl.DateTimeFormat("pt-BR", { timeStyle: "short" }).format(new Date(value));

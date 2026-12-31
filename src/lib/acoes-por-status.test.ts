@@ -17,8 +17,8 @@ const PRINCIPAL: Record<string, string> = {
   PRONTO: "Registrar Entrega",
   REPROVADO: "Reabrir Orçamento",
   ORCAMENTO_VENCIDO: "Renovar orçamento",
-  ENTREGUE: "Status",
-  ABANDONADO: "Status",
+  ENTREGUE: "Ver OS",
+  ABANDONADO: "Ver OS",
 };
 
 describe("acoesPorStatus", () => {
@@ -33,7 +33,7 @@ describe("acoesPorStatus", () => {
     }
   });
 
-  it("sem permissão de orçamento, a principal vira Status nos status de decisão", () => {
+  it("sem permissão de orçamento, a principal vira Ver OS nos status de decisão", () => {
     for (const status of ["VERIFICADO", "AGUARDANDO_APROVACAO", "REPROVADO", "ORCAMENTO_VENCIDO"]) {
       expect(acoesPorStatus(status, NADA).principal.id).toBe("status");
     }
@@ -46,7 +46,7 @@ describe("acoesPorStatus", () => {
     expect(acoesPorStatus("APROVADO", { ...TUDO, podeFinanceiro: false }).nesteStatus).toEqual([]);
   });
 
-  it("Aguardando aprovação com permissão: Aprovar, Reprovar e Status no menu", () => {
+  it("Aguardando aprovação com permissão: Aprovar, Reprovar e Ver OS no menu", () => {
     const acoes = acoesPorStatus("AGUARDANDO_APROVACAO", TUDO);
     expect(acoes.secundaria?.id).toBe("reprovar");
     expect(acoes.nesteStatus.map((a) => a.id)).toEqual(["status", "whatsapp_orcamento"]);

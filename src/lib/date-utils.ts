@@ -11,8 +11,11 @@ export function formatDatePtBr(value?: string | null, fallback = "—"): string 
   if (!value) return fallback;
   const dateOnly = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (dateOnly) return `${dateOnly[3]}/${dateOnly[2]}/${dateOnly[1]}`;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? fallback : parsed.toLocaleDateString("pt-BR");
+  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(value)) {
+    return isoDateToBr(parseDateBrToIso(value) ?? "") || fallback;
+  }
+  const parsed = parseDbTimestampUtc(value);
+  return parsed?.toLocaleDateString("pt-BR", { timeZone: "America/Bahia" }) ?? fallback;
 }
 
 /**
@@ -93,4 +96,26 @@ export function parseDateBrToIso(value: string): string | null {
     return null;
   }
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+const dataPorExtenso = new Intl.DateTimeFormat("pt-BR", { dateStyle: "long", timeZone: "America/Bahia" });
+const horaCurta = new Intl.DateTimeFormat("pt-BR", { timeStyle: "short", timeZone: "America/Bahia" });
+
+export function formatDateLongPtBr(value?: string | null, fallback = "—"): string {
+  if (!value) return fallback;
+  const dia = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : parseDateBrToIso(value);
+  const data = dia ? new Date(`${dia}T12:00:00Z`) : parseDbTimestampUtc(value);
+  if (!data || Number.isNaN(data.getTime())) return fallback;
+  const texto = dataPorExtenso.format(data);
+  return dia ? texto : `${texto} às ${horaCurta.format(data)}`;
+}
+
+export function formatRelativeTimePtBr(value: string | Date, now = Date.now()): string {
+  const data = typeof value === "string" ? parseDbTimestampUtc(value) : value;
+  if (!data || Number.isNaN(data.getTime())) return "—";
+  const minutos = Math.floor((now - data.getTime()) / 60_000);
+  if (minutos < 1) return "agora";
+  if (minutos < 60) return `há ${minutos} min`;
+  if (minutos < 1440) return `há ${Math.floor(minutos / 60)} h`;
+  return `há ${Math.floor(minutos / 1440)} d`;
 }

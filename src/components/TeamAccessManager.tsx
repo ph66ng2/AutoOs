@@ -3,7 +3,8 @@ import { toast } from "sonner";
 import { Link, useInRouterContext } from "react-router-dom";
 import { KeyRound, Pencil, Plus, Search, UserCheck, UserX } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { EVENT_LABELS } from "@/lib/eventos-auditoria";
+import { DetalhesEventoAuditoria } from "@/components/DetalhesEventoAuditoria";
+import { rotuloEventoAuditoria } from "@/lib/eventos-auditoria";
 import { formatDateTimeSalvador, parseDbTimestampUtc } from "@/lib/date-utils";
 import { securityPermissionLabel } from "@/lib/security-profile-labels";
 import { Badge } from "@/components/ui/badge";
@@ -85,13 +86,14 @@ function AuditoriaRecente({ eventos, falhou }: { eventos: SecurityAuditEvent[] |
           {eventos.map((evento) => (
             <li key={evento.id} className="flex gap-3 py-2.5">
               <span aria-hidden="true" className={cn("mt-1.5 h-2 w-2 shrink-0 rounded-full", evento.success ? "bg-primary" : "bg-status-bad")} />
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold">{EVENT_LABELS[evento.event_type] ?? evento.details ?? evento.event_type}</span>
+              <div className="min-w-0">
+                <span className="block text-sm font-semibold">{rotuloEventoAuditoria(evento.event_type)}</span>
                 <span className="block text-xs text-muted-foreground">
                   {evento.profile_name || "Sistema"}
                   {evento.created_at ? ` · ${formatDateTimeSalvador(parseDbTimestampUtc(evento.created_at), "")}` : ""}
                 </span>
-              </span>
+                <DetalhesEventoAuditoria evento={evento} />
+              </div>
             </li>
           ))}
         </ul>

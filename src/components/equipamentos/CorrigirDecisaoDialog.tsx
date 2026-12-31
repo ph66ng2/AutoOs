@@ -1,3 +1,4 @@
+import { formatCurrency } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -18,7 +19,7 @@ type Props = {
 const MOTIVO_MINIMO = 5;
 
 const moeda = (valor?: number | null) =>
-  valor == null ? "—" : new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(valor);
+  valor == null ? "—" : formatCurrency(valor);
 
 function mensagemErro(cause: unknown, fallback: string) {
   return typeof cause === "string" && cause.trim() ? cause : fallback;

@@ -97,7 +97,7 @@ import { EmailService } from "@/lib/email-service";
 import { PdfService, PRAZO_EXECUCAO_PADRAO, type PdfArtifact } from "@/lib/pdf-service";
 import { FormValidationError } from "@/components/ui/form-validation-error";
 import { db } from "@/lib/db";
-import { formatDatePtBr, todayLocalIsoDate } from "@/lib/date-utils";
+import { formatDateLongPtBr, formatDatePtBr, todayLocalIsoDate } from "@/lib/date-utils";
 import {
   STATUS_LABELS,
   SENSITIVE_PERMISSIONS,
@@ -2162,7 +2162,7 @@ export default function Equipamentos() {
       if (!editando) {
         const liberadoEmail = await ensureSensitiveAccess({
           title: "Enviar ordem de entrada",
-          description: "Informe o PIN para enviar a ordem de entrada por email ao cliente.",
+          description: "Informe o PIN para enviar a ordem de entrada por e-mail ao cliente.",
         });
         if (fotoEdicaoSeq.current !== sequenciaEdicao) return;
         if (liberadoEmail) {
@@ -2181,7 +2181,7 @@ export default function Equipamentos() {
             if (erroEnvio) {
               showError("Equipamentos", "Enviar ordem de entrada", new Error(emailSalvo ? mensagemEnvioFalhouComEmailSalvo(erroEnvio) : erroEnvio));
             } else {
-              success("Equipamentos", "Email de ordem de entrada enviado com sucesso.", "Enviar email");
+              success("Equipamentos", "E-mail de ordem de entrada enviado com sucesso.", "Enviar e-mail");
             }
           }
           const recipient = resolveRecipient(equipamentoSalvo, "email");
@@ -2893,7 +2893,12 @@ export default function Equipamentos() {
 
     setSalvando(true);
     try {
-      const resultado = await atualizarStatus(eq.id!, novoSt, undefined, undefined, undefined, eq.atualizado_em);
+      const resultado = await atualizarStatus(
+        eq.id!, novoSt, undefined, undefined, undefined, eq.atualizado_em, undefined,
+        novoSt === "EM_VERIFICACAO"
+          ? () => toast.success(`OS #${eq.id} passou para Em Verificação`)
+          : undefined,
+      );
       if (!resultado.sucesso) {
         throw new Error(resultado.erro || "Não foi possível aplicar a ação rápida.");
       }
@@ -3290,7 +3295,7 @@ export default function Equipamentos() {
 
     const acaoStatus: PriorityAction = {
       id: "status",
-      label: "Status",
+      label: "Ver OS",
       icon: <Eye className="h-3.5 w-3.5" />,
       variant: "outline",
       onClick: () => void abrirDetalhes(eq),
@@ -3442,7 +3447,7 @@ export default function Equipamentos() {
       overflow.splice(editarIndex >= 0 ? editarIndex : overflow.length, 0, acaoCorrigirStatus);
     }
 
-    // Na própria página de Detalhes, "Status" (abrir os detalhes) não faz sentido.
+    // Na própria página de Detalhes, "Ver OS" (abrir os detalhes) não faz sentido.
     return { primary, overflow: agruparAcoesOs(naPagina ? overflow.filter((acao) => acao.id !== "status") : overflow) };
   }
 
@@ -4552,7 +4557,7 @@ export default function Equipamentos() {
                       <dt className="text-muted-foreground">Tipo</dt><dd className="font-medium">{selecionado.tipo}</dd>
                       <dt className="text-muted-foreground">Nº Série</dt><dd className="font-mono [overflow-wrap:anywhere]">{selecionado.serial_number}</dd>
                       <dt className="text-muted-foreground">Patrimônio</dt><dd className="font-medium">{selecionado.patrimonio || "—"}</dd>
-                      <dt className="text-muted-foreground">Entrada</dt><dd className="font-medium">{formatDatePtBr(selecionado.data_entrada)}</dd>
+                      <dt className="text-muted-foreground">Entrada</dt><dd className="font-medium">{formatDateLongPtBr(selecionado.data_entrada)}</dd>
                       {verificacaoDetalhes?.tecnico_nome && (<><dt className="text-muted-foreground">Técnico</dt><dd className="font-medium">{verificacaoDetalhes.tecnico_nome}</dd></>)}
                       {selecionado.ciclo_serial != null && selecionado.ciclo_serial > 0 && (
                         <><dt className="text-muted-foreground">Ciclos</dt><dd className="font-medium">{selecionado.ciclo_serial}º atendimento deste serial</dd></>

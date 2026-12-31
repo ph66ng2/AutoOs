@@ -1,3 +1,4 @@
+import { formatCurrency } from "@/lib/utils";
 /**
  * E-mail do orçamento com acesso ao Portal das Impressoras (mesma lógica do WhatsApp).
  * A senha em claro vai só no e-mail do cliente; a cópia interna e o histórico usam senha mascarada.
@@ -45,11 +46,9 @@ function parseLista<T>(value?: string): T[] {
   }
 }
 
-const FORMATADOR_BRL = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-
 function moeda(valor?: number) {
   // Intl usa espaço não separável (U+00A0) após "R$"; normaliza para espaço comum no texto do e-mail.
-  return FORMATADOR_BRL.format(Number(valor) || 0).replace(/ /g, " ");
+  return formatCurrency(Number(valor) || 0).replace(/ /g, " ");
 }
 
 function totalPeca(p: PecaVinculada) {

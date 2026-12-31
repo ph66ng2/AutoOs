@@ -32,7 +32,7 @@ describe("VinculoEmpresaPerfilDialog", () => {
         onConfirm={onConfirm}
       />,
     );
-    fireEvent.change(screen.getByLabelText("Email administrativo *"), { target: { value: "admin@autoos.test" } });
+    fireEvent.change(screen.getByLabelText("E-mail administrativo *"), { target: { value: "admin@autoos.test" } });
     fireEvent.change(screen.getByLabelText("PIN do administrador *"), { target: { value: "2468" } });
     fireEvent.click(screen.getByRole("button", { name: "Vincular e continuar" }));
     expect(onConfirm).toHaveBeenCalledWith({

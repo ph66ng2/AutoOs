@@ -420,7 +420,7 @@ export default function Insumos() {
               detalhe={resumo ? `${resumo.aguardandoPeca} ${resumo.aguardandoPeca === 1 ? "OS esperando peça" : "OS esperando peça"}` : undefined}
             />
             {mostrarValor && (
-              <NumeroEstoque titulo="Valor em estoque" valor={formatCurrency(resumo!.valorEstoque!).replace(/,00$/, "")} detalhe="pelo preço de custo" />
+              <NumeroEstoque titulo="Valor em estoque" valor={formatCurrency(resumo!.valorEstoque!)} detalhe="pelo preço de custo" />
             )}
             <NumeroEstoque titulo="Saídas no mês" valor={resumo?.saidasMes ?? "—"} detalhe={resumo ? `${resumo.saidasMesOs} vinculadas a OS` : undefined} />
           </div>

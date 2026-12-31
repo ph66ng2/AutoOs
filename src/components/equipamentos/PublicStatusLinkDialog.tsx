@@ -142,7 +142,7 @@ export function PublicStatusLinkDialog({ equipamento, open, onOpenChange }: Prop
   async function sendEmail() {
     if (!equipamento || !linkUrl) return;
     const allowed = await ensureSensitiveAccess({
-      title: "Enviar acompanhamento por email",
+      title: "Enviar acompanhamento por e-mail",
       description: "Confirme o acesso para enviar o link de consulta ao contato cadastrado.",
     });
     if (!allowed) return;
@@ -150,7 +150,7 @@ export function PublicStatusLinkDialog({ equipamento, open, onOpenChange }: Prop
     setError(null);
     try {
       const result = await EmailService.enviarLinkStatusPublico(equipamento, linkUrl);
-      if (result.sucesso) toast.success("Link enviado por email.");
+      if (result.sucesso) toast.success("Link enviado por e-mail.");
       else setError(result.erro || "Falha ao enviar o email.");
     } catch (cause) {
       setError(typeof cause === "string" ? cause : "Falha ao enviar o email.");
@@ -233,10 +233,10 @@ export function PublicStatusLinkDialog({ equipamento, open, onOpenChange }: Prop
                 )}
 
                 <Button className="w-full" variant="outline" disabled={busy || !recipientEmail?.endereco} onClick={() => void sendEmail()}>
-                  <Mail className="mr-2 h-4 w-4" /> Enviar por email
+                  <Mail className="mr-2 h-4 w-4" /> Enviar por e-mail
                 </Button>
                 <p className="text-xs text-muted-foreground">
-                  {recipientEmail?.endereco ? `Email: ${recipientEmail.endereco}` : "Sem email cadastrado."} Para o WhatsApp, copie o link acima.
+                  {recipientEmail?.endereco ? `E-mail: ${recipientEmail.endereco}` : "Sem e-mail cadastrado."} Para o WhatsApp, copie o link acima.
                 </p>
                 <p className="text-xs text-muted-foreground">Os históricos registram o canal e o resultado, sem guardar o token do link.</p>
               </div>

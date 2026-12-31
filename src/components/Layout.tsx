@@ -79,7 +79,7 @@ const navGroups: { titulo?: string; itens: NavItem[] }[] = [
     itens: [
       { label: "Equipamentos", path: "/equipamentos", icon: EquipamentosIcon },
       { label: "Clientes", path: "/clientes", icon: ClientesIcon },
-      { label: "Venda de consumíveis", path: "/vendas", icon: VendasIcon },
+      { label: "Vendas de insumos", path: "/vendas", icon: VendasIcon },
       { label: "Triagem WhatsApp", path: "/portaria", icon: MessageSquare },
     ],
   },

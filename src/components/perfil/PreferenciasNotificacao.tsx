@@ -8,7 +8,7 @@ const TIPOS: { tipo: string; rotulo: string; quem?: string }[] = [
   { tipo: "pronto-parado", rotulo: "Pronto há 7 dias sem retirada" },
   { tipo: "peca-chegou", rotulo: "Peça disponível para OS aguardando peça" },
   { tipo: "estoque-baixo", rotulo: "Estoque baixo", quem: "quem cuida do estoque" },
-  { tipo: "venda-aprovada", rotulo: "Venda de consumíveis aprovada", quem: "quem tem ações financeiras" },
+  { tipo: "venda-aprovada", rotulo: "Venda de insumos aprovada", quem: "quem tem ações financeiras" },
   { tipo: "portal", rotulo: "Respostas do Portal do Cliente" },
 ];
 

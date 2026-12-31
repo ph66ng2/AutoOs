@@ -1,6 +1,6 @@
 import { CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatDatePtBr, parseDbTimestampUtc } from "@/lib/date-utils";
+import { formatDateLongPtBr, parseDbTimestampUtc } from "@/lib/date-utils";
 import { normalizarServicosOrcamento, pecasParaOrcamento } from "@/lib/orcamento-estoque";
 import { formaPagamentoRotulo } from "@/lib/orcamento-insumos";
 import { cn, formatCurrency } from "@/lib/utils";
@@ -128,7 +128,7 @@ export function OrcamentoDaOs({
         <div>
           <h3 className="text-base font-bold">{enviado ? `Orçamento enviado em ${enviado}` : "Orçamento"}</h3>
           {equipamento.prazo_aprovacao && (
-            <p className="text-xs text-muted-foreground">Prazo de aprovação: {formatDatePtBr(equipamento.prazo_aprovacao)}</p>
+            <p className="text-xs text-muted-foreground">Prazo de aprovação: {formatDateLongPtBr(equipamento.prazo_aprovacao)}</p>
           )}
         </div>
         {onAlterar && <Button variant="outline" size="sm" onClick={onAlterar}>Alterar Orçamento</Button>}

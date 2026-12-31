@@ -17,6 +17,12 @@ describe("auditoria recente", () => {
       detalhes: "equipamento_id=42; status_anterior=AGUARDANDO_APROVACAO; status=APROVADO; pagamento_codigo=PIX; motivo_divergencia_cliente=Cliente confirmou por telefone",
       resumo: "OS #42 · Aguardando Aprovação → Aprovado",
     },
+    {
+      data: "2026-11-22 02:36:00.123456+00",
+      tipo: "INSUMOS_QUOTE_SENT",
+      detalhes: "orcamento_id=99; canal=EMAIL",
+      resumo: "Orçamento #99 enviado por e-mail.",
+    },
   ])("mantém os detalhes completos de $tipo disponíveis junto ao resumo", ({ tipo, detalhes, resumo, data }) => {
     const noop = () => {};
     render(
@@ -44,7 +50,8 @@ describe("auditoria recente", () => {
 
     expect(screen.getByText(resumo)).toBeVisible();
     expect(screen.getByText(/21\/11\/2026.*23:36:00/)).toBeVisible();
-    const expansor = screen.getByText("Detalhes completos");
+    const expansor = screen.getByText("Detalhes técnicos");
+    expect(expansor.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(expansor);
     expect(expansor.closest("details")).toHaveAttribute("open");
     expect(screen.getByText(detalhes)).toBeVisible();

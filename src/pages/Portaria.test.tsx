@@ -283,7 +283,7 @@ describe("Portaria Digital", () => {
     const user = userEvent.setup();
     renderizar();
     await abrirAba(user, "Configuração e feriados");
-    expect(await screen.findByLabelText("phone_number_id")).toHaveValue("123456");
+    expect(await screen.findByLabelText("Identificador do número de WhatsApp")).toHaveValue("123456");
     expect(screen.getByText("Desligada")).toBeInTheDocument();
 
     await user.click(screen.getByRole("switch", { name: "Triagem ativa" }));
@@ -341,7 +341,7 @@ describe("Portaria Digital", () => {
     mocks.db.portariaObterConfig.mockResolvedValue(null);
     renderizar();
     await abrirAba(user, "Configuração e feriados");
-    await user.type(await screen.findByLabelText("phone_number_id"), "555");
+    await user.type(await screen.findByLabelText("Identificador do número de WhatsApp"), "555");
     await user.click(screen.getByRole("button", { name: "Salvar configuração" }));
     await waitFor(() => expect(mocks.db.portariaSalvarConfig).toHaveBeenCalledWith(
       expect.objectContaining({ phoneNumberId: "555", atualizadoEm: null }),
@@ -395,7 +395,7 @@ describe("Portaria Digital", () => {
     const user = userEvent.setup();
     renderizar();
     await abrirAba(user, "Configuração e feriados");
-    await screen.findByLabelText("phone_number_id");
+    await screen.findByLabelText("Identificador do número de WhatsApp");
     await abrirAba(user, "Concorrentes");
     expect(await screen.findByText("Rival SA")).toBeInTheDocument();
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
