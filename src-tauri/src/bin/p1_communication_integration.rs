@@ -6,6 +6,8 @@ mod db;
 mod commands;
 #[path = "../test_support/memory_keyring.rs"]
 mod memory_keyring;
+#[path = "../test_support/perfil_padrao.rs"]
+mod perfil_padrao;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
@@ -629,9 +631,7 @@ async fn create_temporary_profile(pool: &PgPool, empresa_id: i32) -> Result<i32>
 }
 
 async fn set_default_profile(pool: &PgPool, profile_id: i32) -> Result<()> {
-    sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
-        .bind(profile_id)
-        .execute(pool)
+    perfil_padrao::definir_perfil_padrao(pool, profile_id)
         .await
         .context("failed to switch default profile")?;
     let _ = auth::lock_sensitive_access().await;
@@ -662,9 +662,7 @@ async fn cleanup_state(pool: &PgPool, cleanup: CleanupState) -> Result<()> {
     }
 
     if let Some(previous_default_id) = cleanup.previous_default_id {
-        sqlx::query("UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true")
-            .bind(previous_default_id)
-            .execute(pool)
+        perfil_padrao::definir_perfil_padrao(pool, previous_default_id)
             .await
             .context("failed to restore previous default profile")?;
     }
