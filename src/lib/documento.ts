@@ -78,18 +78,8 @@ export function formatarDocumentoCompleto(valor: string | null | undefined): str
   return null;
 }
 
-/**
- * Máscara enquanto a pessoa digita. Até 11 números é CPF; com alguma letra ou a partir do 12º
- * caractere é CNPJ. Letra na posição dos dígitos verificadores é descartada.
- */
-export function mascararDocumento(valor: string): string {
-  const doc = normalizarDocumento(valor);
-  if (/^[0-9]{0,11}$/.test(doc)) {
-    return doc
-      .replace(/^(\d{3})(\d)/, "$1.$2")
-      .replace(/^(\d{3}\.\d{3})(\d)/, "$1.$2")
-      .replace(/^(\d{3}\.\d{3}\.\d{3})(\d)/, "$1-$2");
-  }
+/** Máscara de CNPJ, completo ou pela metade, de um documento já normalizado. */
+function aplicarMascaraCnpj(doc: string): string {
   const base = doc.slice(0, 12);
   const dv = doc.slice(12).replace(/[^0-9]/g, "").slice(0, 2);
   let saida = base.slice(0, 2);
@@ -97,4 +87,26 @@ export function mascararDocumento(valor: string): string {
   if (base.length > 5) saida += `.${base.slice(5, 8)}`;
   if (base.length > 8) saida += `/${base.slice(8)}`;
   return dv ? `${saida}-${dv}` : saida;
+}
+
+/**
+ * Máscara do campo só de CNPJ enquanto a pessoa digita, com as letras em maiúsculas. Letra na
+ * posição dos dígitos verificadores é descartada.
+ */
+export function mascararCnpj(valor: string): string {
+  return aplicarMascaraCnpj(normalizarDocumento(valor));
+}
+
+/**
+ * Máscara do campo "CPF ou CNPJ" enquanto a pessoa digita. Até a 11ª posição é CPF, e a partir da
+ * 12ª é CNPJ. Letra nas 9 primeiras já é CNPJ; nas duas últimas do CPF ela fica à mostra
+ * ("529.982.247-2A"), porque ainda pode ser erro de digitação.
+ */
+export function mascararDocumento(valor: string): string {
+  const doc = normalizarDocumento(valor);
+  if (!/^(?:[0-9]{0,9}|[0-9]{9}[0-9A-Z]{1,2})$/.test(doc)) return aplicarMascaraCnpj(doc);
+  return doc
+    .replace(/^(\d{3})(\d)/, "$1.$2")
+    .replace(/^(\d{3}\.\d{3})(\d)/, "$1.$2")
+    .replace(/^(\d{3}\.\d{3}\.\d{3})(.)/, "$1-$2");
 }

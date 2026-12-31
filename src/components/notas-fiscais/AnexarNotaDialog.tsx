@@ -18,6 +18,7 @@ import { notaFiscalSchema, type NotaFiscalFormData } from "@/lib/validations";
 import {
   arquivoEmBase64,
   camposDoXml,
+  formatarDocumentoNota,
   juntarArquivos,
   listarCampos,
   normalizarChave,
@@ -71,7 +72,7 @@ function valoresDaNota(nota: NotaFiscal): NotaFiscalFormData {
     valor_total: nota.valor_total ?? undefined,
     data_emissao: nota.data_emissao ?? "",
     emitente_nome: nota.emitente_nome ?? "",
-    emitente_documento: nota.emitente_documento ?? "",
+    emitente_documento: formatarDocumentoNota(nota.emitente_documento ?? ""),
     observacao: nota.observacao ?? "",
   };
 }
@@ -134,6 +135,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
       const dados = await (origem === "XML" ? lerXmlNota(base64) : lerPdfNota(base64));
       if (arquivoLido.current !== arquivo) return;
       const campos = camposDoXml(dados);
+      if (campos.emitente_documento) campos.emitente_documento = formatarDocumentoNota(campos.emitente_documento);
       for (const [campo, valor] of Object.entries(campos)) {
         const chave = campo as keyof NotaFiscalFormData;
         if (editadosManualmente.has(chave)) continue;

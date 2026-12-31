@@ -236,6 +236,17 @@ describe("Portaria Digital", () => {
     await waitFor(() => expect(mocks.db.portariaRemoverConcorrente).toHaveBeenCalledWith(10, 3));
   });
 
+  it("CNPJ do concorrente fica em maiúsculas e com máscara enquanto a pessoa digita", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await abrirAba(user, "Concorrentes");
+    const campo = await screen.findByLabelText("CNPJ");
+    await user.type(campo, "12abc");
+    expect(campo).toHaveValue("12.ABC");
+    await user.type(campo, "34501de35");
+    expect(campo).toHaveValue("12.ABC.345/01DE-35");
+  });
+
   it("recusa CNPJ incompleto sem chamar o backend", async () => {
     const user = userEvent.setup();
     renderizar();

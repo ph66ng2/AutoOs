@@ -4,6 +4,7 @@ import {
   cnpjValido,
   cpfValido,
   formatarDocumentoCompleto,
+  mascararCnpj,
   mascararDocumento,
   normalizarDocumento,
   tipoDocumento,
@@ -49,6 +50,33 @@ describe("CNPJ alfanumérico", () => {
     // Os dígitos verificadores são sempre números e nada passa de 14 posições.
     expect(digitar("00000000e08gx1y29")).toBe("00.000.000/E08G-12");
     expect(mascararDocumento("")).toBe("");
+  });
+
+  it("letra no fim de um CPF mantém a máscara de CPF e fica à mostra", () => {
+    expect(mascararDocumento("529.982.247-2a")).toBe("529.982.247-2A");
+    expect(mascararDocumento("529.982.247-a")).toBe("529.982.247-A");
+    expect(validarCPF("529.982.247-2A")).toBe(false);
+    // Nas 9 primeiras posições, ou a partir da 12ª, só pode ser CNPJ.
+    expect(mascararDocumento("00000000e")).toBe("00.000.000/E");
+    expect(mascararDocumento("529.982.247-25a")).toBe("52.998.224/725A");
+    const digitar = (texto: string) => [...texto].reduce((campo, c) => mascararDocumento(campo + c), "");
+    expect(digitar("00000000000a12")).toBe("00.000.000/000A-12");
+    expect(digitar("0000000000ab12")).toBe("00.000.000/00AB-12");
+  });
+
+  it("o campo só de CNPJ nunca usa a máscara de CPF", () => {
+    const digitar = (texto: string) => [...texto].reduce((campo, c) => mascararCnpj(campo + c), "");
+    expect(digitar("12abc34501de35")).toBe("12.ABC.345/01DE-35");
+    expect(digitar("52998224725")).toBe("52.998.224/725");
+    expect(mascararCnpj("cnpj: 00.000.000/e08g-12")).toBe("00.000.000/E08G-12");
+    expect(mascararCnpj("")).toBe("");
+  });
+
+  it.each(["529982247A25", "52998224725A", "529982247A2B5C", "00000000E08G1A"])("%s guarda as letras e é inválido", (valor) => {
+    expect(normalizarDocumento(valor)).toBe(valor);
+    expect(edge.normalizarDocumento(valor)).toBe(valor);
+    expect(tipoDocumento(valor)).toBeNull();
+    expect(edge.tipoDocumento(valor)).toBeNull();
   });
 
   it("CNPJ com 11 números e 3 letras não é confundido com CPF", () => {
