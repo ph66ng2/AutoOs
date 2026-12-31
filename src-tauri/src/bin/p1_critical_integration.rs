@@ -4,6 +4,8 @@ mod commands;
 mod db;
 #[path = "../test_support/memory_keyring.rs"]
 mod memory_keyring;
+#[path = "../test_support/perfil_padrao.rs"]
+mod perfil_padrao;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
@@ -136,13 +138,9 @@ async fn main() -> Result<()> {
     .fetch_one(&pool)
     .await
     .context("create company-bound bootstrap profile failed")?;
-    sqlx::query(
-        "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-    )
-    .bind(bootstrap_profile_id)
-    .execute(&pool)
-    .await
-    .context("set company-bound bootstrap profile default failed")?;
+    perfil_padrao::definir_perfil_padrao(&pool, bootstrap_profile_id)
+        .await
+        .context("set company-bound bootstrap profile default failed")?;
 
     // O CRUD agora deriva o tenant da sessão sensível, inclusive na QA real.
     auth::store_profile_pin(bootstrap_profile_id, "2468").map_err(|error| anyhow!(error))?;
@@ -726,13 +724,9 @@ async fn main() -> Result<()> {
         return Err(anyhow!("profile without company was selectable"));
     }
 
-    sqlx::query(
-        "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-    )
-    .bind(restricted_profile_id)
-    .execute(&pool)
-    .await
-    .context("set restricted profile default failed")?;
+    perfil_padrao::definir_perfil_padrao(&pool, restricted_profile_id)
+        .await
+        .context("set restricted profile default failed")?;
 
     // Authentication selects this instance's profile; is_default is not a session switch.
     auth::store_profile_pin(restricted_profile_id, "2468").map_err(|error| anyhow!(error))?;
@@ -968,13 +962,9 @@ async fn main() -> Result<()> {
     .await
     .context("create privileged profile failed")?;
 
-    sqlx::query(
-        "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-    )
-    .bind(privileged_profile_id)
-    .execute(&pool)
-    .await
-    .context("set privileged profile default failed")?;
+    perfil_padrao::definir_perfil_padrao(&pool, privileged_profile_id)
+        .await
+        .context("set privileged profile default failed")?;
 
     // Authentication selects this instance's profile; is_default is not a session switch.
     auth::store_profile_pin(privileged_profile_id, "2468").map_err(|error| anyhow!(error))?;
@@ -1382,13 +1372,9 @@ async fn main() -> Result<()> {
         .await
         .context("cleanup temporary profiles failed")?;
     if let Some(previous_default_id) = previous_default_id {
-        sqlx::query(
-            "UPDATE security_profiles SET is_default = (id = $1), atualizado_em = NOW() WHERE ativo = true",
-        )
-        .bind(previous_default_id)
-        .execute(&pool)
-        .await
-        .context("restore previous default profile failed")?;
+        perfil_padrao::definir_perfil_padrao(&pool, previous_default_id)
+            .await
+            .context("restore previous default profile failed")?;
     }
     sqlx::query("DELETE FROM empresas WHERE id = $1")
         .bind(empresa_id)
