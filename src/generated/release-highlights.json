@@ -1,53 +1,88 @@
 {
-  "version": "0.7.0",
-  "baseTag": "v0.6.3",
-  "head": "b961d7489942bfc2521f69a97e24e91a6fc0d7e8",
+  "version": "0.7.1",
+  "baseTag": "v0.7.0",
+  "head": "2e205fd142574c0e33e58213becd3e4b29dc2c13",
   "pullRequests": [
-    211,
-    214,
-    250
+    290,
+    307,
+    312,
+    316,
+    317,
+    318,
+    320,
+    324,
+    325,
+    326,
+    328,
+    329,
+    331,
+    333,
+    335,
+    340,
+    342
   ],
   "title": "Novidades do AutoOS",
   "description": "O que mudou no seu dia a dia.",
   "highlights": [
     {
-      "title": "Visual novo no app inteiro, no tema claro e no escuro."
+      "title": "Nova Triagem WhatsApp: o BMIBOT recebe e encaminha o cliente."
     },
     {
-      "title": "As telas se atualizam sozinhas quando outro computador muda algo."
+      "title": "Nova tela Notas fiscais para anexar o PDF e o XML das notas."
     },
     {
-      "title": "Nova entrada e Editar abrem como página e guardam o rascunho."
+      "title": "Equipamentos filtra por data de entrada e status."
     },
     {
-      "title": "Dá para colar fotos com Ctrl+V."
+      "title": "Marque várias OS como Pronto e prepare um aviso por cliente."
     },
     {
-      "title": "Ctrl+K busca qualquer coisa no app."
+      "title": "Equipamentos abre mais rápido na primeira vez."
     },
     {
-      "title": "Aviso quando uma impressora já passou por aqui antes."
+      "title": "Na triagem, o cliente informa o CNPJ ou CPF."
     },
     {
-      "title": "O sino avisa o que precisa da sua atenção."
+      "title": "Em Suporte Técnico e Equipamentos, a triagem pergunta o problema."
     },
     {
-      "title": "Nova página Suporte para pedir ajuda, com prints."
+      "title": "Anexando só o PDF da nota, os campos já vêm preenchidos."
     },
     {
-      "title": "Mensagens prontas de WhatsApp, editáveis em Configurações."
+      "title": "Dá para corrigir uma nota salva ou acrescentar o arquivo que faltava."
     },
     {
-      "title": "No Balcão, a busca acha pelo CPF/CNPJ e pelos contatos."
+      "title": "O Início mostra cada seção assim que os dados chegam."
     },
     {
-      "title": "No Balcão, dá para registrar chegada e baixa de insumos."
+      "title": "Venda de consumíveis ganhou filtro de período."
     },
     {
-      "title": "Na OS, a senha do portal do cliente aparece com PIN."
+      "title": "O orçamento de venda pode ser enviado pelo WhatsApp oficial."
     },
     {
-      "title": "Se o servidor cair, o app reconecta sozinho."
+      "title": "O cliente recebe um aviso no WhatsApp quando a OS é aberta."
+    },
+    {
+      "title": "O PIN do perfil agora vale em todos os computadores."
+    },
+    {
+      "title": "A tela de perfis lembra o último perfil usado."
+    },
+    {
+      "title": "Entrar no perfil não trava mais quando a internet oscila."
+    },
+    {
+      "title": "Ícones novos no menu lateral."
+    },
+    {
+      "title": "Trocar entre claro e escuro ficou suave, sem piscar."
+    },
+    {
+      "title": "Agora dá pra cadastrar e buscar clientes com o novo CNPJ com letras."
+    },
+    {
+      "title": "Clientes com o novo CNPJ também conseguem entrar no portal."
     }
   ],
   "badges": []
