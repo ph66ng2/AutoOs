@@ -1,4 +1,5 @@
 import { dateTime, money, shortDate, type DetalheAtendimento } from "./portal-api";
+import { formatarDocumentoCompleto } from "../lib/documento";
 
 /**
  * Comprovante de entrega gerado no portal. OS e orçamento vêm dos arquivos oficiais.
@@ -17,12 +18,7 @@ export interface ModeloDocumento {
   blocos: Bloco[];
 }
 
-export function formatarDocumento(documento: string | null | undefined): string | null {
-  if (!documento) return null;
-  if (/^\d{11}$/.test(documento)) return documento.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3-$4");
-  if (/^\d{14}$/.test(documento)) return documento.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, "$1.$2.$3/$4-$5");
-  return null;
-}
+export const formatarDocumento = formatarDocumentoCompleto;
 
 export const valoresDiferem = (a: number | null | undefined, b: number | null | undefined) =>
   a != null && b != null && Math.abs(a - b) >= 0.005;

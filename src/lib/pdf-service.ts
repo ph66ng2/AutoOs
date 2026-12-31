@@ -23,6 +23,7 @@
  */
 
 import { emailDoTecnico, extrairTecnicoInicial } from "@/lib/tecnicos";
+import { formatarDocumentoCompleto, tipoDocumento } from "@/lib/documento";
 import type { jsPDF } from "jspdf";
 import { invoke } from "@tauri-apps/api/core";
 import { db } from "@/lib/db";
@@ -203,13 +204,8 @@ interface IdentificacaoResponsavel {
 }
 
 function formatarDocumentoCliente(documento?: string): string {
-  const digitos = (documento || "").replace(/\D/g, "");
-  if (digitos.length === 14) {
-    return `CNPJ: ${digitos.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")}`;
-  }
-  if (digitos.length === 11) {
-    return `CPF: ${digitos.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4")}`;
-  }
+  const formatado = formatarDocumentoCompleto(documento);
+  if (formatado) return `${tipoDocumento(documento)}: ${formatado}`;
   return documento?.trim() ? `Documento: ${documento.trim()}` : "";
 }
 

@@ -242,7 +242,7 @@ describe("Portaria Digital", () => {
     await abrirAba(user, "Concorrentes");
     await user.type(await screen.findByLabelText("CNPJ"), "1234");
     await user.click(screen.getByRole("button", { name: "Adicionar" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("14 dígitos");
+    expect(await screen.findByRole("alert")).toHaveTextContent("14 posições");
     expect(mocks.db.portariaAdicionarConcorrente).not.toHaveBeenCalled();
   });
 

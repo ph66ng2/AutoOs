@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatarDocumentoCompleto } from "@/lib/documento";
 import { ArrowLeft, KeyRound, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,10 +27,7 @@ export function situacaoPortal(contato: ClienteContato): string {
 }
 
 export function formatarDocumento(valor: string) {
-  const d = valor.replace(/\D/g, "");
-  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
-  if (d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
-  return valor;
+  return formatarDocumentoCompleto(valor) ?? valor;
 }
 
 type Tela = "acesso" | "contatos" | "senha";

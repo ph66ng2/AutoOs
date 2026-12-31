@@ -6,6 +6,7 @@
 // chega ao banco só pelas funções `portal_*` (SECURITY DEFINER, 0035/0036/0038).
 // Não funciona como o link individual `#/c/<token>`, que continua na função `public-status`.
 
+import { normalizarDocumento, tipoDocumento } from "../_shared/documento.ts";
 import { STATUS_COPY, STATUS_COPY_FALLBACK } from "../_shared/status-copy.ts";
 
 const MAX_BODY_BYTES = 4_096;
@@ -187,10 +188,6 @@ async function readBoundedText(request: Request, maximumBytes: number): Promise<
   }
 }
 
-function digits(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\D/g, "") : "";
-}
-
 function positiveInt(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
@@ -198,9 +195,9 @@ function positiveInt(value: unknown): number | null {
 type Context = { url: string; key: string; secret: string; origin: string | null; verifyFingerprint: string | null };
 
 async function passwordLogin(context: Context, body: Json) {
-  const documento = digits(body.documento);
+  const documento = normalizarDocumento(body.documento);
   const senha = typeof body.senha === "string" ? body.senha : "";
-  if (![11, 14].includes(documento.length) || senha.length === 0 || new TextEncoder().encode(senha).length > MAX_PASSWORD_BYTES) {
+  if (!tipoDocumento(documento) || senha.length === 0 || new TextEncoder().encode(senha).length > MAX_PASSWORD_BYTES) {
     return json({ erro: "CPF/CNPJ ou senha incorretos.", codigo: "SENHA_INVALIDA" }, 400, context.origin);
   }
   const windowStart = Math.floor(Date.now() / PASSWORD_WINDOW_MS) * PASSWORD_WINDOW_MS;

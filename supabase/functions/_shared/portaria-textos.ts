@@ -1,3 +1,5 @@
+import { tipoDocumento } from "./documento.ts";
+
 type Action = { tipo: string; flow_id?: string | null; flow_token?: string | null; destino?: string | null; wa_user_id?: string | null; protocolo?: string | null; payload?: Record<string, unknown> };
 
 const s = (v: unknown, fallback = ""): string => typeof v === "string" ? v.trim() : fallback;
@@ -56,10 +58,9 @@ export function buildPortariaMessage(a: Action): Record<string, unknown> {
     const nome = s(p.nome_contato, "");
     const razao = s(p.razao_social);
     const cnpj = s(p.cnpj);
-    const digitosDoc = cnpj.replace(/\D/g, "");
     const summary = razao
       ? `Localizamos os seguintes dados para o CNPJ informado:\nEmpresa: ${razao}${cnpj ? `\nCNPJ: ${cnpj}` : ""}\nSituação cadastral: ${s(p.situacao, "Não informada")}`
-      : digitosDoc.length === 11
+      : tipoDocumento(cnpj) === "CPF"
         ? `Recebemos os seus dados${nome ? `, ${nome}` : ""}.\nCPF: ${cnpj}\nPodemos seguir com o atendimento?`
         : `Recebemos os seus dados${nome ? `, ${nome}` : ""}. Podemos seguir com o atendimento?`;
     return { ...common, type: "interactive", interactive: { type: "button", body: { text: `${summary}\nContato: ${nome || "Não informado"}\nWhatsApp: ${s(p.whatsapp_contato, s(a.destino, "Não informado"))}\nOs dados estão corretos?` }, action: { buttons: [{ type: "reply", reply: { id: "confirmo", title: "Confirmo" } }, { type: "reply", reply: { id: "corrigir", title: "Corrigir" } }] } } };

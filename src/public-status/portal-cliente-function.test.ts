@@ -102,6 +102,21 @@ describe("portal-cliente: sem login por código", () => {
   });
 });
 
+describe("portal-cliente: CNPJ alfanumérico", () => {
+  it.each(["00.000.000/E08G-12", "00000000e08g12"])("entra com %s", async (documento) => {
+    rpcResponses.portal_entrar_senha = () => ({ body: { resultado: "OK", contato: "Ana", acesso: "DECIDIR", expiraEm: "2026-12-31T20:00:00Z" } });
+    const { response } = await call({ acao: "entrarSenha", documento, senha: "Ana-Senha-2026" });
+    expect(response.status).toBe(200);
+    expect(rpc("portal_entrar_senha")[0].args.p_documento).toBe("00000000E08G12");
+  });
+
+  it.each(["00000000E08G1", "00000000E08G1A", "5299822472A"])("%s não chega ao banco", async (documento) => {
+    const { response } = await call({ acao: "entrarSenha", documento, senha: "Ana-Senha-2026" });
+    expect(response.status).toBe(400);
+    expect(rpc("portal_entrar_senha")).toHaveLength(0);
+  });
+});
+
 describe("portal-cliente: sessão e orçamento", () => {
   it("exige sessão", async () => {
     const { response } = await call({ acao: "listar" });

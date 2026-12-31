@@ -123,7 +123,8 @@ describe("CNPJ alfanumérico (IN RFB 2.229/2024)", () => {
   const CHAVE_ALFA = "29261212ABC34501DE35550010000002661233634671";
 
   it("CNPJ com letras confere pelos DVs (ASCII − 48); o numérico e o CPF continuam valendo", async () => {
-    const { cnpjValido, cpfValido, documentoValido, formatarDocumentoNota } = await import("./notas-fiscais");
+    const { formatarDocumentoNota } = await import("./notas-fiscais");
+    const { cnpjValido, cpfValido, documentoValido } = await import("./documento");
     expect(cnpjValido(CNPJ)).toBe(true);
     expect(cnpjValido("11222333000181")).toBe(true);
     expect(cpfValido("12345678909")).toBe(true);

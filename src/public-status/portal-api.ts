@@ -1,5 +1,6 @@
 /** Cliente da Edge Function `portal-cliente`. Só JSON; nenhuma chave do Supabase no navegador. */
 import { useSyncExternalStore } from "react";
+import { formatarDocumentoCompleto } from "../lib/documento";
 
 export type Acesso = "ACOMPANHAR" | "DECIDIR";
 export type Decisao = "APROVAR" | "RECUSAR" | "DESFEITA";
@@ -260,13 +261,8 @@ export const shortDate = (value: string) =>
 export const dateTime = (value: string) =>
   new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
 
-/** CPF (11 dígitos) ou CNPJ (14) com máscara; null quando não for um dos dois. */
-export function formatarDocumento(documento: string | null | undefined): string | null {
-  const digits = (documento ?? "").replace(/\D/g, "");
-  if (digits.length === 14) return digits.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
-  if (digits.length === 11) return digits.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
-  return null;
-}
+/** CPF ou CNPJ (com ou sem letras) com máscara; null quando não for um dos dois. */
+export const formatarDocumento = formatarDocumentoCompleto;
 
 export type IntencaoMensagem = Decisao | TipoSolicitacao | "CONVERSAR";
 

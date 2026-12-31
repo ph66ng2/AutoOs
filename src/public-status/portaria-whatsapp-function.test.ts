@@ -254,6 +254,24 @@ describe("portaria-whatsapp", () => {
     rpcCalls = []; actions = [action("CONSULTAR_CNPJ", { cnpj: "12345678000199" })]; const unavailable: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); return u.includes("brasilapi") || u.includes("receitaws") ? new Response(null, { status: 503 }) : fetchMock(input, init); };
     await run({ fetcher: unavailable }); expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args.p_resultado).toBe("INDISPONIVEL");
   });
+  it("CNPJ com letras vai inteiro para as fontes e 404 não vira 'não encontrado'", async () => {
+    actions = [action("CONSULTAR_CNPJ", { cnpj: "00000000E08G12" })];
+    const urls: string[] = [];
+    const f: typeof fetch = async (input, init) => {
+      const u = input instanceof Request ? input.url : input.toString();
+      if (!u.includes("brasilapi") && !u.includes("receitaws")) return fetchMock(input, init);
+      urls.push(u);
+      return new Response(null, { status: 404 });
+    };
+    await run({ fetcher: f });
+    expect(urls).toHaveLength(2);
+    expect(urls.every((u) => u.endsWith("/00000000E08G12"))).toBe(true);
+    expect(rpcCalls.find((x) => x.name === "portaria_registrar_consulta_cnpj")?.args).toMatchObject({ p_cnpj_consultado: "00000000E08G12", p_resultado: "INDISPONIVEL" });
+  });
+  it("confirmação com CNPJ de 11 números e 3 letras não o chama de CPF", async () => {
+    actions = [action("CONFIRMAR_EMPRESA", { cnpj: "1A.2B3.C45/6789-01", nome_contato: "Ana" })]; await run();
+    expect(outbound[0].body.interactive.body.text).not.toContain("CPF");
+  });
   it("classifica falha HTTP como FALHOU e timeout de envio como INCERTA", async () => {
     actions = [action("LEMBRETE"), action("LEMBRETE")]; let sent = 0;
     const f: typeof fetch = async (input, init) => { const u = input instanceof Request ? input.url : input.toString(); if (u.includes("/rpc/")) return fetchMock(input, init); if (sent++ === 0) return new Response("bad", { status: 400 }); throw new DOMException("timeout", "TimeoutError"); };

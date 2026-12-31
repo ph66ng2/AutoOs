@@ -1,4 +1,5 @@
 import { consultarCnpj } from "../_shared/portaria-cnpj.ts";
+import { normalizarDocumento } from "../_shared/documento.ts";
 import { buildPortariaMessage } from "../_shared/portaria-textos.ts";
 
 type Env = (name: string) => string | undefined;
@@ -79,7 +80,7 @@ export async function handlePortariaRequest(req: Request, env: Env = (n) => Deno
     if (!action) break;
     result.processadas++;
     if (action.tipo === "CONSULTAR_CNPJ") {
-      const cnpj = String(action.payload?.cnpj ?? "").replace(/\D/g, "");
+      const cnpj = normalizarDocumento(action.payload?.cnpj);
       const cached = await rpc("portaria_cnpj_cache_obter", { p_cnpj: cnpj });
       const cachedRow = Array.isArray(cached.data) && cached.data.length ? cached.data[0] : null;
       const fromCache = Boolean(cachedRow);

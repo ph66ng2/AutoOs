@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
+import { normalizarDocumento } from "@/lib/documento";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { FileCode2, FileText, Info, Loader2, Upload, X } from "lucide-react";
@@ -20,7 +21,6 @@ import {
   juntarArquivos,
   listarCampos,
   normalizarChave,
-  soAlfanumerico,
   soDigitos,
   tamanhoLegivel,
   tipoDoArquivo,
@@ -199,7 +199,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
       valor_total: dados.valor_total ?? null,
       data_emissao: dados.data_emissao || null,
       emitente_nome: dados.emitente_nome?.trim() || null,
-      emitente_documento: dados.emitente_documento ? soAlfanumerico(dados.emitente_documento) : null,
+      emitente_documento: normalizarDocumento(dados.emitente_documento) || null,
       observacao: dados.observacao?.trim() || null,
     };
     setSalvando(true);

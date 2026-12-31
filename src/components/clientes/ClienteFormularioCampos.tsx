@@ -10,6 +10,7 @@ import {
   Loader2,
   Search,
 } from "lucide-react";
+import { normalizarDocumento } from "@/lib/documento";
 import { useEffect, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { Badge } from "@/components/ui/badge";
@@ -86,23 +87,23 @@ export function ClienteFormularioCampos({
   buscandoCep,
 }: ClienteFormularioCamposProps) {
   const documento = form.watch("documento") || "";
-  const cnpjNumeros = documento.replace(/\D/g, "");
-  const cnpjValido = validarCNPJ(cnpjNumeros);
+  const cnpjNormalizado = normalizarDocumento(documento);
+  const cnpjValido = validarCNPJ(cnpjNormalizado);
   const [consultandoCnpj, setConsultandoCnpj] = useState(false);
   const [cnpjFeedback, setCnpjFeedback] = useState<CnpjFeedback | null>(null);
   const [feedbackCnpj, setFeedbackCnpj] = useState<string | null>(null);
 
   useEffect(() => {
-    if (feedbackCnpj && feedbackCnpj !== cnpjNumeros) {
+    if (feedbackCnpj && feedbackCnpj !== cnpjNormalizado) {
       setCnpjFeedback(null);
       setFeedbackCnpj(null);
     }
-  }, [cnpjNumeros, feedbackCnpj]);
+  }, [cnpjNormalizado, feedbackCnpj]);
 
   async function buscarDadosCnpj() {
     if (!cnpjValido || consultandoCnpj) return;
 
-    const cnpjConsultado = cnpjNumeros;
+    const cnpjConsultado = cnpjNormalizado;
     const startedAt = performance.now();
     setConsultandoCnpj(true);
     setCnpjFeedback(null);
@@ -110,7 +111,7 @@ export function ClienteFormularioCampos({
 
     try {
       const result = await consultarCnpj(cnpjConsultado);
-      const documentoAtual = (form.getValues("documento") || "").replace(/\D/g, "");
+      const documentoAtual = normalizarDocumento(form.getValues("documento"));
       if (documentoAtual !== cnpjConsultado) return;
 
       for (const [field, getValue] of Object.entries(CNPJ_FIELD_VALUES) as [CnpjFormField, (result: CnpjLookupResult) => string][]) {
@@ -142,7 +143,7 @@ export function ClienteFormularioCampos({
         message: "Dados do CNPJ foram preenchidos. Revise as informações antes de salvar.",
       });
     } catch (error: unknown) {
-      const documentoAtual = (form.getValues("documento") || "").replace(/\D/g, "");
+      const documentoAtual = normalizarDocumento(form.getValues("documento"));
       if (documentoAtual !== cnpjConsultado) return;
 
       const code = error instanceof CnpjLookupError ? error.code : "unavailable";
@@ -157,7 +158,9 @@ export function ClienteFormularioCampos({
       });
       setCnpjFeedback({
         kind: "error",
-        message: "Não foi possível consultar o CNPJ agora. Você pode preencher os dados manualmente.",
+        message: code === "unsupported"
+          ? errorMessage
+          : "Não foi possível consultar o CNPJ agora. Você pode preencher os dados manualmente.",
         technicalDetails: log,
       });
     } finally {
