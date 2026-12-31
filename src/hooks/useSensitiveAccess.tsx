@@ -54,7 +54,6 @@ interface SensitiveAccessPromptOptions {
 interface ProfileSelectorOptions {
   title?: string;
   description?: string;
-  mandatory?: boolean;
 }
 
 type SensitiveDialogMode = "startup" | "selector" | "sensitive";
@@ -69,8 +68,6 @@ interface SensitiveAccessContextValue {
   ensureSensitiveAccess: (options?: SensitiveAccessPromptOptions) => Promise<boolean>;
   openProfileSelector: (options?: ProfileSelectorOptions) => Promise<boolean>;
   lockSensitiveAccess: () => Promise<void>;
-  /** O primeiro pedido de PIN foi fechado sem desbloquear a sessão. */
-  pinPromptDismissed: boolean;
   hasPermission: (permission: SensitivePermission) => boolean;
   hasAnyPermission: (list: SensitivePermission[]) => boolean;
   setActiveProfile: (profileId: number, pin: string) => Promise<void>;
@@ -201,7 +198,6 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   const jaTeveStatusRef = useRef(false);
   const [bootProgress, setBootProgress] = useState(6);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [dialogMandatory, setDialogMandatory] = useState(false);
   const [dialogMode, setDialogMode] = useState<SensitiveDialogMode>("sensitive");
   const [promptOptions, setPromptOptions] = useState<SensitiveAccessPromptOptions>(defaultPrompt);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -213,10 +209,13 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   const [firstAccess, setFirstAccess] = useState<{ profileId: number; needsCode: boolean; recovery: boolean } | null>(null);
   /** Transição da tela de perfis para o primeiro acesso: a janela de perfis fica aberta até o cadeado pousar. */
   const [firstAccessOrigin, setFirstAccessOrigin] = useState<FirstAccessOrigin | null>(null);
-  const resolverRef = useRef<((value: boolean) => void) | null>(null);
+  /**
+   * Pedidos esperando a janela (ação sensível, troca de perfil). Com a sessão bloqueada, a tela de
+   * login atende todos de uma vez: quem chega com ela já aberta entra na fila e não a substitui.
+   */
+  const resolversRef = useRef<((value: boolean) => void)[]>([]);
   const startupPromptedRef = useRef(false);
   const unlockedSinceBootRef = useRef(false);
-  const [pinPromptDismissed, setPinPromptDismissed] = useState(false);
   const bootPhasesTrackedRef = useRef(true);
   const dialogOpenRef = useRef(false);
   const statusErrorRef = useRef<string | null>(null);
@@ -289,7 +288,6 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
           title: "Quem está usando?",
           description: "Escolha seu perfil e informe o PIN para entrar.",
         });
-        setDialogMandatory(true);
         setPin("");
         setError(null);
         setBusy(false);
@@ -377,13 +375,36 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
         title: "Quem está usando?",
         description: "Escolha seu perfil e informe o PIN para entrar.",
       });
-      setDialogMandatory(true);
       setPin("");
       setError(null);
       setBusy(false);
       setDialogOpen(true);
     }
   }, [status, loading]);
+
+  // Login obrigatório = há perfis e a sessão está bloqueada (abertura do app, Ctrl+L, cadeado do
+  // menu, inatividade, sessão expirada). Nesse estado a janela de perfis é a tela de login inteira,
+  // abre sozinha e só sai entrando. Com a sessão aberta (trocar de perfil, PIN de uma ação sensível
+  // sem a permissão), é uma janela comum que fecha com Esc, clique fora ou Fechar.
+  const sessaoBloqueada = Boolean(status && status.profiles.length > 0 && !status.unlocked);
+  const sessaoBloqueadaRef = useRef(sessaoBloqueada);
+  sessaoBloqueadaRef.current = sessaoBloqueada;
+
+  useEffect(() => {
+    if (!sessaoBloqueada || dialogOpen || firstAccess) return;
+    const ativo = status?.active_profile_id ?? null;
+    setDialogMode("startup");
+    setPromptOptions({
+      title: "Quem está usando?",
+      description: "Escolha seu perfil e informe o PIN para entrar.",
+    });
+    setSelectedProfileId(selecionarUltimoPerfilLogin(status?.profiles ?? [], lerUltimoPerfilLogin(), ativo));
+    setPin("");
+    setConfirmPin("");
+    setError(null);
+    setBusy(false);
+    setDialogOpen(true);
+  }, [sessaoBloqueada, dialogOpen, firstAccess, status]);
 
   // O tema é do perfil: aplica o escolhido assim que a sessão dele abre. Perfil que nunca
   // escolheu (tema nulo) usa o padrão claro, em vez de herdar o tema de quem usou antes.
@@ -404,10 +425,9 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
   }, [dialogOpen, firstAccess, status]);
 
   const resolvePending = useCallback((value: boolean) => {
-    if (resolverRef.current) {
-      resolverRef.current(value);
-      resolverRef.current = null;
-    }
+    const pendentes = resolversRef.current;
+    resolversRef.current = [];
+    pendentes.forEach((resolver) => resolver(value));
   }, []);
 
   const resetDialogState = useCallback(() => {
@@ -433,24 +453,36 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     if (acceptTimerRef.current !== null) window.clearTimeout(acceptTimerRef.current);
   }, []);
 
+  // A tela de login continua tela inteira enquanto o cadeadinho do PIN aceito abre (a sessão já
+  // está aberta nesse instante); sem isso ela viraria janela por 800 ms antes de sair.
+  const [abertaComoLogin, setAbertaComoLogin] = useState(false);
+  useEffect(() => {
+    if (!dialogOpen) setAbertaComoLogin(false);
+    else if (sessaoBloqueada) setAbertaComoLogin(true);
+    else if (!pinAccepted) setAbertaComoLogin(false);
+  }, [dialogOpen, sessaoBloqueada, pinAccepted]);
+  const telaInteira = sessaoBloqueada || (abertaComoLogin && pinAccepted);
+
+  // O app por trás da tela de login fica inerte (sem foco por Tab, clique ou leitor de tela), além
+  // do que o diálogo modal já faz. Também cobre os instantes sem a tela (abertura do primeiro acesso).
+  const conteudoRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = conteudoRef.current;
+    if (!el) return;
+    if (telaInteira) el.setAttribute("inert", "");
+    else el.removeAttribute("inert");
+  }, [telaInteira]);
+
   const closeDialog = useCallback((result: boolean) => {
-    if (!result && dialogMandatory && dialogMode !== "startup") {
+    // Sessão bloqueada: a tela de login só sai entrando. Nenhum Esc, clique fora ou onClose a dispensa.
+    if (!result && sessaoBloqueadaRef.current) {
       return;
     }
     cancelAcceptTimer();
-
-    // Uma consulta do boot pode trocar o diálogo de entrada para "PIN necessário
-    // para continuar" antes do fechamento. A dispensa vale sempre que a sessão
-    // ainda não foi desbloqueada desde o arranque, senão o splash fica preso.
-    if (!result && !unlockedSinceBootRef.current) {
-      setPinPromptDismissed(true);
-    }
-
-    setDialogMandatory(false);
     setDialogOpen(false);
     resetDialogState();
     resolvePending(result);
-  }, [dialogMandatory, dialogMode, resetDialogState, resolvePending, cancelAcceptTimer]);
+  }, [resetDialogState, resolvePending, cancelAcceptTimer]);
 
   const closeDialogRef = useRef(closeDialog);
   closeDialogRef.current = closeDialog;
@@ -494,10 +526,14 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    // Sessão bloqueada com a tela de login já aberta: espera o mesmo login, sem trocar a tela.
+    if (currentStatus && !currentStatus.unlocked && dialogOpenRef.current && sessaoBloqueadaRef.current) {
+      return new Promise<boolean>((resolve) => { resolversRef.current.push(resolve); });
+    }
+
     return new Promise<boolean>((resolve) => {
-      resolverRef.current = resolve;
+      resolversRef.current.push(resolve);
       setDialogMode("sensitive");
-      setDialogMandatory(false);
       const entradaInicial = Boolean(currentStatus && !currentStatus.unlocked && !unlockedSinceBootRef.current);
       setPromptOptions({
         ...defaultPrompt,
@@ -543,15 +579,19 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     }
 
     setStatus(currentStatus);
+    // Sessão bloqueada com a tela de login já aberta (ex.: o Balcão pedindo o PIN): espera o mesmo
+    // login, sem trocar a tela nem o perfil já escolhido nela.
+    if (!currentStatus.unlocked && dialogOpenRef.current && sessaoBloqueadaRef.current) {
+      return new Promise<boolean>((resolve) => { resolversRef.current.push(resolve); });
+    }
     const activeProfileId = currentStatus.active_profile_id ?? currentStatus.profiles[0].id;
     setSelectedProfileId(currentStatus.unlocked
       ? String(activeProfileId)
       : selecionarUltimoPerfilLogin(currentStatus.profiles, lerUltimoPerfilLogin(), activeProfileId));
 
     return new Promise<boolean>((resolve) => {
-      resolverRef.current = resolve;
-      setDialogMode(options?.mandatory ? "startup" : "selector");
-      setDialogMandatory(Boolean(options?.mandatory));
+      resolversRef.current.push(resolve);
+      setDialogMode("selector");
       setPromptOptions({
         title: options?.title || "Perfis da sessão",
         description: options?.description || "Veja as contas locais disponíveis e decida se quer continuar no perfil atual ou trocar de perfil.",
@@ -793,7 +833,6 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     }
     firstAccessActiveRef.current = false;
     setFirstAccess(null);
-    setDialogMandatory(false);
     resetDialogState();
     resolvePending(true);
   }, [firstAccess?.profileId, resetDialogState, resolvePending]);
@@ -807,12 +846,11 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
     ensureSensitiveAccess,
     openProfileSelector,
     lockSensitiveAccess,
-    pinPromptDismissed,
     hasPermission,
     hasAnyPermission,
     setActiveProfile,
     firstAccessOpen: firstAccess !== null,
-  }), [bootProgress, connectionUnavailable, ensureSensitiveAccess, firstAccess, hasAnyPermission, hasPermission, loading, lockSensitiveAccess, openProfileSelector, pinPromptDismissed, refreshStatus, setActiveProfile, status]);
+  }), [bootProgress, connectionUnavailable, ensureSensitiveAccess, firstAccess, hasAnyPermission, hasPermission, loading, lockSensitiveAccess, openProfileSelector, refreshStatus, setActiveProfile, status]);
   const firstAccessProfile = firstAccess
     ? status?.profiles.find((profile) => profile.id === firstAccess.profileId) ?? null
     : null;
@@ -822,11 +860,14 @@ export function SensitiveAccessProvider({ children }: { children: ReactNode }) {
 
   return (
     <SensitiveAccessContext.Provider value={value}>
-      {children}
+      {/* Com a sessão bloqueada o app por trás fica inerte: nem clique, nem Tab, nem leitor de tela. */}
+      <div ref={conteudoRef} className="contents">
+        {children}
+      </div>
 
       <ProfileSessionDialog
         open={dialogOpen && bootAnimationComplete}
-        mandatory={dialogMandatory}
+        telaInteira={telaInteira}
         mode={dialogMode}
         title={promptOptions.title || defaultPrompt.title || "Perfis"}
         description={promptOptions.description || defaultPrompt.description || ""}

@@ -23,6 +23,8 @@ export function isTauri(): boolean {
 }
 
 const SCREENSHOT_PIN = "1234";
+/** Como no app: a sessão abre bloqueada (tela de login), abre com o PIN e volta a bloquear no Ctrl+L. */
+let sessaoAberta = false;
 
 interface Profile {
   id: number;
@@ -93,7 +95,7 @@ function status(seed: Seed) {
   const profile = activeProfile(seed);
   return {
     pin_configured: true,
-    unlocked: true,
+    unlocked: sessaoAberta,
     expires_at: null,
     active_profile_id: profile.id,
     active_profile_name: profile.nome,
@@ -131,8 +133,10 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
       if (String(args?.pin ?? "") !== SCREENSHOT_PIN) {
         throw new Error("PIN inválido no mock de screenshot.");
       }
+      sessaoAberta = true;
       return structuredClone(status(seed)) as T;
     case "lock_sensitive_access":
+      sessaoAberta = false;
       return true as T;
     case "list_security_profiles":
       return structuredClone(seed.profiles.map(withTourSeen)) as T;
