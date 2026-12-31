@@ -22,7 +22,7 @@ export default function VendasInsumos() {
       onEstoqueAlterado={() => void recarregar()}
       renderCabecalho={(botaoNovo, descricaoPeriodo) => (
         <PageHeader
-          titulo="Venda de consumíveis"
+          titulo="Vendas de insumos"
           descricao={descricaoPeriodo ?? descricao}
         >
           {botaoNovo}

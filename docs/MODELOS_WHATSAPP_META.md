@@ -11,7 +11,7 @@ Este arquivo é o contrato: nome do modelo, ordem e quantidade de variáveis. O 
 | `os_aberta_v3` | `os_aberta` | OS criada (Nova entrada ou Balcão), com a Cloud API configurada | 3 |
 | `orcamento_pronto_v3` | `orcamento_informativo` | Orçamento enviado **sem senha nova** do portal (qualquer destinatário: sem portal, Acompanhar ou Decidir) | 4 |
 | `equipamento_pronto_v3` | `equipamento_pronto` | OS mudou para PRONTO | 3 |
-| `mensagem_orcamento_v3` | `orcamento_venda` | Orçamento de venda (OI) enviado pela tela Vendas **fora** da janela de 24 h de atendimento | 3 |
+| `mensagem_orcamento_v3` | `orcamento_venda` | Orçamento de venda (OI) enviado pela tela Vendas de insumos **fora** da janela de 24 h de atendimento | 3 |
 
 O `tipo` do evento na fila (`orcamento_informativo`, `equipamento_pronto`, `os_aberta`) é separado do nome do modelo: o evento não mudou, só o modelo que o código escolhe.
 

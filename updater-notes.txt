@@ -9,8 +9,8 @@ AutoOS 0.7.1
 - Equipamentos pode ser filtrado por data de entrada e status. Ctrl e Shift ajudam a selecionar várias OS.
 - Marque OS como Pronto em lote e prepare um aviso por cliente.
 - Equipamentos abre mais rápido na primeira vez, e a atualização ao vivo ficou mais leve.
-- Venda de consumíveis tem filtro de período. Os cards de estoque do Balcão têm altura uniforme.
-- O orçamento de venda de consumíveis pode ser enviado pelo WhatsApp oficial, e o cliente recebe um aviso quando uma OS é aberta.
+- Vendas de insumos têm filtro de período. Os cards de estoque do Balcão têm altura uniforme.
+- O orçamento de venda de insumos pode ser enviado pelo WhatsApp oficial, e o cliente recebe um aviso quando uma OS é aberta.
 - O envio de WhatsApp agora usa só a API oficial da Meta.
 - O PIN do perfil vale em todos os computadores, e entrar ficou mais rápido. A tela de perfis lembra o último perfil usado.
 - Se a internet oscilar, o login mostra "Reconectando" em vez de travar.

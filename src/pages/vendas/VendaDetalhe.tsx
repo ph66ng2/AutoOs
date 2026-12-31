@@ -176,7 +176,7 @@ export default function VendaDetalhe() {
       onClick={() => navigate("/vendas")}
       className="inline-flex min-h-11 items-center gap-1 text-sm md:min-h-0 text-muted-foreground transition-colors duration-rapida hover:text-foreground"
     >
-      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> Venda de consumíveis
+      <ChevronLeft className="h-4 w-4" aria-hidden="true" /> Vendas de insumos
     </button>
   );
 
