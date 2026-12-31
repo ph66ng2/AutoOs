@@ -15,14 +15,16 @@
 -- Idempotente: DROP CONSTRAINT IF EXISTS + CREATE OR REPLACE.
 
 -- ─── 1. Normalização ────────────────────────────────────────────────────────
--- Mesma regra de `commands/documento.rs` e `src/lib/documento.ts`. O que não tem formato de CNPJ
--- volta só com os dígitos, como antes, para não mudar a leitura de cadastros antigos.
+-- Mesma regra de `commands/documento.rs` e `src/lib/documento.ts`: tira o rótulo e a máscara e nunca
+-- descarta letra. Com letra fora do formato de CNPJ, o valor continua com ela e é recusado por quem
+-- confere; "529982247A25" não pode virar o CPF 52998224725. Só aqui, texto sem nenhum número
+-- ("não tenho") volta vazio, como antes: é documento não informado.
 CREATE OR REPLACE FUNCTION public.autoos_documento_normalizado(p_valor TEXT)
 RETURNS TEXT
 LANGUAGE sql IMMUTABLE
 SET search_path = pg_catalog
 AS $$
-    SELECT CASE WHEN d.v ~ '^[0-9A-Z]{12}[0-9]{2}$' THEN d.v ELSE regexp_replace(d.v, '[^0-9]', '', 'g') END
+    SELECT CASE WHEN d.v ~ '[0-9]' THEN d.v ELSE '' END
     FROM (SELECT upper(regexp_replace(
               regexp_replace(COALESCE(p_valor, ''), '^\s*(cpf|cnpj)(?![0-9a-z])', '', 'i'),
               '[^0-9A-Za-z]', '', 'g')) AS v) d
@@ -431,7 +433,7 @@ BEGIN
     WHERE o.id <> v_c.id AND o.ativo AND o.portal_senha_hash IS NOT NULL
       AND COALESCE(cl.ativo, TRUE)
       AND (cl.id = meu.id
-           OR (length(public.autoos_documento_normalizado(COALESCE(meu.documento, meu.cpf_cnpj))) IN (11, 14)
+           OR (public.autoos_documento_normalizado(COALESCE(meu.documento, meu.cpf_cnpj)) ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$'
                AND public.autoos_documento_normalizado(COALESCE(cl.documento, cl.cpf_cnpj))
                    = public.autoos_documento_normalizado(COALESCE(meu.documento, meu.cpf_cnpj))))
       AND crypt(p_senha, o.portal_senha_hash) = o.portal_senha_hash;
@@ -474,7 +476,7 @@ BEGIN
     IF p_nova_sessao_hash IS NULL OR p_nova_sessao_hash !~ '^[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'SESSAO_INVALIDA';
     END IF;
-    IF length(v_doc) NOT IN (11, 14) OR p_senha IS NULL OR octet_length(p_senha) > 72 THEN
+    IF v_doc !~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$' OR p_senha IS NULL OR octet_length(p_senha) > 72 THEN
         RETURN jsonb_build_object('resultado', 'INVALIDO');
     END IF;
 
@@ -651,8 +653,8 @@ BEGIN
     SELECT jsonb_build_object(
         'nome', COALESCE(NULLIF(btrim(cl.nome_fantasia), ''), NULLIF(btrim(cl.razao_social), ''), cl.nome),
         'documento', CASE
-            WHEN length(public.autoos_documento_normalizado(cl.documento)) IN (11, 14) THEN public.autoos_documento_normalizado(cl.documento)
-            WHEN length(public.autoos_documento_normalizado(cl.cpf_cnpj)) IN (11, 14) THEN public.autoos_documento_normalizado(cl.cpf_cnpj)
+            WHEN public.autoos_documento_normalizado(cl.documento) ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$' THEN public.autoos_documento_normalizado(cl.documento)
+            WHEN public.autoos_documento_normalizado(cl.cpf_cnpj) ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$' THEN public.autoos_documento_normalizado(cl.cpf_cnpj)
         END,
         'exigeOrdemCompra', COALESCE(cl.exige_ordem_compra, FALSE))
     INTO v_cliente

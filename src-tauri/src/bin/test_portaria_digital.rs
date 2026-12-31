@@ -2003,6 +2003,45 @@ async fn cenario_flow(ctx: &Ctx) -> Result<()> {
         .context("concorrente com letras")?;
     ctx.encerrar(sessao).await?;
 
+    // Letra fora do formato de CNPJ: marcado inválido, nunca vira outro documento (529.982.247-25).
+    for (de, documento, marca) in [
+        ("5571999980761", "529982247A25", "CNPJ_INVALIDO"),
+        ("5571999980762", "529982247A2B5C", "CNPJ_INVALIDO"),
+        ("5571999980763", "529.982.247-2A", "CPF_INVALIDO"),
+    ] {
+        let (sessao, token) = ctx.ate_formulario(de).await?;
+        let (res, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": documento, "nome_contato": "Lia", "whatsapp_contato": de})).await?;
+        ensure!(res == "CONFIRMAR_EMPRESA", "{documento} segue sem consulta: {res}");
+        let m = ctx.marcacoes(sessao).await?;
+        ensure!(m == vec![marca.to_string()], "{documento}: {m:?}");
+        let gravado: Option<String> = sqlx::query_scalar("SELECT pc.cnpj FROM portaria_contatos pc JOIN portaria_sessoes s ON s.contato_id = pc.id WHERE s.id = $1")
+            .bind(sessao)
+            .fetch_one(pool)
+            .await?;
+        ensure!(gravado.is_none(), "{documento} gravado como {gravado:?}");
+        ctx.encerrar(sessao).await?;
+    }
+    // Texto sem número é documento não informado, não documento inválido.
+    let de = "5571999980764";
+    let (sessao, token) = ctx.ate_formulario(de).await?;
+    let (res, _, _) = ctx.flow(NUMERO_A, de, &token, serde_json::json!({"cnpj": "não tenho", "nome_contato": "Lia", "whatsapp_contato": de})).await?;
+    ensure!(res == "PEDIR_CNPJ", "texto sem número pede de novo: {res}");
+    ctx.encerrar(sessao).await?;
+    for (entrada, esperado) in [
+        ("CPF: 529.982.247-25", "52998224725"),
+        ("cnpj: 00.000.000/e08g-12", "00000000E08G12"),
+        ("CNPJ 11.222.333/0001-81", "11222333000181"),
+        ("529982247A25", "529982247A25"),
+        ("00000000E08G1A", "00000000E08G1A"),
+        ("", ""),
+    ] {
+        let v: String = sqlx::query_scalar("SELECT autoos_documento_normalizado($1)")
+            .bind(entrada)
+            .fetch_one(pool)
+            .await?;
+        ensure!(v == esperado, "normaliza {entrada}: {v}");
+    }
+
     // Sem CNPJ (pessoa física).
     let de = "5571999990054";
     let (sessao, token) = ctx.ate_formulario(de).await?;

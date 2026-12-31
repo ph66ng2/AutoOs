@@ -204,6 +204,11 @@ mod tests {
         assert_eq!(documento_normalizado("CNPJ12340001"), "CNPJ12340001");
         assert_eq!(documento_normalizado("CPF 529.982.247-25"), "52998224725");
         assert_eq!(documento_normalizado("ção"), "O");
+        // Letra fora do formato de CNPJ não é descartada: não pode virar o CPF 52998224725.
+        for errado in ["529982247A25", "52998224725A", "529982247A2B5C", "00000000E08G1A"] {
+            assert_eq!(documento_normalizado(errado), errado);
+            assert!(!documento_valido(errado), "{errado}");
+        }
     }
 
     #[test]

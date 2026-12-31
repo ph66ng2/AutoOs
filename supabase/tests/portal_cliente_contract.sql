@@ -794,12 +794,13 @@ END $$;
 SELECT pg_temp.ok(bool_and(autoos_documento_normalizado(x.e) = x.s), 'normalização de documento')
 FROM (VALUES ('00.000.000/E08G-12', '00000000E08G12'), (' 00000000 e08g12', '00000000E08G12'),
              ('CNPJ: 12.ABC.345/01de-35', '12ABC34501DE35'), ('11.222.333/0001-81', '11222333000181'),
-             ('CPF 529.982.247-25', '52998224725'), ('não tenho', ''), (NULL, '')) AS x(e, s);
+             ('CPF 529.982.247-25', '52998224725'), ('529982247A25', '529982247A25'),
+             ('00000000E08G1A', '00000000E08G1A'), ('não tenho', ''), (NULL, '')) AS x(e, s);
 
 DO $$
 DECLARE
     ea INTEGER := pg_temp.g('ea')::INTEGER;
-    cn INTEGER; c1 INTEGER; c2 INTEGER; e INTEGER;
+    cn INTEGER; cpf INTEGER; c1 INTEGER; c2 INTEGER; e INTEGER;
 BEGIN
     INSERT INTO portal_config_empresa (empresa_id, portal_enabled) VALUES (ea, TRUE)
         ON CONFLICT (empresa_id) DO UPDATE SET portal_enabled = TRUE;
@@ -814,6 +815,14 @@ BEGIN
     PERFORM pg_temp.ok((portal_entrar_senha('00.000.000/e08g-12', 'Iara-Senha-0082', repeat('82', 32))->>'resultado') = 'OK', 'entra com máscara e minúsculas');
     PERFORM pg_temp.ok((portal_entrar_senha('00000000E08G12', 'Iara-Senha-0082', repeat('83', 32))->>'resultado') = 'OK', 'entra sem máscara');
     PERFORM pg_temp.ok((portal_entrar_senha('00000000F08G12', 'Iara-Senha-0082', repeat('84', 32))->>'resultado') = 'INVALIDO', 'as letras contam');
+    -- Documento com letra fora do formato de CNPJ não entra, nem no cadastro do CPF que sobraria sem ela.
+    INSERT INTO clientes (empresa_id, nome, tipo_pessoa, documento, cpf_cnpj)
+        VALUES (ea, 'TESTE-PORTAL Cliente CPF', 'PF', '529.982.247-25', '529.982.247-25') RETURNING id INTO cpf;
+    INSERT INTO cliente_contatos (empresa_id, cliente_id, nome, telefone, portal_acesso)
+        VALUES (ea, cpf, 'Lia CPF', '71900004444', 'DECIDIR') RETURNING id INTO c1;
+    PERFORM portal_definir_senha_contato(ea, c1, 'Lia-Senha-0082', NULL);
+    PERFORM pg_temp.ok((portal_entrar_senha('CPF: 52998224725', 'Lia-Senha-0082', repeat('85', 32))->>'resultado') = 'OK', 'CPF com rótulo entra');
+    PERFORM pg_temp.ok((portal_entrar_senha('529982247A25', 'Lia-Senha-0082', repeat('86', 32))->>'resultado') = 'INVALIDO', 'letra não é descartada');
     INSERT INTO equipamentos (serial_number, marca, modelo, tipo, data_entrada, defeito_relatado, empresa_id, cliente_id, status)
         VALUES ('SER-ALFA', 'Epson', 'L805', 'Impressora', '2026-12-30', 'Falha', ea, cn, 'RECEBIDO') RETURNING id INTO e;
     PERFORM pg_temp.ok((portal_detalhe_atendimento(repeat('82', 32), e)->'cliente'->>'documento') = '00000000E08G12', 'detalhe mostra o CNPJ com letras');
