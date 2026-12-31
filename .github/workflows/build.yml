@@ -12,6 +12,11 @@ on:
         description: "SemVer sem prefixo v (ex: 0.5.5). Obrigatória; sem ela o job não publica latest."
         required: true
         type: string
+      rascunho:
+        description: "Deixar a release em rascunho (sem publicar latest.json nem marcar como latest)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build-windows:
@@ -154,6 +159,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AUTOOS_DATABASE_URL: ${{ secrets.AUTOOS_DATABASE_URL }}
           AUTOOS_CONFIG_ENCRYPTION_KEY: ${{ secrets.AUTOOS_CONFIG_ENCRYPTION_KEY }}
+          # O prebuild usa o src/generated/release-highlights.json commitado.
+          AUTOOS_HIGHLIGHTS_OFFLINE: "1"
         with:
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: 'Release ${{ steps.version.outputs.tag }}'
@@ -179,6 +186,7 @@ jobs:
           name: Release ${{ steps.version.outputs.tag }}
           body: ${{ steps.notes.outputs.body }}
           files: latest.json
-          draft: false
-          make_latest: true
+          # Push de tag não tem inputs: publica e marca como latest, como antes.
+          draft: ${{ github.event.inputs.rascunho == 'true' }}
+          make_latest: ${{ github.event.inputs.rascunho != 'true' }}
           fail_on_unmatched_files: true
