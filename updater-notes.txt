@@ -18,3 +18,6 @@ AutoOS 0.7.1
 - Ícones novos no menu lateral, telas mais fáceis de ler e troca de tema sem piscar.
 - Agora dá pra cadastrar e buscar clientes com o novo CNPJ com letras.
 - Clientes com o novo CNPJ também conseguem entrar no portal.
+- O login agora ocupa a tela inteira.
+- As telas ficaram mais fáceis de ler, com textos, datas e valores padronizados.
+- Uma nota fiscal sem arquivo agora mostra o botão "Acrescentar arquivo".
