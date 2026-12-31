@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Input } from "@/components/ui/input";
 import { FormValidationError } from "@/components/ui/form-validation-error";
-import { parseDecimalBr } from "@/lib/utils";
+import { cn, parseDecimalBr } from "@/lib/utils";
 
 type Props = Omit<ComponentProps<typeof Input>, "type" | "value" | "onChange"> & {
   value: number;
   onValueChange: (valor: number) => void;
   onValidityChange?: (valido: boolean) => void;
   required?: boolean;
+  /** Mostra "R$" fixo dentro do controle, fora do texto digitado (DS, Campo). */
+  comPrefixo?: boolean;
 };
 
 function textoDe(valor: number): string {
@@ -24,6 +26,8 @@ export function ValorDecimalInput({
   onValueChange,
   onValidityChange,
   required,
+  comPrefixo = false,
+  className,
   ...rest
 }: Props) {
   const [texto, setTexto] = useState(() => textoDe(value));
@@ -48,10 +52,10 @@ export function ValorDecimalInput({
     onValidityChange?.(false);
   }
 
-  return (
-    <>
+  const campo = (
       <Input
         {...rest}
+        className={cn(className, comPrefixo && "pl-9")}
         inputMode="decimal"
         aria-invalid={Boolean(erro)}
         value={texto}
@@ -95,6 +99,23 @@ export function ValorDecimalInput({
           setTexto(textoDe(parsed));
         }}
       />
+  );
+
+  return (
+    <>
+      {comPrefixo ? (
+        <div className="relative w-full">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 select-none text-sm font-medium text-muted-foreground"
+          >
+            R$
+          </span>
+          {campo}
+        </div>
+      ) : (
+        campo
+      )}
       <FormValidationError message={erro} />
     </>
   );

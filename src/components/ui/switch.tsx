@@ -5,10 +5,11 @@ interface SwitchProps {
   label: string;
   checked: boolean;
   disabled?: boolean;
+  className?: string;
   onCheckedChange: (checked: boolean) => void;
 }
 
-export function Switch({ id, label, checked, disabled, onCheckedChange }: SwitchProps) {
+export function Switch({ id, label, checked, disabled, className, onCheckedChange }: SwitchProps) {
   return (
     <button
       id={id}
@@ -21,6 +22,7 @@ export function Switch({ id, label, checked, disabled, onCheckedChange }: Switch
       className={cn(
         "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
         checked ? "bg-primary" : "bg-track",
+        className,
       )}
     >
       <span

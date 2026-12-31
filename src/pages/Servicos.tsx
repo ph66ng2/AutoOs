@@ -32,6 +32,8 @@ import { SENSITIVE_PERMISSIONS, type ServicoCatalogo, type PecaVinculada, type S
 import { PecasDoServico } from "@/components/equipamentos/PecasDoServico";
 import { PilulaFiltro } from "@/components/equipamentos/FiltroDeStatus";
 import { PaginationControls } from "@/components/ui/pagination-controls";
+import { Switch } from "@/components/ui/switch";
+import { EstadoVazio } from "@/components/ui/estado-vazio";
 import {
   Select,
   SelectContent,
@@ -239,7 +241,7 @@ export default function Servicos() {
                 placeholder="Buscar serviço"
                 value={busca}
                 onChange={(e) => setBusca(e.target.value)}
-                className="h-11 border-transparent bg-muted pl-10"
+                className="h-11 bg-muted pl-10"
               />
             </div>
             <div role="group" aria-label="Mostrar serviços" className="flex flex-wrap gap-2">
@@ -271,17 +273,14 @@ export default function Servicos() {
               </ul>
             </CarregandoSkeleton>
           ) : servicos.length === 0 ? (
-            <div className="py-12 text-center">
-              <span aria-hidden="true" className="mx-auto mb-4 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-acc-soft text-acc-soft-foreground">
-                <Wrench className="h-5 w-5" />
-              </span>
-              <p className="font-semibold">{busca ? `Nenhum serviço com "${busca}".` : "Nenhum serviço cadastrado."}</p>
-              {busca && (
-                <Button variant="outline" size="sm" className="mt-3" onClick={() => setBusca("")}>
-                  Limpar busca
-                </Button>
-              )}
-            </div>
+            <EstadoVazio
+              icone={<Wrench />}
+              titulo="Nenhum serviço cadastrado."
+              filtrado={Boolean(busca)}
+              tituloFiltrado={`Nenhum serviço com "${busca}".`}
+              rotuloLimpar="Limpar busca"
+              onLimpar={() => setBusca("")}
+            />
           ) : (
             <>
               <ul ref={listaAoVivoRef} aria-label="Serviços" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -302,26 +301,18 @@ export default function Servicos() {
                           </button>
                           {servico.descricao && <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{servico.descricao}</p>}
                         </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={!inativo}
-                          aria-label={`Serviço ativo: ${servico.nome}`}
-                          disabled={alternando === servico.id}
-                          onClick={() => void (inativo ? reativarServico(servico) : solicitarExclusao(servico))}
-                          className={cn(
-                            "relative z-10 mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                            inativo ? "bg-track" : "bg-primary",
-                          )}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              "inline-block h-5 w-5 rounded-full bg-card shadow-sm transition-transform duration-rapida ease-saida",
-                              inativo ? "translate-x-0.5" : "translate-x-5",
-                            )}
+                        {/* Estado escrito ao lado do interruptor; o conjunto fica por cima do botão do cartão. */}
+                        <div className="relative z-10 mt-0.5 flex shrink-0 items-center gap-2">
+                          <span aria-hidden="true" className={cn("text-[13px] font-semibold", inativo ? "text-muted-foreground" : "text-foreground")}>
+                            {inativo ? "Inativo" : "Ativo"}
+                          </span>
+                          <Switch
+                            label={`Serviço ativo: ${servico.nome}`}
+                            checked={!inativo}
+                            disabled={alternando === servico.id}
+                            onCheckedChange={() => void (inativo ? reativarServico(servico) : solicitarExclusao(servico))}
                           />
-                        </button>
+                        </div>
                       </div>
                       <div className="mt-auto border-t pt-3">
                         <div className={cn(inativo && "opacity-55")}>

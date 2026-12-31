@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import { OrcamentosPendentesPortal } from "@/components/configuracoes/OrcamentosPendentesPortal";
+import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { db } from "@/lib/db";
-import { cn } from "@/lib/utils";
 import { SENSITIVE_PERMISSIONS, type EstadoPortal } from "@/types";
 
 type Chave = "portalAtivo" | "respostasAtivas";
@@ -89,20 +89,13 @@ export function PortalFuncionamentoCard() {
                   {bloqueado ? "Sem efeito enquanto o portal estiver desligado." : ligado ? item.ligado : item.desligado}
                 </p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={ligado}
-                aria-label={item.titulo}
+              <Switch
+                label={item.titulo}
+                checked={ligado}
                 disabled={salvando !== null || !canConfigure || (item.chave === "respostasAtivas" && !canChangeResponses)}
-                onClick={() => void alternar(item.chave)}
-                className={cn(
-                  "relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
-                  ligado ? "bg-status-ok" : "bg-muted-foreground",
-                )}
-              >
-                <span className={cn("inline-block h-5 w-5 rounded-full bg-background shadow transition-transform", ligado ? "translate-x-5" : "translate-x-0.5")} />
-              </button>
+                onCheckedChange={() => void alternar(item.chave)}
+                className="mt-0.5"
+              />
             </div>
           );
         })}

@@ -309,7 +309,7 @@ function LinhaDoDia({ dia, faixas, travado, onChange }: { dia: DiaSemana; faixas
           <Input type="time" aria-label={`${ROTULO_DIA[dia]}: fim da faixa ${i + 1}`} value={fim} onChange={(e) => trocar(i, 1, e.target.value)} className="h-9 w-[7.5rem]" />
           {!travado && (
             <Button type="button" variant="ghost" size="sm" className="h-9 px-2" aria-label={`Remover faixa ${i + 1} de ${ROTULO_DIA[dia]}`} onClick={() => onChange(faixas.filter((_, j) => j !== i))}>
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
+              <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" /> Remover
             </Button>
           )}
         </span>

@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { EstadoVazio } from "@/components/ui/estado-vazio";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { erroEmailProfissional } from "@/lib/email-profissional";
@@ -333,7 +334,7 @@ export function TeamAccessManager({
           <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             aria-label="Buscar colaborador"
-            className="h-11 border-transparent bg-muted pl-10 md:h-10"
+            className="h-11 bg-muted pl-10 md:h-10"
             placeholder="Buscar pessoa ou função"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -388,9 +389,14 @@ export function TeamAccessManager({
         ) : (
           <div role="list" aria-label="Colaboradores" className="grid content-start gap-4 md:grid-cols-2">
             {visible.length === 0 && (
-              <p className="rounded-2xl border p-6 text-center text-sm text-muted-foreground md:col-span-2">
-                Nenhum colaborador encontrado.
-              </p>
+              <EstadoVazio
+                className="rounded-2xl border p-6 md:col-span-2"
+                titulo="Nenhum colaborador encontrado."
+                filtrado={Boolean(search.trim())}
+                tituloFiltrado="Nenhum colaborador com essa busca."
+                rotuloLimpar="Limpar busca"
+                onLimpar={() => setSearch("")}
+              />
             )}
             {visible.map((profile) => {
               const situacao = situacaoDoPin(profile, pinNoBanco);
@@ -428,21 +434,6 @@ export function TeamAccessManager({
                         <p className="text-xs font-semibold text-status-wait">Sem e-mail profissional: edite para completar</p>
                       )}
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      title={profile.ativo ? `Desativar o acesso de ${profile.nome}` : `Reativar o acesso de ${profile.nome}`}
-                      className={cn(
-                        "h-11 shrink-0 gap-1.5 rounded-lg px-3 text-xs font-semibold md:h-8",
-                        profile.ativo
-                          ? "border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive"
-                          : "border-status-ok/30 text-status-ok hover:bg-status-ok-bg hover:text-status-ok",
-                      )}
-                      onClick={() => open(profile, profile.ativo ? "deactivate" : "reactivate")}
-                    >
-                      {profile.ativo ? <UserX className="h-3.5 w-3.5" aria-hidden="true" /> : <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />}
-                      {profile.ativo ? "Desativar" : "Reativar"}
-                    </Button>
                   </div>
                   {situacao && (
                     <div className={cn("rounded-xl px-4 py-3 text-sm", situacao.classe)}>
@@ -471,12 +462,12 @@ export function TeamAccessManager({
                       </ul>
                     )}
                   </div>
-                  {profile.ativo && (
+                  {/* Ações no rodapé do cartão: o nome fica com a largura toda; atalhos repetidos em tom suave. */}
                   <div className="mt-auto flex flex-wrap gap-2">
-                    {(
+                    {profile.ativo && (
                       <>
                         <Button
-                          variant={profile.onboarding_pendente || !profile.pin_configured ? "outline" : "default"}
+                          variant={profile.onboarding_pendente || !profile.pin_configured ? "outline" : "soft"}
                           className="h-11 flex-1 md:h-9"
                           onClick={() => open(profile, "edit")}
                         >
@@ -484,7 +475,7 @@ export function TeamAccessManager({
                           Editar
                         </Button>
                         <Button
-                          variant={profile.onboarding_pendente || !profile.pin_configured ? "default" : "outline"}
+                          variant={profile.onboarding_pendente || !profile.pin_configured ? "soft" : "outline"}
                           className="h-11 flex-1 md:h-9"
                           onClick={() => open(profile, "code")}
                         >
@@ -493,8 +484,22 @@ export function TeamAccessManager({
                         </Button>
                       </>
                     )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      title={profile.ativo ? `Desativar o acesso de ${profile.nome}` : `Reativar o acesso de ${profile.nome}`}
+                      className={cn(
+                        "h-11 shrink-0 gap-2 px-3 text-[13px] font-semibold md:h-9",
+                        profile.ativo
+                          ? "border-destructive/30 text-destructive hover:border-destructive/50 hover:bg-destructive/10 hover:text-destructive"
+                          : "border-status-ok/30 text-status-ok hover:bg-status-ok-bg hover:text-status-ok",
+                      )}
+                      onClick={() => open(profile, profile.ativo ? "deactivate" : "reactivate")}
+                    >
+                      {profile.ativo ? <UserX className="h-3.5 w-3.5" aria-hidden="true" /> : <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+                      {profile.ativo ? "Desativar" : "Reativar"}
+                    </Button>
                   </div>
-                  )}
                 </div>
               );
             })}

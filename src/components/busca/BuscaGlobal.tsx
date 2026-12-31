@@ -80,7 +80,13 @@ export function BuscaGlobal({ aberta, onAbertaChange, telas }: { aberta: boolean
                     className={cn("flex cursor-pointer flex-col rounded-lg px-3 py-2", indice === ativo ? "bg-muted" : "")}
                   >
                     <span className="truncate text-sm font-semibold">{item.titulo}</span>
-                    {item.detalhe && <span className="truncate text-xs text-muted-foreground">{item.detalhe}</span>}
+                    {(item.codigo || item.detalhe) && (
+                      <span className="truncate text-xs text-muted-foreground">
+                        {item.codigo && <span className="font-mono">{item.codigo}</span>}
+                        {item.codigo && item.detalhe && " · "}
+                        {item.detalhe}
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -93,7 +99,7 @@ export function BuscaGlobal({ aberta, onAbertaChange, telas }: { aberta: boolean
           )}
         </ul>
         {/* As teclas aparecem onde são usadas, não num guia à parte. */}
-        <p aria-hidden="true" className="hidden items-center gap-3 border-t px-4 py-2 text-[11px] text-muted-foreground sm:flex">
+        <p aria-hidden="true" className="hidden items-center gap-3 border-t px-4 py-2 text-xs text-muted-foreground sm:flex">
           <span><kbd className="rounded border bg-muted px-1 font-medium">↑</kbd> <kbd className="rounded border bg-muted px-1 font-medium">↓</kbd> escolher</span>
           <span><kbd className="rounded border bg-muted px-1 font-medium">Enter</kbd> abrir</span>
           <span><kbd className="rounded border bg-muted px-1 font-medium">Esc</kbd> fechar</span>

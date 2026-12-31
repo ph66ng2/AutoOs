@@ -216,7 +216,7 @@ export function OrcamentosInsumosTab({ onEstoqueAlterado, contagemPorStatus, ren
                 placeholder="Número (OI-12), cliente ou CPF/CNPJ"
                 value={busca}
                 onChange={(event) => setBusca(event.target.value)}
-                className="h-11 border-transparent bg-muted pl-10"
+                className="h-11 bg-muted pl-10"
               />
             </div>
             {/* Só aparece para quem já criou algum orçamento (ou com o filtro ligado). */}

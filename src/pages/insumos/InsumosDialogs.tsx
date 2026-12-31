@@ -136,7 +136,7 @@ export function InsumosProdutoDialog({
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <Label>Preço Custo</Label>
-              <ValorDecimalInput
+              <ValorDecimalInput comPrefixo
                 min={0}
                 value={Number(form.watch("preco_custo")) || 0}
                 onValueChange={(valor) => form.setValue("preco_custo", valor, { shouldValidate: true, shouldDirty: true })}
@@ -144,7 +144,7 @@ export function InsumosProdutoDialog({
             </div>
             <div className="space-y-2">
               <Label>Preço Venda</Label>
-              <ValorDecimalInput
+              <ValorDecimalInput comPrefixo
                 min={0}
                 value={Number(form.watch("preco_venda")) || 0}
                 onValueChange={(valor) => form.setValue("preco_venda", valor, { shouldValidate: true, shouldDirty: true })}

@@ -21,6 +21,8 @@
   --line: 214 30% 90%;
   --track: 214 28% 90%;
   --ctl: 214 24% 82%;
+  /* Borda de campo (≥ 3:1 sobre a superfície), como o field-border do app. */
+  --field-border: 214 16% 50%;
   --primary: 214 89% 45%;
   --primary-hover: 214 89% 38%;
   --ring: 214 89% 45%;
@@ -61,6 +63,7 @@
     --line: 222 20% 17%;
     --track: 222 18% 20%;
     --ctl: 222 16% 26%;
+    --field-border: 221 14% 46%;
     --primary: 214 95% 68%;
     --primary-hover: 214 95% 76%;
     --ring: 214 95% 68%;
@@ -243,6 +246,16 @@ h1, h2, h3, .portal-title, .equipment-name, .portal-item-name { letter-spacing: 
 .primary-button:not(:disabled):hover { background: hsl(var(--primary-hover)); }
 .primary-button:not(:disabled):active, .secondary-button:not(:disabled):active { transform: scale(0.98); }
 .primary-button:disabled { box-shadow: none; }
+/* Desabilitado neutro: texto escuro sobre o cinza suave (≥ 4,5:1), sem esmaecer o botão. */
+.primary-button:disabled {
+  opacity: 1;
+  color: hsl(var(--ink-soft));
+  background: hsl(var(--soft));
+  outline: 1px solid hsl(var(--ctl));
+  outline-offset: -1px;
+}
+.portal-input { border-color: hsl(var(--field-border)); }
+.portal-input[aria-invalid="true"] { border: 2px solid hsl(var(--st-bad)); }
 .portal-login-card .primary-button.portal-full { min-height: 3.5rem; font-size: 1.05rem; }
 
 /* Contato: botões com canto de controle (não pílula), espaçados quando quebram linha. */

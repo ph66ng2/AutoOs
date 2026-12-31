@@ -75,6 +75,7 @@ import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { ErrorAlert } from "@/components/ui/error-alert";
 import { ListaIndisponivel } from "@/components/ui/lista-indisponivel";
 import { PaginationControls } from "@/components/ui/pagination-controls";
+import { EstadoVazio } from "@/components/ui/estado-vazio";
 import { nomeExibicaoCliente, documentoExibicaoCliente } from "@/components/clientes/cliente-display-utils";
 import {
   totalAbasClientes,
@@ -146,7 +147,14 @@ export default function Clientes() {
   useDeslizeDaLista(listaAoVivoRef, destaquesAoVivo);
   const clientesRef = useRef(clientes);
   clientesRef.current = clientes;
-  const { data: contagem, recarregar: recarregarContagem } = useContagemClientes(busca || undefined);
+  const { data: contagem, buscaDosDados, recarregar: recarregarContagem } = useContagemClientes(busca || undefined);
+  // Total sem busca: só a contagem de um pedido sem busca entra aqui. Ao limpar a busca, a do
+  // pedido anterior (filtrada) ainda está em `contagem` até a nova chegar.
+  const contagemSemBusca = contagem && !buscaDosDados ? contagem : null;
+  const [contagemGeral, setContagemGeral] = useState<typeof contagem>(null);
+  useEffect(() => {
+    if (contagemSemBusca) setContagemGeral(contagemSemBusca);
+  }, [contagemSemBusca]);
   const { data: resumo, recarregar: recarregarResumo } = useResumoCliente(contatosExpandido);
   // Em tela larga o painel cabe ao lado: abre o primeiro cliente, como no desenho. Sem como
   // medir a tela, não abre sozinho; se a pessoa fechar o painel, ele não reabre.
@@ -571,6 +579,15 @@ export default function Clientes() {
   }, [painelAoLado, primeiroCliente?.id]);
   const clienteAberto = clientesExibidos.find((c) => c.id === contatosExpandido) ?? null;
   const cadastrados = (n: number) => `${n} ${n === 1 ? "cadastrado" : "cadastrados"}`;
+  // Subtítulo com o total real: a contagem acompanha a busca, então guarda a última sem busca.
+  const resumoGeral = busca ? contagemGeral : contagemSemBusca ?? contagemGeral;
+  const descricaoClientes = resumoGeral
+    ? `${cadastrados(resumoGeral.todos)} · ${resumoGeral.comOsAberta} com OS aberta`
+    : busca && contagem
+      ? `${contagem.todos} ${contagem.todos === 1 ? "encontrado" : "encontrados"} na busca`
+      : loading || busca
+        ? "Carregando…"
+        : cadastrados(totalClientes);
   const contagemFiltro = (valor: FiltroClientes) => {
     if (!contagem) return undefined;
     const porFiltro: Record<FiltroClientes, number> = { TODOS: contagem.todos, EMPRESAS: contagem.empresas, PESSOAS: contagem.pessoas, COM_OS_ABERTA: contagem.comOsAberta, PORTAL_ATIVO: contagem.portalAtivo };
@@ -587,7 +604,7 @@ export default function Clientes() {
       {/* Header */}
       <PageHeader
         titulo="Clientes"
-        descricao={contagem ? `${cadastrados(contagem.todos)} · ${contagem.comOsAberta} com OS aberta` : loading ? "Carregando…" : cadastrados(totalClientes)}
+        descricao={descricaoClientes}
       >
         <Button variant="outline" onClick={() => void abrirRegularizacaoLegados()}>
           Regularizar cadastros
@@ -627,7 +644,7 @@ export default function Clientes() {
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input placeholder="Nome, CPF/CNPJ, contato ou telefone" aria-label="Buscar clientes" value={busca} onChange={e => setBusca(e.target.value)} className="h-10 bg-muted pl-9" />
               </div>
-              <Button variant="outline" size="icon" className="h-10 w-10 shrink-0" aria-label="Atualizar clientes" onClick={() => { void recarregar(); void recarregarContagem(); void recarregarResumo(); relerPainelEmSilencio(); }}><RefreshCw className="h-4 w-4" /></Button>
+              <Button variant="outline" className="h-10 shrink-0" aria-label="Atualizar clientes" onClick={() => { void recarregar(); void recarregarContagem(); void recarregarResumo(); relerPainelEmSilencio(); }}><RefreshCw className="h-4 w-4" aria-hidden="true" />Atualizar</Button>
             </div>
             {error && (
               <ErrorAlert variant="error" context="Clientes" message={error} action="Carregar" />
@@ -637,10 +654,15 @@ export default function Clientes() {
             ) : clientes.length === 0 && error ? (
               <ListaIndisponivel oque="clientes" onTentarDeNovo={() => { void recarregar(); void recarregarContagem(); }} />
             ) : clientes.length === 0 ? (
-              <div className="text-center py-12 text-muted-foreground">
-                <Users className="h-16 w-16 mx-auto mb-4 opacity-20" />
-                <p className="text-lg font-medium mb-1">{busca || filtro !== "TODOS" ? "Nenhum cliente encontrado" : "Nenhum cliente cadastrado"}</p>
-              </div>
+              <EstadoVazio
+                icone={<Users />}
+                titulo="Nenhum cliente cadastrado"
+                descricao="Use Novo cliente, no alto da tela, para cadastrar o primeiro."
+                filtrado={Boolean(busca) || filtro !== "TODOS"}
+                tituloFiltrado="Nenhum cliente encontrado"
+                rotuloLimpar={busca && filtro === "TODOS" ? "Limpar busca" : "Limpar filtros"}
+                onLimpar={() => { setBusca(""); setFiltro("TODOS"); }}
+              />
             ) : (
               <>
                 <div className="overflow-x-auto rounded-xl border">
@@ -668,7 +690,7 @@ export default function Clientes() {
                             <td className="min-w-0">
                               <div className="flex min-w-0 items-center gap-3">
                                 <span
-                                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-secondary text-[11px] font-extrabold text-muted-foreground"
+                                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-secondary text-xs font-extrabold text-muted-foreground"
                                   title={c.tipo_pessoa === "PJ" ? "Pessoa jurídica" : "Pessoa física"}
                                 >
                                   {c.tipo_pessoa === "PJ" ? "PJ" : "PF"}
@@ -686,7 +708,7 @@ export default function Clientes() {
                                   {c.exige_ordem_compra && (
                                     <Badge
                                       variant="outline"
-                                      className="mt-0.5 border-status-wait/30 bg-status-wait-bg text-[10px] font-normal text-status-wait"
+                                      className="mt-0.5 border-status-wait/30 bg-status-wait-bg text-xs font-normal text-status-wait"
                                       title="O Portal do Cliente exige o número da ordem de compra para aceitar orçamentos"
                                     >
                                       Exige OC
@@ -825,7 +847,7 @@ export default function Clientes() {
                               <span className="flex items-center gap-2">
                                 <span className="truncate text-sm font-semibold">{ct.nome}</span>
                                 {ct.nome === clienteAberto.contato_principal && (
-                                  <span className="shrink-0 rounded-full bg-acc-soft px-2 text-[10px] font-semibold text-acc-soft-foreground">responsável</span>
+                                  <span className="shrink-0 rounded-full bg-acc-soft px-2 text-xs font-semibold text-acc-soft-foreground">responsável</span>
                                 )}
                               </span>
                               <span className="block truncate text-xs text-muted-foreground">

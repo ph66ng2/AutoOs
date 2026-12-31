@@ -18,12 +18,16 @@ export function PilulaFiltro({
   rotulo,
   numero,
   titulo,
+  tamanho = "padrao",
   onClick,
 }: {
   ligado: boolean;
   rotulo: string;
-  numero?: number;
+  /** Número ao lado do nome; aceita texto para "20+" quando a lista ainda tem mais. */
+  numero?: number | string;
   titulo?: string;
+  /** `toque`: 48px e 15px, para o Balcão (DS, BlocoDoBalcao). */
+  tamanho?: "padrao" | "toque";
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (
@@ -33,14 +37,15 @@ export function PilulaFiltro({
       title={titulo}
       onClick={onClick}
       className={cn(
-        "inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full pl-3 text-[13px] font-semibold transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:h-8",
-        numero == null ? "pr-3" : "pr-2",
+        "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full font-semibold transition-colors duration-rapida focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        tamanho === "toque" ? "h-12 pl-4 text-[15px]" : "h-11 pl-3 text-[13px] md:h-8",
+        numero == null ? (tamanho === "toque" ? "pr-4" : "pr-3") : "pr-2",
         ligado ? "bg-foreground text-background" : "bg-card text-foreground shadow-[inset_0_0_0_1px_hsl(var(--ctl))] hover:bg-muted",
       )}
     >
       {rotulo}
       {numero != null && (
-        <span className={cn("rounded-full px-2 text-xs font-semibold tabular-nums", ligado ? "bg-background/20" : "bg-secondary text-muted-foreground")}>
+        <span className={cn("rounded-full px-2 font-semibold tabular-nums", tamanho === "toque" ? "text-sm" : "text-xs", ligado ? "bg-background/20" : "bg-secondary text-muted-foreground")}>
           {numero}
         </span>
       )}

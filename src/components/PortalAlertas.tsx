@@ -268,6 +268,10 @@ export function PortalAlertasSino({ perfilId = null, portalDesligado = false }: 
     if (minhaGeracao !== geracao.current) return;
     if (ok) avisosCarregadosOk.current = true;
     setAvisos(lista);
+    // Consulta que falhou (sessão ainda bloqueada antes do login, banco fora) não vira a linha de
+    // base: senão a primeira consulta depois do login trataria tudo como novo e empilharia avisos
+    // por cima do Início.
+    if (!ok) return;
     const vistos = avisosVistos.current;
     const novos = vistos ? lista.filter((aviso) => !aviso.lido && !vistos.has(aviso.chave)) : [];
     avisosVistos.current = new Set([...(vistos ?? []), ...lista.map((aviso) => aviso.chave)]);

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { db } from "@/lib/db";
 import { CheckCircle2, Download, FileDown, MessageCircle, MessagesSquare, MoveRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ComDica } from "@/components/ui/tooltip";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { useAcoesEmLote, ETAPAS_EM_LOTE, podeIrPara, podeMarcarPronto, type EtapaEmLote, type ResultadoLote } from "@/hooks/useAcoesEmLote";
@@ -158,15 +159,21 @@ export function AcoesEmLote({
       <Button type="button" size="sm" variant="outline" disabled={ocupado} onClick={() => void executar("Baixar ordens de serviço", () => lote.baixarOrdens(selecionados), (n) => `${plural(n, "PDF salvo", "PDFs salvos")} em Documentos › AutoOS › Ordens de Servico`, false)}>
         <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" /> Baixar OS (PDF)
       </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || emManutencao === 0} title={emManutencao === 0 ? "Nenhuma das selecionadas está Em Manutenção" : "Só muda a etapa; nenhum aviso é enviado"} onClick={() => setPendente({ tipo: "pronto", aptas: emManutencao })}>
-        <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" /> Marcar Pronto{emManutencao > 0 ? ` (${emManutencao})` : ""}
-      </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Um WhatsApp por OS, pela integração"} onClick={() => setPendente({ tipo: "avisar", prontas })}>
-        <MessageCircle className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisar pronto{prontas > 0 ? ` (${prontas})` : ""}
-      </Button>
-      <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} title={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Uma mensagem por cliente e destinatário"} onClick={() => void abrirAvisosAgrupados()}>
-        <MessagesSquare className="mr-1.5 h-4 w-4" aria-hidden="true" /> Avisos por cliente
-      </Button>
+      <ComDica dica={emManutencao === 0 ? "Nenhuma das selecionadas está Em Manutenção" : "Só muda a etapa; nenhum aviso é enviado"}>
+        <Button type="button" size="sm" variant="outline" disabled={ocupado || emManutencao === 0} onClick={() => setPendente({ tipo: "pronto", aptas: emManutencao })}>
+          <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" /> Marcar Pronto{emManutencao > 0 ? ` (${emManutencao})` : ""}
+        </Button>
+      </ComDica>
+      <ComDica dica={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Um WhatsApp por OS, pela integração"}>
+        <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} onClick={() => setPendente({ tipo: "avisar", prontas })}>
+          <MessageCircle className="mr-2 h-4 w-4" aria-hidden="true" /> Avisar pronto{prontas > 0 ? ` (${prontas})` : ""}
+        </Button>
+      </ComDica>
+      <ComDica dica={prontas === 0 ? "Nenhuma das selecionadas está em Pronto" : "Uma mensagem por cliente e destinatário"}>
+        <Button type="button" size="sm" variant="outline" disabled={ocupado || prontas === 0} onClick={() => void abrirAvisosAgrupados()}>
+          <MessagesSquare className="mr-2 h-4 w-4" aria-hidden="true" /> Avisos por cliente
+        </Button>
+      </ComDica>
       <Select value="" onValueChange={(etapa) => setPendente({ tipo: "mover", etapa: etapa as EtapaEmLote, aptas: selecionados.filter((eq) => podeIrPara(eq, etapa as EtapaEmLote)).length })} disabled={ocupado}>
         <SelectTrigger aria-label="Mover as selecionadas para a etapa" className="h-9 w-auto gap-1.5 bg-card text-sm">
           <MoveRight className="h-4 w-4" aria-hidden="true" /> Mover para…
