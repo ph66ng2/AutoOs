@@ -3055,7 +3055,7 @@ pub async fn registrar_empresa(
     )
     .bind(nome)
     .bind(&email)
-    .bind(cnpj.as_deref())
+    .bind(cnpj.as_deref().map(|valor| valor.trim().to_ascii_uppercase()))
     .bind(&senha_hash)
     .fetch_one(&mut *tx)
     .await
