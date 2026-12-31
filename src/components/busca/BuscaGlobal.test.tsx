@@ -44,6 +44,8 @@ describe("BuscaGlobal (Ctrl+K)", () => {
     await user.type(screen.getByRole("combobox"), "sol");
     expect(await screen.findByRole("option", { name: /Zebra ZD220/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("option", { name: /^Gráfica Sol/ })).toBeInTheDocument();
+    // Série em fonte mono, separada do nome do cliente (DS, Tipografia).
+    expect(screen.getByText("ZB123")).toHaveClass("font-mono");
     expect(db.listarEquipamentosPaginados).toHaveBeenCalledWith("sol", undefined, 0);
     await user.keyboard("{Enter}");
     expect(onAbertaChange).toHaveBeenCalledWith(false);

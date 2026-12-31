@@ -367,7 +367,7 @@ export function AnexarNotaDialog({ open, onOpenChange, os, onAnexar, nota, onEdi
                   control={control}
                   name="valor_total"
                   render={({ field }) => (
-                    <ValorDecimalInput id="nf-valor" value={field.value ?? 0} onValueChange={(valor) => field.onChange(valor)} />
+                    <ValorDecimalInput comPrefixo id="nf-valor" value={field.value ?? 0} onValueChange={(valor) => field.onChange(valor)} />
                   )}
                 />
                 {errors.valor_total && <p className="text-sm text-status-bad">{errors.valor_total.message}</p>}

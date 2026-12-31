@@ -1,6 +1,6 @@
 import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { AVATAR_COLORS, AVATAR_SHAPES, type ProfileTheme } from "@/lib/profile-appearance";
+import { AVATAR_COLORS, AVATAR_SHAPES, corDeExibicaoDoAvatar, type ProfileTheme } from "@/lib/profile-appearance";
 import { GeometricAvatar } from "@/components/perfil/GeometricAvatar";
 
 /** Forma não escolhida aparece em cinza. */
@@ -42,7 +42,7 @@ export function AppearancePicker({
                   "flex h-8 w-8 items-center justify-center rounded-full ring-offset-2 ring-offset-background transition-[box-shadow,transform] duration-rapida ease-out active:scale-[0.96] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   selected && "ring-2",
                 )}
-                style={{ backgroundColor: item.hex, ["--tw-ring-color" as string]: item.hex }}
+                style={{ backgroundColor: corDeExibicaoDoAvatar(item.hex), ["--tw-ring-color" as string]: corDeExibicaoDoAvatar(item.hex) }}
               >
                 {selected && <Check className="h-4 w-4 text-white" strokeWidth={3} />}
               </button>
@@ -67,9 +67,9 @@ export function AppearancePicker({
                   "h-10 w-10 overflow-hidden rounded-xl ring-offset-2 ring-offset-background transition-[box-shadow,transform] duration-rapida ease-out active:scale-[0.96] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   selected && "ring-2",
                 )}
-                style={selected ? { ["--tw-ring-color" as string]: color } : undefined}
+                style={selected ? { ["--tw-ring-color" as string]: corDeExibicaoDoAvatar(color) } : undefined}
               >
-                <GeometricAvatar shape={id} color={selected ? color : SHAPE_IDLE_COLOR} className="h-full w-full" />
+                <GeometricAvatar shape={id} color={selected ? corDeExibicaoDoAvatar(color) : SHAPE_IDLE_COLOR} className="h-full w-full" />
               </button>
             );
           })}

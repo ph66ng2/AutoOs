@@ -161,7 +161,7 @@ export function ContatoResponsavelSelector({
               {carregando && <CarregandoSkeleton rotulo="Carregando contatos ativos..."><SkeletonLista itens={3} compacta /></CarregandoSkeleton>}
               {erro && <ErrorAlert variant="error" context="Equipamentos" message={erro} />}
               {!carregando && filtrados.length > 0 && (
-                <div className="max-h-40 overflow-y-auto rounded-md border bg-background">
+                <div className="max-h-40 overflow-y-auto overscroll-contain rounded-md border bg-background pb-1">
                   {filtrados.map((contato) => (
                     <button key={contato.id} type="button" className="w-full border-b px-3 py-2 text-left text-sm last:border-b-0 hover:bg-accent" onClick={() => onChange(contato)}>
                       <span className="font-medium">{contato.nome}</span>

@@ -104,7 +104,9 @@ export const LinhaEquipamento = memo(function LinhaEquipamento({ eq, selecionado
     <TableRow
       data-chave-ao-vivo={eq.id ?? undefined}
       aria-selected={selecionado}
-      className={cn("group cursor-pointer transition-colors duration-lenta aria-selected:bg-primary/5", classeDestaque(destaque))}
+      // Linhas de 56px (DS, Tabela): altura fixa em index.css ([data-linha-56]) e respiro menor nas células.
+      data-linha-56=""
+      className={cn("group cursor-pointer transition-colors duration-lenta aria-selected:bg-primary/5 [&>td]:py-1.5", classeDestaque(destaque))}
       // Shift+clique não seleciona texto da tabela no caminho.
       onMouseDown={(event) => { if (event.shiftKey && !cliqueEmControle(event.target, event.currentTarget)) event.preventDefault(); }}
       onClick={(event) => {
@@ -162,16 +164,18 @@ export const LinhaEquipamento = memo(function LinhaEquipamento({ eq, selecionado
           <span className="block truncate text-sm font-medium">
             {STATUS_LABELS[eq.status as StatusEquipamento] || eq.status}
           </span>
-          <BarraDeEtapas status={eq.status} />
+          {/* Com resposta do cliente, o aviso fica no lugar da barra: a linha não cresce além de 56px. */}
           {eq.status === "AGUARDANDO_APROVACAO" &&
-            (eq.resposta_cliente === "APROVAR" || eq.resposta_cliente === "RECUSAR") && (
-              <div className="inline-flex max-w-full items-center truncate rounded-full border border-status-work/30 bg-status-work-bg px-2 py-0.5 text-xs font-medium text-status-work">
+            (eq.resposta_cliente === "APROVAR" || eq.resposta_cliente === "RECUSAR") ? (
+              <div className="flex max-w-full items-center truncate rounded-full border border-status-work/30 bg-status-work-bg px-2 text-xs font-medium leading-4 text-status-work">
                 Cliente respondeu: {eq.resposta_cliente === "APROVAR" ? "aprovou" : "recusou"} — {
                   eq.resposta_cliente_situacao === "EM_CORRECAO" ? "em prazo de correção"
                     : eq.resposta_cliente_situacao === "PROCESSANDO" ? "aguardando efetivação automática"
                       : eq.resposta_cliente_situacao === "PENDENTE_EQUIPE" ? "efetivação falhou, confira"
                         : "aguardando conferência"}
               </div>
+            ) : (
+              <BarraDeEtapas status={eq.status} />
             )}
         </div>
       </TableCell>

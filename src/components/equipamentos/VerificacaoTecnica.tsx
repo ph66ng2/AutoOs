@@ -456,7 +456,7 @@ export function VerificacaoTecnica({
                   className="pl-8"
                 />
                 {linhaSugestaoAberta === s.id && (
-                  <div className="absolute z-20 mt-1 max-h-44 w-full overflow-auto rounded-md border bg-popover shadow">
+                  <div className="absolute z-20 mt-1 max-h-44 w-full overflow-auto overscroll-contain rounded-md border bg-popover py-1 shadow">
                     {(catalogoServicos
                       .filter((item) =>
                         item.nome.toLowerCase().includes((s.descricao || "").toLowerCase()),

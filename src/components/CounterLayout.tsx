@@ -6,6 +6,7 @@ import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
 import { EscopoAvisoAoSair, useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import { setAppMode, type AppMode } from "@/lib/app-mode";
 import { CarregandoSkeleton, SkeletonPagina } from "@/components/ui/skeleton";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 interface CounterSessionValue { reset: () => void; resetKey: number; }
 const CounterSessionContext = createContext<CounterSessionValue | null>(null);
@@ -50,8 +51,9 @@ export function CounterLayout({ onChangeMode }: { onChangeMode: (mode: AppMode) 
     });
   }
 
-  function changeMode() {
-    const next = window.confirm("Abrir o AutoOS Completo? Use o cabeçalho para voltar ao Modo Balcão.") ? "standard" : "counter";
+  // Confirmação do próprio app (DS, Confirmacao), não a do navegador.
+  const [confirmandoModo, setConfirmandoModo] = useState(false);
+  function aplicarModo(next: AppMode) {
     setAppMode(next);
     onChangeMode(next);
     navigate(next === "counter" ? "/balcao" : "/");
@@ -61,6 +63,19 @@ export function CounterLayout({ onChangeMode }: { onChangeMode: (mode: AppMode) 
     <CounterSessionContext.Provider value={{ reset, resetKey }}>
       <EscopoAvisoAoSair aviso={avisoAoSair}>
       {avisoAoSair.dialogo}
+      <ConfirmDialog
+        open={confirmandoModo}
+        onOpenChange={setConfirmandoModo}
+        title="Abrir o AutoOS completo?"
+        description="Todas as telas ficam disponíveis neste computador. Para voltar ao Balcão, use o ícone no pé do menu ou Ctrl+K."
+        confirmLabel="Abrir modo completo"
+        cancelLabel="Continuar no Balcão"
+        onConfirm={() => {
+          setConfirmandoModo(false);
+          aplicarModo("standard");
+        }}
+        onCancel={() => aplicarModo("counter")}
+      />
       <div className="min-h-screen bg-background text-foreground">
         <header className="sticky top-0 z-30 flex min-h-[72px] flex-wrap items-center gap-3 border-b bg-card px-4 py-3 lg:px-8">
           <button type="button" onClick={() => avisoAoSair.sairComAviso(reset)} aria-label="Início do balcão" className="flex min-h-12 items-center gap-3 rounded-xl pr-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -75,7 +90,7 @@ export function CounterLayout({ onChangeMode }: { onChangeMode: (mode: AppMode) 
               <span aria-hidden="true" className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-secondary text-xs font-bold">{iniciais(status?.active_profile_name)}</span>
               {status?.active_profile_name || "Perfil"}
             </Button>
-            <Button variant="outline" className="min-h-12 text-base" onClick={() => avisoAoSair.sairComAviso(changeMode)}>Modo completo</Button>
+            <Button variant="outline" className="min-h-12 text-base" onClick={() => avisoAoSair.sairComAviso(() => setConfirmandoModo(true))}>Modo completo</Button>
             {status?.unlocked && <Button variant="outline" size="icon" className="h-12 w-12" aria-label="Bloquear acesso" onClick={() => void lockSensitiveAccess()}><Lock /></Button>}
           </div>
         </header>

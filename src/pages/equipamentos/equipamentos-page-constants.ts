@@ -94,6 +94,16 @@ export const FILTRO_STATUS_PRINCIPAIS = OPCOES_FILTRO_STATUS
   .map((opcao) => ({ ...opcao, titulo: opcao.label, label: ROTULO_PILULA[opcao.value] ?? opcao.label }));
 export const FILTRO_STATUS_OUTROS = OPCOES_FILTRO_STATUS.filter((opcao) => STATUS_FILTRO_OUTROS.has(opcao.value));
 
+/**
+ * Pílulas rápidas ao lado do menu (DS, FiltroDeStatus: chips com contagem). Só as etapas que a
+ * bancada mais procura; o menu continua com os 12 status agrupados e a combinação de vários.
+ */
+export const FILTRO_STATUS_RAPIDOS: Array<{ value: string; label: string }> = [
+  { value: "TODOS", label: "Todos" },
+  ...(["RECEBIDO", "AGUARDANDO_APROVACAO", "EM_MANUTENCAO", "PRONTO"] as StatusEquipamento[])
+    .map((value) => ({ value, label: STATUS_LABELS[value] })),
+];
+
 /** Todos os 12 status no menu único, na ordem do atendimento (entrada → orçamento → bancada → saída). */
 const GRUPOS_STATUS: Array<{ titulo: string; status: StatusEquipamento[] }> = [
   { titulo: "Entrada e orçamento", status: ["RECEBIDO", "EM_VERIFICACAO", "VERIFICADO", "AGUARDANDO_APROVACAO"] },

@@ -3,6 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { useFundoEmpilhado } from "@/lib/camadas-modais"
 
 const Dialog = DialogPrimitive.Root
 
@@ -15,16 +16,22 @@ const DialogClose = DialogPrimitive.Close
 const DialogOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
->(({ className, ...props }, ref) => (
-  <DialogPrimitive.Overlay
-    ref={ref}
-    className={cn(
-      "fixed inset-0 z-50 bg-black/55 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-rapida data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
-      className
-    )}
-    {...props}
-  />
-))
+>(({ className, ...props }, ref) => {
+  // Modal aberto por cima de outro: o fundo de baixo já escurece a tela, este fica transparente.
+  const empilhado = useFundoEmpilhado()
+  return (
+    <DialogPrimitive.Overlay
+      ref={ref}
+      data-empilhado={empilhado || undefined}
+      className={cn(
+        "fixed inset-0 z-50 bg-black/55 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-rapida data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+        empilhado && "bg-transparent",
+        className
+      )}
+      {...props}
+    />
+  )
+})
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 
 function dentroDeAviso(target: EventTarget | null) {

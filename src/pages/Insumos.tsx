@@ -33,6 +33,8 @@ import {
   Edit,
   Trash2,
   RefreshCw,
+  ArrowDownToLine,
+  ArrowUpFromLine,
 } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -512,42 +514,24 @@ export default function Insumos() {
                         </TableCell>
                         <TableCell className="max-w-[16rem] text-sm text-muted-foreground">{ultima ?? "—"}</TableCell>
                         <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-9 bg-acc-soft font-semibold text-acc-soft-foreground hover:bg-acc-soft/70 hover:text-acc-soft-foreground"
-                              aria-label={`Registrar entrada de ${p.nome}`}
-                              onClick={() => void abrirMovimentacao(p, "ENTRADA")}
-                            >
-                              + Entrada
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-9 font-semibold"
-                              aria-label={`Registrar saída de ${p.nome}`}
-                              onClick={() => void abrirMovimentacao(p, "SAIDA")}
-                            >
-                              − Saída
-                            </Button>
-                            <ActionPriorityRow
-                              acaoDaLinha
-                              semPrincipal
-                              menuTitulo={p.nome}
-                              primary={{ id: `editar-${p.id}`, label: "Editar", onClick: () => void abrirEditar(p) }}
-                              overflow={[
-                                { id: `editar-menu-${p.id}`, label: "Editar", icon: <Edit className="h-4 w-4" />, onClick: () => void abrirEditar(p) },
-                                {
-                                  id: `excluir-${p.id}`,
-                                  label: "Excluir",
-                                  icon: <Trash2 className="h-4 w-4" />,
-                                  className: "text-destructive",
-                                  onClick: () => void solicitarExclusao(p),
-                                },
-                              ]}
-                            />
-                          </div>
+                          {/* Uma ação de largura fixa (DS, AcaoDaLinha); o tipo se escolhe no diálogo e a saída direta fica no ⋯. */}
+                          <ActionPriorityRow
+                            acaoDaLinha
+                            menuTitulo={p.nome}
+                            primary={{ id: `movimentar-${p.id}`, label: "Movimentar estoque", onClick: () => void abrirMovimentacao(p, "ENTRADA") }}
+                            overflow={[
+                              { id: `entrada-${p.id}`, label: "Registrar entrada", icon: <ArrowDownToLine className="h-4 w-4" />, onClick: () => void abrirMovimentacao(p, "ENTRADA") },
+                              { id: `saida-${p.id}`, label: "Registrar saída", icon: <ArrowUpFromLine className="h-4 w-4" />, onClick: () => void abrirMovimentacao(p, "SAIDA") },
+                              { id: `editar-menu-${p.id}`, label: "Editar", icon: <Edit className="h-4 w-4" />, onClick: () => void abrirEditar(p) },
+                              {
+                                id: `excluir-${p.id}`,
+                                label: "Excluir",
+                                icon: <Trash2 className="h-4 w-4" />,
+                                className: "text-destructive",
+                                onClick: () => void solicitarExclusao(p),
+                              },
+                            ]}
+                          />
                         </TableCell>
                       </TableRow>
                     );

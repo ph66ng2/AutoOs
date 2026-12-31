@@ -109,3 +109,27 @@ describe("ValorDecimalInput", () => {
     expect(onValidityChange).toHaveBeenLastCalledWith(false);
   });
 });
+
+describe("ValorDecimalInput com prefixo", () => {
+  it("mostra R$ fixo fora do texto digitado", async () => {
+    const onValueChange = vi.fn();
+    const user = userEvent.setup();
+    render(<ValorDecimalInput comPrefixo aria-label="Valor" value={0} onValueChange={onValueChange} />);
+    const campo = screen.getByLabelText("Valor") as HTMLInputElement;
+    expect(screen.getByText("R$")).toHaveAttribute("aria-hidden", "true");
+    expect(campo).toHaveClass("pl-9");
+    await user.clear(campo);
+    await user.type(campo, "12,50");
+    expect(campo.value).toBe("12,50");
+    expect(onValueChange).toHaveBeenLastCalledWith(12.5);
+  });
+
+  it("campo inválido fica marcado com aria-invalid (borda de erro)", async () => {
+    const user = userEvent.setup();
+    render(<ValorDecimalInput comPrefixo required aria-label="Valor" value={1} onValueChange={vi.fn()} />);
+    const campo = screen.getByLabelText("Valor");
+    await user.clear(campo);
+    expect(campo).toHaveAttribute("aria-invalid", "true");
+    expect(campo.className).toContain("aria-[invalid=true]:border-destructive");
+  });
+});

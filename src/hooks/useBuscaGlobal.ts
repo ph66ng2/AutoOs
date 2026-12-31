@@ -8,6 +8,8 @@ export interface ResultadoBusca {
   chave: string;
   grupo: GrupoResultado;
   titulo: string;
+  /** Série, patrimônio ou código: aparece em fonte mono antes do detalhe. */
+  codigo?: string;
   detalhe?: string;
   /** Rota e estado de navegação ao escolher. */
   destino: { path: string; state?: Record<string, unknown> };
@@ -72,7 +74,8 @@ export function useBuscaGlobal(termo: string, telas: TelaBuscavel[]) {
             chave: `eq:${eq.id}`,
             grupo: "Equipamentos",
             titulo: `${eq.marca} ${eq.modelo}`.trim(),
-            detalhe: [eq.serial_number, eq.cliente_nome, status].filter(Boolean).join(" · "),
+            codigo: eq.serial_number || undefined,
+            detalhe: [eq.cliente_nome, status].filter(Boolean).join(" · ") || undefined,
             destino: { path: `/equipamentos/${eq.id}` },
           });
         }
@@ -92,7 +95,8 @@ export function useBuscaGlobal(termo: string, telas: TelaBuscavel[]) {
             chave: `prod:${produto.id}`,
             grupo: "Insumos",
             titulo: produto.nome,
-            detalhe: [produto.codigo, produto.categoria].filter(Boolean).join(" · "),
+            codigo: produto.codigo || undefined,
+            detalhe: produto.categoria || undefined,
             destino: { path: "/insumos", state: { busca: produto.nome } },
           });
         }

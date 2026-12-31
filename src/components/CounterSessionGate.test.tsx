@@ -58,14 +58,14 @@ vi.mock("@/hooks/useSensitiveAccess", () => ({
   },
 }));
 
-function renderBalcao() {
+function renderBalcao(onChangeMode = vi.fn()) {
   return render(
     <MemoryRouter initialEntries={["/balcao"]}>
       <Routes>
         <Route
           element={(
             <CounterSessionGate>
-              <CounterLayout onChangeMode={vi.fn()} />
+              <CounterLayout onChangeMode={onChangeMode} />
             </CounterSessionGate>
           )}
         >
@@ -129,5 +129,39 @@ describe("cadeado do Modo Balcão", () => {
 
     expect(await screen.findByText("Atendimento do balcão")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Desbloquear" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Modo completo a partir do Balcão", () => {
+  beforeEach(() => {
+    access.reset();
+    localStorage.clear();
+  });
+
+  it("pergunta no diálogo do app (não no do navegador) e só troca ao confirmar", async () => {
+    const user = userEvent.setup();
+    const confirmNativo = vi.spyOn(window, "confirm");
+    const onChangeMode = vi.fn();
+    renderBalcao(onChangeMode);
+
+    await user.click(screen.getByRole("button", { name: "Modo completo" }));
+    expect(await screen.findByRole("alertdialog", { name: "Abrir o AutoOS completo?" })).toBeInTheDocument();
+    expect(confirmNativo).not.toHaveBeenCalled();
+    expect(onChangeMode).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Abrir modo completo" }));
+    expect(onChangeMode).toHaveBeenCalledWith("standard");
+    confirmNativo.mockRestore();
+  });
+
+  it("Continuar no Balcão mantém o modo balcão", async () => {
+    const user = userEvent.setup();
+    const onChangeMode = vi.fn();
+    renderBalcao(onChangeMode);
+
+    await user.click(screen.getByRole("button", { name: "Modo completo" }));
+    await user.click(await screen.findByRole("button", { name: "Continuar no Balcão" }));
+    expect(onChangeMode).toHaveBeenCalledWith("counter");
+    expect(screen.getByText("Atendimento do balcão")).toBeInTheDocument();
   });
 });

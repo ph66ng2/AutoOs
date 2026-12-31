@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { AVATAR_SHAPES, isAvatarShape } from "@/lib/profile-appearance";
+import { AVATAR_SHAPES, corDeExibicaoDoAvatar, isAvatarShape } from "@/lib/profile-appearance";
 import { GeometricAvatar } from "@/components/perfil/GeometricAvatar";
 
 const SIZES = {
@@ -35,7 +35,7 @@ export function ProfileAvatar({
   const shape = isAvatarShape(icon) ? icon : AVATAR_SHAPES[0].id;
   return (
     <span aria-hidden="true" className={cn("inline-flex shrink-0 overflow-hidden", sizing.box, className)}>
-      <GeometricAvatar shape={shape} color={color} className="h-full w-full" />
+      <GeometricAvatar shape={shape} color={corDeExibicaoDoAvatar(color)} className="h-full w-full" />
     </span>
   );
 }

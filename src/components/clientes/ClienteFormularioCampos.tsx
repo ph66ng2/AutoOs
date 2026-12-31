@@ -176,6 +176,7 @@ export function ClienteFormularioCampos({
           <div className="flex-1 space-y-1">
             <Input
               id="cliente-documento"
+              aria-invalid={Boolean(form.formState.errors.documento) || undefined}
               value={form.watch("documento")}
               onChange={(e) => {
                 const formatted = formatarDocumento(e.target.value);
@@ -244,7 +245,7 @@ export function ClienteFormularioCampos({
       {tipoPessoa === "PF" && (
         <div className="space-y-2 p-4 rounded-lg border border-status-work/30 bg-status-work-bg/50">
           <Label>Nome Completo *</Label>
-          <Input {...form.register("nome")} placeholder="Nome completo do cliente" />
+          <Input {...form.register("nome")} aria-invalid={Boolean(form.formState.errors.nome) || undefined} placeholder="Nome completo do cliente" />
             <FormValidationError message={form.formState.errors.nome?.message} />
         </div>
       )}
@@ -253,7 +254,7 @@ export function ClienteFormularioCampos({
         <div className="space-y-4 p-4 rounded-lg border border-status-work/30 bg-status-work-bg/50">
           <div className="space-y-2">
             <Label>Razão Social *</Label>
-            <Input {...form.register("razao_social")} placeholder="Razão Social da empresa" />
+            <Input {...form.register("razao_social")} aria-invalid={Boolean(form.formState.errors.razao_social) || undefined} placeholder="Razão Social da empresa" />
               <FormValidationError message={form.formState.errors.razao_social?.message} />
           </div>
           <div className="grid grid-cols-2 gap-4">
@@ -277,6 +278,7 @@ export function ClienteFormularioCampos({
           <div className="space-y-2">
             <Label>Telefone</Label>
             <Input
+              aria-invalid={Boolean(form.formState.errors.telefone) || undefined}
               value={form.watch("telefone")}
               onChange={(e) => {
                 const formatted = formatarTelefone(e.target.value);
@@ -302,7 +304,7 @@ export function ClienteFormularioCampos({
         </div>
         <div className="space-y-2">
           <Label>Email</Label>
-          <Input {...form.register("email")} placeholder="email@exemplo.com" type="email" />
+          <Input {...form.register("email")} aria-invalid={Boolean(form.formState.errors.email) || undefined} placeholder="email@exemplo.com" type="email" />
             <FormValidationError message={form.formState.errors.email?.message} />
         </div>
       </div>
@@ -322,6 +324,7 @@ export function ClienteFormularioCampos({
               <Label htmlFor="cliente-contato-nome">Nome do contato *</Label>
               <Input
                 id="cliente-contato-nome"
+              aria-invalid={Boolean(form.formState.errors.contato_nome) || undefined}
                 {...form.register("contato_nome")}
                 placeholder="Nome de quem recebe o orçamento"
               />
@@ -331,6 +334,7 @@ export function ClienteFormularioCampos({
               <Label htmlFor="cliente-contato-telefone">Celular do contato *</Label>
               <Input
                 id="cliente-contato-telefone"
+              aria-invalid={Boolean(form.formState.errors.contato_telefone) || undefined}
                 value={form.watch("contato_telefone") || ""}
                 onChange={(e) => {
                   const formatted = formatarTelefone(e.target.value);
@@ -346,6 +350,7 @@ export function ClienteFormularioCampos({
             <Label htmlFor="cliente-contato-email">E-mail do contato</Label>
             <Input
               id="cliente-contato-email"
+              aria-invalid={Boolean(form.formState.errors.contato_email) || undefined}
               {...form.register("contato_email")}
               placeholder="contato@empresa.com"
               type="email"

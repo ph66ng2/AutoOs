@@ -4,6 +4,8 @@ import { RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { PilulaFiltro } from "@/components/equipamentos/FiltroDeStatus";
+import { EstadoVazio } from "@/components/ui/estado-vazio";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { EstadoSessao, ErroDaLista, Marcacoes } from "@/components/portaria/Etiquetas";
@@ -63,37 +65,38 @@ export function PortariaSessoes() {
             placeholder="Protocolo, empresa, contato, CNPJ ou telefone"
             value={busca}
             onChange={(evento) => setBusca(evento.target.value)}
-            className="h-11 border-transparent bg-muted pl-10"
+            className="h-11 bg-muted pl-10"
           />
         </div>
-        <Button variant="outline" size="sm" className="h-11" onClick={() => void recarregar()} aria-label="Recarregar atendimentos">
+        <Button variant="outline" size="sm" className="h-11" onClick={() => void recarregar()} aria-label="Atualizar atendimentos">
           <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          Atualizar
         </Button>
       </div>
 
       <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar por estado">
+        {/* Mesmo chip de Clientes e Vendas; sem número porque a portaria não conta por estado. */}
         {FILTROS_ESTADO.map((filtro) => (
-          <button
+          <PilulaFiltro
             key={filtro.rotulo}
-            type="button"
-            aria-pressed={estado === (filtro.valor ?? "")}
+            ligado={estado === (filtro.valor ?? "")}
+            rotulo={filtro.rotulo}
             onClick={() => setEstado(filtro.valor ?? "")}
-            className={cn(
-              "rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
-              estado === (filtro.valor ?? "") ? "border-transparent bg-acc-soft text-acc-soft-foreground" : "border-border text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {filtro.rotulo}
-          </button>
+          />
         ))}
       </div>
 
       {error ? (
         <ErroDaLista titulo="Não foi possível carregar os atendimentos" erro={error} onTentar={() => void recarregar()} />
       ) : !loading && sessoes.length === 0 ? (
-        <p className="py-10 text-center text-sm text-muted-foreground">
-          {buscaAplicada.trim() || estado ? "Nenhum atendimento com esse filtro." : "Nenhum atendimento registrado ainda."}
-        </p>
+        <EstadoVazio
+          className="py-10"
+          titulo="Nenhum atendimento registrado ainda."
+          filtrado={Boolean(buscaAplicada.trim() || estado)}
+          tituloFiltrado="Nenhum atendimento com esse filtro."
+          rotuloLimpar={busca.trim() && !estado ? "Limpar busca" : "Limpar filtros"}
+          onLimpar={() => { setBusca(""); setBuscaAplicada(""); setEstado(""); }}
+        />
       ) : (
         <div className="overflow-x-auto">
           <Table>

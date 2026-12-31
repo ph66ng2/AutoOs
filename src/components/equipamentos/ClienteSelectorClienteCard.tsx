@@ -102,11 +102,11 @@ export function ClienteSelectorClienteCard({
               <Printer className="h-3 w-3" />
               {equipamentosCliente.length} equipamento(s) anterior(es)
             </p>
-            <div className="space-y-1 max-h-32 overflow-y-auto">
+            <div className="space-y-1 max-h-32 overflow-y-auto overscroll-contain pb-1">
               {equipamentosCliente.map((eq) => (
                 <button key={eq.id} type="button" onClick={() => onEquipamentoSelecionado ? onEquipamentoSelecionado(eq) : navigate(location.pathname.startsWith("/balcao") ? "/balcao" : "/equipamentos", { state: location.pathname.startsWith("/balcao") ? { counterEquipmentId: eq.id } : { equipamentoId: eq.id } })} className="flex w-full items-center justify-between rounded border bg-card/50 p-2 text-left text-xs hover:border-primary hover:bg-acc-soft">
                   <span className="font-medium">{eq.marca} {eq.modelo} <span className="font-mono text-muted-foreground">• SN …{eq.serial_number.slice(-4)}</span></span>
-                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium ${
+                  <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
                     (eq.status === "ENTREGUE" || eq.status === "PRONTO") ? "bg-status-ok-bg text-status-ok" :
                     eq.status === "EM_MANUTENCAO" ? "bg-status-work-bg text-status-work" :
                     "bg-muted text-foreground"

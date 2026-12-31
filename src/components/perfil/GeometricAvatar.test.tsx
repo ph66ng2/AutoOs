@@ -4,7 +4,7 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { GEOMETRIC_SHAPES } from "@/components/perfil/GeometricAvatar";
 import { ProfileAvatar } from "@/components/perfil/ProfileAvatar";
-import { AVATAR_SHAPES, profileAppearance } from "@/lib/profile-appearance";
+import { AVATAR_SHAPES, corDeExibicaoDoAvatar, profileAppearance } from "@/lib/profile-appearance";
 
 describe("avatares geométricos", () => {
   it("cada forma da lista tem desenho, e vice-versa", () => {
@@ -30,7 +30,8 @@ describe("avatares geométricos", () => {
     const { container } = render(<ProfileAvatar icon="shape-orb" color="#2563EB" size="lg" />);
     const svg = container.querySelector("svg");
     expect(svg).not.toBeNull();
-    expect(svg).toHaveStyle({ color: "#2563EB" });
+    // Na tela, o matiz escolhido com saturação e luminosidade do DS (corDeExibicaoDoAvatar).
+    expect(svg).toHaveStyle({ color: corDeExibicaoDoAvatar("#2563EB") });
     expect(svg?.querySelector("circle")).not.toBeNull();
   });
 

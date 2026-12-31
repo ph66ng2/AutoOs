@@ -50,12 +50,14 @@ export function PaginationControls({
               </button>
             </li>
           ) : (
+            // Salto entre páginas (ex.: 5 … 13): reticências visíveis, lidas como "páginas omitidas".
             <li
               key={item}
-              className="flex h-11 w-5 items-center justify-center text-xs text-muted-foreground md:h-8"
-              aria-hidden="true"
+              data-reticencias=""
+              className="flex h-11 min-w-6 items-center justify-center text-[15px] font-semibold leading-none text-muted-foreground md:h-8"
             >
-              …
+              <span aria-hidden="true">…</span>
+              <span className="sr-only">páginas omitidas</span>
             </li>
           ),
         )}
