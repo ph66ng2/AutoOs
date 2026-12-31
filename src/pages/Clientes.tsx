@@ -147,11 +147,14 @@ export default function Clientes() {
   useDeslizeDaLista(listaAoVivoRef, destaquesAoVivo);
   const clientesRef = useRef(clientes);
   clientesRef.current = clientes;
-  const { data: contagem, recarregar: recarregarContagem } = useContagemClientes(busca || undefined);
+  const { data: contagem, buscaDosDados, recarregar: recarregarContagem } = useContagemClientes(busca || undefined);
+  // Total sem busca: só a contagem de um pedido sem busca entra aqui. Ao limpar a busca, a do
+  // pedido anterior (filtrada) ainda está em `contagem` até a nova chegar.
+  const contagemSemBusca = contagem && !buscaDosDados ? contagem : null;
   const [contagemGeral, setContagemGeral] = useState<typeof contagem>(null);
   useEffect(() => {
-    if (!busca && contagem) setContagemGeral(contagem);
-  }, [busca, contagem]);
+    if (contagemSemBusca) setContagemGeral(contagemSemBusca);
+  }, [contagemSemBusca]);
   const { data: resumo, recarregar: recarregarResumo } = useResumoCliente(contatosExpandido);
   // Em tela larga o painel cabe ao lado: abre o primeiro cliente, como no desenho. Sem como
   // medir a tela, não abre sozinho; se a pessoa fechar o painel, ele não reabre.
@@ -577,7 +580,7 @@ export default function Clientes() {
   const clienteAberto = clientesExibidos.find((c) => c.id === contatosExpandido) ?? null;
   const cadastrados = (n: number) => `${n} ${n === 1 ? "cadastrado" : "cadastrados"}`;
   // Subtítulo com o total real: a contagem acompanha a busca, então guarda a última sem busca.
-  const resumoGeral = busca ? contagemGeral : contagem;
+  const resumoGeral = busca ? contagemGeral : contagemSemBusca ?? contagemGeral;
   const descricaoClientes = resumoGeral
     ? `${cadastrados(resumoGeral.todos)} · ${resumoGeral.comOsAberta} com OS aberta`
     : busca && contagem

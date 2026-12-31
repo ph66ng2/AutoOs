@@ -6,7 +6,21 @@ import { useModalAbriuPorCima } from "@/lib/camadas-modais"
 
 const TooltipProvider = TooltipPrimitive.Provider
 
-const Tooltip = TooltipPrimitive.Root
+// Se a dica está aberta agora: a base dos modais é medida quando ela abre (ver useModalAbriuPorCima).
+const DicaAberta = React.createContext<boolean | null>(null)
+
+function Tooltip({ open, defaultOpen, onOpenChange, ...props }: React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Root>) {
+  const [abertaInterna, setAbertaInterna] = React.useState(defaultOpen ?? false)
+  const aoMudar = React.useCallback((aberta: boolean) => {
+    setAbertaInterna(aberta)
+    onOpenChange?.(aberta)
+  }, [onOpenChange])
+  return (
+    <DicaAberta.Provider value={open ?? abertaInterna}>
+      <TooltipPrimitive.Root open={open} defaultOpen={defaultOpen} onOpenChange={aoMudar} {...props} />
+    </DicaAberta.Provider>
+  )
+}
 
 const TooltipTrigger = TooltipPrimitive.Trigger
 
@@ -15,7 +29,7 @@ const TooltipContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Content>
 >(({ className, sideOffset = 4, ...props }, ref) => {
   // Dica da tela de trás não vaza por cima de um modal que abriu depois dela.
-  const modalPorCima = useModalAbriuPorCima()
+  const modalPorCima = useModalAbriuPorCima(React.useContext(DicaAberta) ?? true)
   return (
   <TooltipPrimitive.Content
     ref={ref}

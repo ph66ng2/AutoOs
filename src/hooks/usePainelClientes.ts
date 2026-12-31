@@ -6,7 +6,9 @@ import type { ContagemClientes, ResumoCliente } from "@/types";
 
 /** Contagem dos filtros da lista de clientes (com a busca aplicada). */
 export function useContagemClientes(busca?: string) {
-  const [data, setData] = useState<ContagemClientes | null>(null);
+  // A contagem guarda a busca do pedido que a trouxe: durante a troca de busca o `data` ainda é o
+  // da busca anterior, e quem precisa do total sem busca confere `buscaDosDados`.
+  const [estado, setEstado] = useState<{ data: ContagemClientes | null; busca?: string }>({ data: null });
   const pedido = useRef(0);
   const cargaVisivelPendente = useRef(false);
   // Mudança chegou durante a carga visível: o SELECT dela pode ter rodado antes do COMMIT remoto.
@@ -24,11 +26,11 @@ export function useContagemClientes(busca?: string) {
     if (!segundoPlano) cargaVisivelPendente.current = true;
     try {
       const contagem = await db.contarClientesPorFiltro(minhaBusca, segundoPlano);
-      if (meu === pedido.current && minhaBusca === buscaAtual.current) setData(contagem);
+      if (meu === pedido.current && minhaBusca === buscaAtual.current) setEstado({ data: contagem, busca: minhaBusca });
     } catch (err) {
       if (meu !== pedido.current || minhaBusca !== buscaAtual.current) return;
       console.error("Erro ao contar clientes:", err);
-      setData(null);
+      setEstado({ data: null, busca: minhaBusca });
     } finally {
       if (meu === pedido.current && minhaBusca === buscaAtual.current) {
         cargaVisivelPendente.current = false;
@@ -50,7 +52,7 @@ export function useContagemClientes(busca?: string) {
   }, [busca, carregar]);
   // "Portal ativo" depende de cliente_contatos (acesso, senha, ativo).
   useAtualizacaoAoVivo(["clientes", "equipamentos", "cliente_contatos"], () => { void carregar(true); });
-  return { data, recarregar: carregar };
+  return { data: estado.data, buscaDosDados: estado.busca, recarregar: carregar };
 }
 
 /** Números do painel do cliente aberto; descarta a resposta de um cliente que já foi trocado. */

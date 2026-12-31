@@ -73,4 +73,47 @@ describe("camadas de modal", () => {
     });
     expect(dica()).toHaveAttribute("hidden");
   });
+
+  function ModalComDica({ aberto, dicaAberta }: { aberto: boolean; dicaAberta: boolean }) {
+    return (
+      <Dialog open={aberto}>
+        <DialogContent>
+          <DialogTitle>Novo cliente</DialogTitle>
+          <DialogDescription>Novo cliente</DialogDescription>
+          <TooltipProvider>
+            <Tooltip open={dicaAberta}>
+              <TooltipTrigger>Buscar</TooltipTrigger>
+              <TooltipContent>Buscar dados do CNPJ</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  const dicaDoModal = () =>
+    screen.getAllByText("Buscar dados do CNPJ")[0].closest("[data-side], [data-state]") as HTMLElement;
+
+  it("dica do próprio modal aparece quando aberta depois que o modal abriu", () => {
+    const { rerender } = render(<ModalComDica aberto={false} dicaAberta={false} />);
+    rerender(<ModalComDica aberto dicaAberta={false} />);
+    expect(fundosDeModalAbertos()).toBe(1);
+    act(() => {
+      rerender(<ModalComDica aberto dicaAberta />);
+    });
+    expect(dicaDoModal()).not.toHaveAttribute("hidden");
+  });
+
+  it("dica do próprio modal aberta junto com ele não fica escondida", () => {
+    render(<ModalComDica aberto dicaAberta />);
+    expect(dicaDoModal()).not.toHaveAttribute("hidden");
+  });
+
+  it("dica de um modal some quando outro modal abre por cima dele", () => {
+    const { rerender } = render(<><ModalComDica aberto dicaAberta /><Modal titulo="Confirmar" aberto={false} /></>);
+    expect(dicaDoModal()).not.toHaveAttribute("hidden");
+    act(() => {
+      rerender(<><ModalComDica aberto dicaAberta /><Modal titulo="Confirmar" aberto /></>);
+    });
+    expect(dicaDoModal()).toHaveAttribute("hidden");
+  });
 });

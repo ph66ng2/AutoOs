@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 /**
  * Pilha dos fundos escuros de modal abertos (Dialog e AlertDialog). Serve para duas coisas:
@@ -66,11 +66,18 @@ export function useFundoEmpilhado(): boolean {
 }
 
 /**
- * Para dicas (tooltips): `true` quando um modal abriu depois que a dica apareceu, ou seja, a
+ * Para dicas (tooltips): `true` quando um modal abriu por cima depois que a dica abriu, ou seja, a
  * dica é da tela de trás e não deve vazar por cima do modal.
+ *
+ * A base é medida quando a dica abre (não quando o componente monta) e num efeito de layout: a
+ * dica de dentro de um modal monta junto com o fundo dele, e o fundo vem antes na árvore, então
+ * já está na pilha quando a base é lida. Assim a dica do próprio modal continua aparecendo.
  */
-export function useModalAbriuPorCima(): boolean {
+export function useModalAbriuPorCima(aberta = true): boolean {
   const total = useSyncExternalStore(assinar, quantos, () => 0);
-  const naMontagem = useRef(total);
-  return total > naMontagem.current;
+  const [base, setBase] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    setBase(aberta ? quantos() : null);
+  }, [aberta]);
+  return aberta && base !== null && total > base;
 }

@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from "react-router-dom";
 import { CounterSessionGate } from "@/components/CounterSessionGate";
 import { CounterLayout } from "@/components/CounterLayout";
+import { useAvisoAoSair } from "@/hooks/useAvisoAoSair";
+import { getAppMode } from "@/lib/app-mode";
 
 const access = vi.hoisted(() => {
   const listeners = new Set<() => void>();
@@ -163,5 +165,65 @@ describe("Modo completo a partir do Balcão", () => {
     await user.click(await screen.findByRole("button", { name: "Continuar no Balcão" }));
     expect(onChangeMode).toHaveBeenCalledWith("counter");
     expect(screen.getByText("Atendimento do balcão")).toBeInTheDocument();
+  });
+
+  function EntradaPelaMetade() {
+    useAvisoAoSair(true);
+    return <div>Entrada pela metade</div>;
+  }
+
+  function renderBalcaoComEntrada(onChangeMode = vi.fn()) {
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <CounterSessionGate>
+              <CounterLayout onChangeMode={onChangeMode} />
+            </CounterSessionGate>
+          ),
+          children: [{ path: "/balcao", element: <EntradaPelaMetade /> }],
+        },
+        { path: "/", element: <div>Tela completa</div> },
+      ],
+      { initialEntries: ["/balcao"] },
+    );
+    render(<RouterProvider router={router} />);
+    return router;
+  }
+
+  it("com entrada não salva, pergunta o modo primeiro e só troca (e navega) depois de Sair sem salvar", async () => {
+    const user = userEvent.setup();
+    const onChangeMode = vi.fn();
+    const router = renderBalcaoComEntrada(onChangeMode);
+
+    await user.click(screen.getByRole("button", { name: "Modo completo" }));
+    expect(await screen.findByRole("alertdialog", { name: "Abrir o AutoOS completo?" })).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog", { name: "Sair sem salvar?" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Abrir modo completo" }));
+    expect(await screen.findByRole("alertdialog", { name: "Sair sem salvar?" })).toBeInTheDocument();
+    expect(onChangeMode).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Sair sem salvar" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(onChangeMode).toHaveBeenCalledWith("standard");
+    expect(getAppMode()).toBe("standard");
+    expect(screen.queryByRole("alertdialog", { name: "Sair sem salvar?" })).not.toBeInTheDocument();
+    expect(screen.getByText("Tela completa")).toBeInTheDocument();
+  });
+
+  it("com entrada não salva, Continuar editando no aviso não troca o modo", async () => {
+    const user = userEvent.setup();
+    const onChangeMode = vi.fn();
+    const router = renderBalcaoComEntrada(onChangeMode);
+
+    await user.click(screen.getByRole("button", { name: "Modo completo" }));
+    await user.click(await screen.findByRole("button", { name: "Abrir modo completo" }));
+    await user.click(await screen.findByRole("button", { name: "Continuar editando" }));
+
+    expect(onChangeMode).not.toHaveBeenCalled();
+    expect(getAppMode()).not.toBe("standard");
+    expect(router.state.location.pathname).toBe("/balcao");
+    expect(screen.getByText("Entrada pela metade")).toBeInTheDocument();
   });
 });

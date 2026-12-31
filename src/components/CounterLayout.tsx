@@ -51,7 +51,9 @@ export function CounterLayout({ onChangeMode }: { onChangeMode: (mode: AppMode) 
     });
   }
 
-  // Confirmação do próprio app (DS, Confirmacao), não a do navegador.
+  // Confirmação do próprio app (DS, Confirmacao), não a do navegador. Ela vem primeiro; o aviso
+  // de entrada não salva envolve a troca de fato, para a liberação da navegação valer para o
+  // navigate da troca (a liberação expira logo, e o diálogo de modo espera a resposta).
   const [confirmandoModo, setConfirmandoModo] = useState(false);
   function aplicarModo(next: AppMode) {
     setAppMode(next);
@@ -72,7 +74,7 @@ export function CounterLayout({ onChangeMode }: { onChangeMode: (mode: AppMode) 
         cancelLabel="Continuar no Balcão"
         onConfirm={() => {
           setConfirmandoModo(false);
-          aplicarModo("standard");
+          avisoAoSair.sairComAviso(() => aplicarModo("standard"));
         }}
         onCancel={() => aplicarModo("counter")}
       />
@@ -90,7 +92,7 @@ export function CounterLayout({ onChangeMode }: { onChangeMode: (mode: AppMode) 
               <span aria-hidden="true" className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-secondary text-xs font-bold">{iniciais(status?.active_profile_name)}</span>
               {status?.active_profile_name || "Perfil"}
             </Button>
-            <Button variant="outline" className="min-h-12 text-base" onClick={() => avisoAoSair.sairComAviso(() => setConfirmandoModo(true))}>Modo completo</Button>
+            <Button variant="outline" className="min-h-12 text-base" onClick={() => setConfirmandoModo(true)}>Modo completo</Button>
             {status?.unlocked && <Button variant="outline" size="icon" className="h-12 w-12" aria-label="Bloquear acesso" onClick={() => void lockSensitiveAccess()}><Lock /></Button>}
           </div>
         </header>
