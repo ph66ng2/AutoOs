@@ -78,8 +78,8 @@ fallback. Na web, a versão vem de `package.json` e a persistência usa localSto
 O registro acontece na primeira apresentação, sem depender de clicar em “Começar a
 usar”: fechar o aplicativo com o card aberto também conta como visto. O antigo código
 só gravava ao dispensar, e engolia falhas do localStorage. Não foi encontrada limpeza
-da chave no código de produção. `SessionPinGate` substitui o `BrowserRouter` e pode
-desmontar o card; o splash do #181 só adia sua abertura. Essas são causas possíveis
+da chave no código de produção. `SessionPinGate` (removido na 0.7.2, com a tela de login
+inteira) substituía o `BrowserRouter` e podia desmontar o card; o splash do #181 só adia sua abertura. Essas são causas possíveis
 de repetição quando o registro não existe; não há reprodução confirmada no Windows
 da máquina afetada.
 

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { ArrowRight, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +32,12 @@ export interface FirstAccessOrigin {
 
 interface ProfileSessionDialogProps {
   open: boolean;
-  mandatory: boolean;
+  /**
+   * Entrada obrigatória (sessão bloqueada: abertura do app, Ctrl+L, inatividade): vira a tela de
+   * login inteira, sem X, sem Fechar/Cancelar, e Esc ou clique fora não a dispensam. Sem isso,
+   * é a janela de troca voluntária de perfil ou de confirmação sensível, que fecha normalmente.
+   */
+  telaInteira?: boolean;
   mode: ProfileDialogMode;
   title: string;
   description: string;
@@ -68,9 +74,10 @@ interface ProfileSessionDialogProps {
 }
 
 /**
- * Tela "Quem está usando?": grade de perfis com avatar e, abaixo,
- * o PIN do perfil escolhido. Sempre escura, como o splash, porque aparece
- * antes de existir um perfil (e um tema) na sessão.
+ * Tela "Quem está usando?": grade de perfis com avatar e, ao lado, o PIN do perfil escolhido.
+ * Com a sessão bloqueada é a tela de login inteira (o casco é o do primeiro acesso,
+ * `PrimeiroAcessoWizard`: fundo do app, logo no alto, conteúdo no centro, rodapé com divisória);
+ * com a sessão aberta é uma janela comum. Cores só por tokens: segue o tema claro ou escuro.
  */
 /**
  * Nome do perfil com quebra permitida depois de cada "_": "Orçamentista (PREPARE_QUOTES)" quebra em
@@ -98,7 +105,7 @@ export function trazerCartaoParaAVista(lista: HTMLElement, cartao: HTMLElement, 
 
 export function ProfileSessionDialog({
   open,
-  mandatory,
+  telaInteira = false,
   mode,
   title,
   description,
@@ -239,7 +246,7 @@ export function ProfileSessionDialog({
       const avatar = selectedProfile.onboarding_pendente
         ? document.querySelector<HTMLElement>(`[data-profile-avatar="${selectedProfile.id}"] .border-dashed`)
         : null;
-      onFirstAccess!(selectedProfile.id, false, avatar ? { avatar, dialog: avatar.closest<HTMLElement>("[role='dialog']") } : undefined);
+      onFirstAccess!(selectedProfile.id, false, avatar ? { avatar, dialog: avatar.closest<HTMLElement>("[data-profile-session-card]") } : undefined);
       return;
     }
     if (mode === "startup" && modoEntrada !== getAppMode()) setAppMode(modoEntrada);
@@ -272,34 +279,15 @@ export function ProfileSessionDialog({
   const isFirstInstall = mode === "startup" && profiles.length === 1 && isAdminWithoutPin;
   const pinInputClass = "h-12 text-center text-xl font-semibold tracking-[0.4em]";
 
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
-      }}
-    >
-      <DialogContent
-        // Na abertura do app a escolha de perfil é a própria página (canvas "Entrar com PIN"):
-        // fundo claro do app, cartão no centro, sem o escurecido de janela.
-        overlayClassName={mode === "startup" ? "bg-background" : undefined}
-        className={cn(
-          "max-w-[640px] gap-0 overflow-hidden rounded-2xl bg-card p-0 text-foreground md:max-w-[920px]",
-          mode === "startup" && "shadow-[0_12px_40px_hsl(var(--foreground)/0.08)]",
-          mandatory && "[&>button]:hidden",
-        )}
-        onPointerDownOutside={(event) => {
-          if (ignoreOutsideInteraction) event.preventDefault();
-        }}
-        onInteractOutside={(event) => {
-          if (ignoreOutsideInteraction) event.preventDefault();
-        }}
-      >
-        <div className="max-h-[90vh] overflow-y-auto px-6 py-8 sm:px-8">
+  const conteudo = (
+    <>
+          {/* Na tela inteira a marca fica no cabeçalho do casco; no cartão, só na janela. */}
+          {!telaInteira && (
           <p className="mb-6 flex items-center justify-center gap-2.5" aria-hidden="true">
             <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-xs font-extrabold text-primary-foreground">OS</span>
             <span className="text-base font-extrabold">AutoOS</span>
           </p>
+          )}
           {isFirstInstall && selectedProfile ? (
             <div className="mx-auto flex max-w-sm flex-col items-center gap-6 text-center">
               <PinLock checked={lockChecked} spin={pinKeys} shake={errorShakes} />
@@ -333,9 +321,11 @@ export function ProfileSessionDialog({
                 <Button size="lg" type="submit" disabled={primaryDisabled} className="w-full">
                   {busy ? "Validando..." : <>Criar meu acesso e entrar <ArrowRight className="ml-2 h-4 w-4" /></>}
                 </Button>
-                <Button type="button" variant="ghost" className="w-full" onClick={onClose} disabled={busy}>
-                  Cancelar
-                </Button>
+                {!telaInteira && (
+                  <Button type="button" variant="ghost" className="w-full" onClick={onClose} disabled={busy}>
+                    Cancelar
+                  </Button>
+                )}
               </form>
             </div>
           ) : (
@@ -509,11 +499,10 @@ export function ProfileSessionDialog({
                 {/* Na coluna estreita (md+, 300 px úteis) o botão fica sozinho na linha: ao lado de "Cancelar",
                     rótulos como "Criar PIN com código" encostavam na borda do botão. */}
                 <div className="flex w-full flex-col-reverse items-stretch justify-center gap-2 sm:flex-row md:flex-col-reverse">
-                  {mode === "startup" ? (
-                    <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>Cancelar</Button>
-                  ) : !mandatory ? (
-                    <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>Fechar</Button>
-                  ) : null}
+                  {/* Na tela de login não há como sair sem entrar: nem Cancelar, nem Fechar. */}
+                  {!telaInteira && (
+                    <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>{mode === "startup" ? "Cancelar" : "Fechar"}</Button>
+                  )}
                   <Button
                     type={shouldAskForPin ? "submit" : "button"}
                     form={shouldAskForPin ? "profile-session-pin-form" : undefined}
@@ -526,14 +515,14 @@ export function ProfileSessionDialog({
                   </Button>
                 </div>
 
-                {(canRecoverWithCode || (onForgotPassword && mode !== "selector")) && (
+                {(canRecoverWithCode || (onForgotPassword && (mode !== "selector" || telaInteira))) && (
                   <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-1 md:flex-col md:items-start">
                     {canRecoverWithCode && selectedProfile && (
                       <Button variant="link" type="button" onClick={() => onFirstAccess!(selectedProfile.id, true)} className="h-auto whitespace-normal px-0 text-left text-sm text-primary">
                         Esqueci meu PIN: tenho um código do administrador
                       </Button>
                     )}
-                    {onForgotPassword && mode !== "selector" && (
+                    {onForgotPassword && (mode !== "selector" || telaInteira) && (
                       <Button variant="link" type="button" onClick={onForgotPassword} className="h-auto px-0 text-sm text-primary">
                         Esqueci minha senha
                       </Button>
@@ -543,9 +532,87 @@ export function ProfileSessionDialog({
               </div>
             </div>
           )}
-          {mode === "startup" && versao && (
+          {!telaInteira && mode === "startup" && versao && (
             <p className="mt-6 text-center text-xs text-muted-foreground">Versão {versao} · banco conectado</p>
           )}
+            </>
+  );
+
+  if (telaInteira) {
+    // Tela de login: o mesmo casco do primeiro acesso (PrimeiroAcessoWizard), com o cartão do login
+    // de sempre no centro. Continua um diálogo modal do Radix só pela mecânica: foco preso aqui,
+    // o app por trás fica escondido do leitor de tela e os atalhos globais não disparam (eles
+    // param com um [role=dialog] aberto). Sem sobreposição: a própria tela cobre a janela.
+    return (
+      <DialogPrimitive.Root
+        open={open}
+        onOpenChange={(nextOpen) => {
+          // Só o Esc do voo do avatar (primeiro acesso) chega aqui: ele volta para esta tela.
+          if (!nextOpen && ignoreOutsideInteraction) onClose();
+        }}
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Content
+            data-login-tela-inteira=""
+            className="fixed inset-0 z-50 flex flex-col bg-background text-foreground outline-none duration-lenta data-[state=open]:animate-in data-[state=open]:fade-in-0"
+            onEscapeKeyDown={(event) => {
+              if (!ignoreOutsideInteraction) event.preventDefault();
+            }}
+            onPointerDownOutside={(event) => event.preventDefault()}
+            onInteractOutside={(event) => event.preventDefault()}
+          >
+            <div className="w-full shrink-0 px-6 pt-6 sm:px-10 lg:px-14">
+              <div className="flex items-center gap-junto">
+                <img src="/logo-tag-trasparente.svg" alt="" className="h-7 w-auto" />
+                <span className="text-lg font-bold">AutoOS</span>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="mx-auto flex min-h-full w-full max-w-[640px] flex-col justify-center px-3 py-6 sm:px-6 md:max-w-[968px]">
+                <div
+                  data-profile-session-card=""
+                  className="w-full overflow-hidden rounded-2xl border bg-card px-6 py-8 text-foreground shadow-[0_12px_40px_hsl(var(--foreground)/0.08)] sm:px-8"
+                >
+                  {conteudo}
+                </div>
+              </div>
+            </div>
+            {mode === "startup" && versao && (
+              <div className="shrink-0 border-t border-border">
+                <p className="px-6 py-4 text-center text-xs text-muted-foreground">Versão {versao} · banco conectado</p>
+              </div>
+            )}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+    );
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+    >
+      <DialogContent
+        data-profile-session-card=""
+        // Na abertura do app com a sessão já aberta (recarga da janela) a escolha continua sobre o
+        // fundo claro do app, sem o escurecido de janela.
+        overlayClassName={mode === "startup" ? "bg-background" : undefined}
+        className={cn(
+          "max-w-[640px] gap-0 overflow-hidden rounded-2xl bg-card p-0 text-foreground md:max-w-[920px]",
+          mode === "startup" && "shadow-[0_12px_40px_hsl(var(--foreground)/0.08)]",
+        )}
+        onPointerDownOutside={(event) => {
+          if (ignoreOutsideInteraction) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (ignoreOutsideInteraction) event.preventDefault();
+        }}
+      >
+        <div className="max-h-[90vh] overflow-y-auto px-6 py-8 sm:px-8">
+          {conteudo}
         </div>
       </DialogContent>
     </Dialog>
