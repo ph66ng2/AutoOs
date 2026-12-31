@@ -16,3 +16,5 @@ AutoOS 0.7.1
 - Se a internet oscilar, o login mostra "Reconectando" em vez de travar.
 - SMTP e Slack de suporte ficam configurados uma vez para toda a empresa.
 - Ícones novos no menu lateral, telas mais fáceis de ler e troca de tema sem piscar.
+- Agora dá pra cadastrar e buscar clientes com o novo CNPJ com letras.
+- Clientes com o novo CNPJ também conseguem entrar no portal.

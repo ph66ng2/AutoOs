@@ -77,6 +77,12 @@
     },
     {
       "title": "Trocar entre claro e escuro ficou suave, sem piscar."
+    },
+    {
+      "title": "Agora dá pra cadastrar e buscar clientes com o novo CNPJ com letras."
+    },
+    {
+      "title": "Clientes com o novo CNPJ também conseguem entrar no portal."
     }
   ],
   "badges": []

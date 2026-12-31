@@ -51,7 +51,7 @@ describe("ReleaseHighlightsDialog", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("ul")?.querySelectorAll("li")).toHaveLength(5);
     expect(dialog.querySelector("details")?.open).toBe(false);
-    expect(screen.getByText("Ver mais 13 novidades")).toBeInTheDocument();
+    expect(screen.getByText("Ver mais 15 novidades")).toBeInTheDocument();
   });
 
   it("grava na apresentação e mostra uma vez por versão, mesmo sem dispensar", async () => {
