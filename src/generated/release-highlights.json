@@ -83,6 +83,15 @@
     },
     {
       "title": "Clientes com o novo CNPJ também conseguem entrar no portal."
+    },
+    {
+      "title": "O login agora ocupa a tela inteira."
+    },
+    {
+      "title": "As telas ficaram mais fáceis de ler, com textos, datas e valores padronizados."
+    },
+    {
+      "title": "Uma nota fiscal sem arquivo agora mostra o botão \"Acrescentar arquivo\"."
     }
   ],
   "badges": []

@@ -51,13 +51,13 @@ describe("ReleaseHighlightsDialog", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("ul")?.querySelectorAll("li")).toHaveLength(5);
     expect(dialog.querySelector("details")?.open).toBe(false);
-    const expansor = screen.getByText("Ver mais 15 novidades");
+    const expansor = screen.getByText("Ver mais 18 novidades");
     fireEvent.click(expansor);
     expect(await screen.findByText("Ver menos")).toBeVisible();
     expect(dialog.querySelector("details")?.open).toBe(true);
-    expect(dialog.querySelectorAll("li")).toHaveLength(20);
+    expect(dialog.querySelectorAll("li")).toHaveLength(23);
     fireEvent.click(expansor);
-    expect(await screen.findByText("Ver mais 15 novidades")).toBeVisible();
+    expect(await screen.findByText("Ver mais 18 novidades")).toBeVisible();
     expect(dialog.querySelector("details")?.open).toBe(false);
   });
 
