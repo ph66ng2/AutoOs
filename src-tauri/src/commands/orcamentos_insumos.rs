@@ -672,8 +672,9 @@ fn add_filtros(consulta: &mut QueryBuilder<Postgres>, empresa_id: i32, filtros: 
             .push(" OR COALESCE(c.razao_social, '') ILIKE ")
             .push_bind(padrao.clone())
             .push(" OR COALESCE(c.documento, c.cpf_cnpj, '') ILIKE ")
-            .push_bind(padrao)
-            .push(")");
+            .push_bind(padrao);
+        super::documento::push_ou_documento(consulta, busca, &["COALESCE(c.documento, c.cpf_cnpj)"]);
+        consulta.push(")");
     }
 }
 

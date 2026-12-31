@@ -2,15 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { PortalError, portalApi } from "./portal-api";
 import type { PortalSession } from "./portal-session";
 import { Manada } from "./Zebra";
-
-function formatarDocumento(value: string) {
-  const d = value.replace(/\D/g, "").slice(0, 14);
-  if (d.length <= 11) {
-    return d.replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d{1,2})$/, "$1-$2");
-  }
-  return d.replace(/^(\d{2})(\d)/, "$1.$2").replace(/^(\d{2})\.(\d{3})(\d)/, "$1.$2.$3")
-    .replace(/\.(\d{3})(\d)/, ".$1/$2").replace(/(\d{4})(\d)/, "$1-$2");
-}
+import { mascararDocumento, normalizarDocumento, tipoDocumento } from "../lib/documento";
 
 /** Palavra destacada do título, trocando como na landing. Com movimento reduzido fica parada na primeira. */
 const PALAVRAS = [
@@ -77,8 +69,7 @@ export default function PortalLogin({ aviso, onEntrou }: Props) {
   const [busy, setBusy] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
 
-  const docDigits = documento.replace(/\D/g, "");
-  const docValido = docDigits.length === 11 || docDigits.length === 14;
+  const docValido = tipoDocumento(documento) !== null;
 
   const entrarComSenha = async (event: FormEvent) => {
     event.preventDefault();
@@ -86,7 +77,7 @@ export default function PortalLogin({ aviso, onEntrou }: Props) {
     setBusy(true);
     setErro(null);
     try {
-      const result = await portalApi.entrarSenha(docDigits, senha);
+      const result = await portalApi.entrarSenha(normalizarDocumento(documento), senha);
       onEntrou({ token: result.sessao, contato: result.contato, acesso: result.acesso, expiraEm: result.expiraEm });
     } catch (cause) {
       setErro(cause instanceof PortalError ? cause.message : "Não foi possível entrar agora.");
@@ -101,10 +92,11 @@ export default function PortalLogin({ aviso, onEntrou }: Props) {
       <input
         id="portal-documento"
         className="portal-input"
-        inputMode="numeric"
+        autoCapitalize="characters"
+        spellCheck={false}
         autoComplete="username"
         value={documento}
-        onChange={(event) => setDocumento(formatarDocumento(event.target.value))}
+        onChange={(event) => setDocumento(mascararDocumento(event.target.value))}
         placeholder="00.000.000/0000-00"
       />
     </>

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { FileText, FileDown, Loader2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { useNotification } from "@/hooks/useNotification";
 import { db } from "@/lib/db";
 import { PdfService, PRAZO_EXECUCAO_PADRAO, type PdfArtifact } from "@/lib/pdf-service";
 import { PdfPreviewDialog } from "@/components/equipamentos/PdfPreviewDialog";
@@ -26,6 +27,7 @@ interface DocumentoItem {
 }
 
 export function DocumentosEquipamento({ equipamento }: DocumentosEquipamentoProps) {
+  const notificacao = useNotification();
   const [gerando, setGerando] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
     artifact: PdfArtifact;
@@ -68,7 +70,7 @@ export function DocumentosEquipamento({ equipamento }: DocumentosEquipamentoProp
       } else if (doc.tipo === "Orcamento") {
         const verificacao = await db.buscarVerificacao(equipamento.id!);
         if (!verificacao) {
-          console.warn("[DocumentosEquipamento] Nenhuma verificação encontrada para gerar orçamento.");
+          notificacao.warning("Orçamento", "Esta OS não tem verificação técnica registrada. Registre a verificação para gerar o PDF.", "Visualizar PDF");
           return;
         }
         const artifact = verificacao.adjusted_at

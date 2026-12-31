@@ -22,6 +22,7 @@
  * ╚══════════════════════════════════════════════════════════════╝
  */
 import { useState, useEffect, useCallback, useRef } from "react";
+import { normalizarDocumento } from "@/lib/documento";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { db } from "@/lib/db";
@@ -233,12 +234,12 @@ export function ClienteSelector({
   async function salvarNovoCliente(data: ClienteFormData) {
     setSalvandoNovo(true);
     try {
-      const docNumeros = data.documento.replace(/\D/g, "");
-      const isPJ = docNumeros.length === 14;
+      const documento = normalizarDocumento(data.documento);
+      const isPJ = detectarTipoDocumento(documento) === "CNPJ";
       const payload: Omit<Cliente, "id"> = {
         tipo_pessoa: isPJ ? "PJ" : "PF",
-        documento: docNumeros,
-        cpf_cnpj: docNumeros,
+        documento,
+        cpf_cnpj: documento,
         nome: isPJ ? (data.nome_fantasia || data.razao_social || "") : (data.nome || ""),
         razao_social: isPJ ? (data.razao_social || null) : null,
         nome_fantasia: isPJ ? (data.nome_fantasia || null) : null,

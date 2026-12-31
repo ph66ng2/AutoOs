@@ -19,108 +19,42 @@
  */
 
 import { z } from "zod";
-import { documentoValido, erroDaChave, soAlfanumerico } from "@/lib/notas-fiscais";
+import {
+  cnpjValido,
+  cpfValido,
+  documentoValido,
+  mascararDocumento,
+  normalizarDocumento,
+  tipoDocumento,
+} from "@/lib/documento";
+import { erroDaChave } from "@/lib/notas-fiscais";
 
-// ─── Validação CPF ──────────────────────────────────────
-/**
- * Valida CPF usando algoritmo dos dígitos verificadores.
- * Remove caracteres não-numéricos, verifica tamanho e sequências repetidas.
- * Conecta-se a: clienteSchema (usado na validação do campo `documento`)
- */export function validarCPF(cpf: string): boolean {
-  cpf = cpf.replace(/\D/g, "");
-  if (cpf.length !== 11) return false;
-  if (/^(\d)\1{10}$/.test(cpf)) return false;
-
-  let soma = 0;
-  for (let i = 1; i <= 9; i++) {
-    soma += parseInt(cpf.substring(i - 1, i)) * (11 - i);
-  }
-  let resto = (soma * 10) % 11;
-  if (resto === 10 || resto === 11) resto = 0;
-  if (resto !== parseInt(cpf.substring(9, 10))) return false;
-
-  soma = 0;
-  for (let i = 1; i <= 10; i++) {
-    soma += parseInt(cpf.substring(i - 1, i)) * (12 - i);
-  }
-  resto = (soma * 10) % 11;
-  if (resto === 10 || resto === 11) resto = 0;
-  if (resto !== parseInt(cpf.substring(10, 11))) return false;
-
-  return true;
+// ─── CPF e CNPJ ─────────────────────────────────────────
+// As regras (numérico e alfanumérico) ficam em `lib/documento.ts`.
+/** Valida CPF (com ou sem máscara) pelos dois dígitos verificadores. */
+export function validarCPF(cpf: string): boolean {
+  return cpfValido(normalizarDocumento(cpf));
 }
 
-// ─── Validação CNPJ ─────────────────────────────────────
-/**
- * Valida CNPJ usando algoritmo dos 2 dígitos verificadores.
- * Remove caracteres não-numéricos, verifica tamanho e sequências repetidas.
- * Conecta-se a: clienteSchema (usado na validação do campo `documento`)
- */export function validarCNPJ(cnpj: string): boolean {
-  cnpj = cnpj.replace(/\D/g, "");
-  if (cnpj.length !== 14) return false;
-  if (/^(\d)\1{13}$/.test(cnpj)) return false;
-
-  let tamanho = cnpj.length - 2;
-  let numeros = cnpj.substring(0, tamanho);
-  const digitos = cnpj.substring(tamanho);
-  let soma = 0;
-  let pos = tamanho - 7;
-
-  for (let i = tamanho; i >= 1; i--) {
-    soma += parseInt(numeros.charAt(tamanho - i)) * pos--;
-    if (pos < 2) pos = 9;
-  }
-
-  let resultado = soma % 11 < 2 ? 0 : 11 - (soma % 11);
-  if (resultado !== parseInt(digitos.charAt(0))) return false;
-
-  tamanho = tamanho + 1;
-  numeros = cnpj.substring(0, tamanho);
-  soma = 0;
-  pos = tamanho - 7;
-
-  for (let i = tamanho; i >= 1; i--) {
-    soma += parseInt(numeros.charAt(tamanho - i)) * pos--;
-    if (pos < 2) pos = 9;
-  }
-
-  resultado = soma % 11 < 2 ? 0 : 11 - (soma % 11);
-  return resultado === parseInt(digitos.charAt(1));
+/** Valida CNPJ numérico ou alfanumérico (com ou sem máscara) pelos dois dígitos verificadores. */
+export function validarCNPJ(cnpj: string): boolean {
+  return cnpjValido(normalizarDocumento(cnpj));
 }
 
-// ─── Detecção automática PF/PJ ─────────────────────────
 /**
- * Detecta se o documento é CPF (11 dígitos) ou CNPJ (14 dígitos).
+ * Detecta se o documento é CPF (11 dígitos) ou CNPJ (14 posições, com ou sem letras).
  * Conecta-se a: ClienteSelector.tsx e Clientes.tsx (detecção em tempo real)
- */export function detectarTipoDocumento(documento: string): "CPF" | "CNPJ" | null {
-  const numeros = documento.replace(/\D/g, "");
-  if (numeros.length === 11) return "CPF";
-  if (numeros.length === 14) return "CNPJ";
-  return null;
+ */
+export function detectarTipoDocumento(documento: string): "CPF" | "CNPJ" | null {
+  return tipoDocumento(documento);
 }
 
-// ─── Máscaras de formatação ─────────────────────────────
 /**
- * Formata CPF (000.000.000-00) ou CNPJ (00.000.000/0001-00) com máscara.
- * Detecta automaticamente pelo tamanho. Limita a 14 dígitos.
+ * Máscara de CPF (000.000.000-00) ou CNPJ (00.000.000/0001-00, 00.000.000/E08G-12) durante a digitação.
  * Conecta-se a: ClienteSelector.tsx, Clientes.tsx (nos inputs de documento)
- */export function formatarDocumento(valor: string): string {
-  const numeros = valor.replace(/\D/g, "").substring(0, 14);
-
-  if (numeros.length <= 11) {
-    // CPF: 000.000.000-00
-    return numeros
-      .replace(/(\d{3})(\d)/, "$1.$2")
-      .replace(/(\d{3})(\d)/, "$1.$2")
-      .replace(/(\d{3})(\d{1,2})$/, "$1-$2");
-  } else {
-    // CNPJ: 00.000.000/0001-00
-    return numeros
-      .replace(/(\d{2})(\d)/, "$1.$2")
-      .replace(/(\d{3})(\d)/, "$1.$2")
-      .replace(/(\d{3})(\d)/, "$1/$2")
-      .replace(/(\d{4})(\d{1,2})$/, "$1-$2");
-  }
+ */
+export function formatarDocumento(valor: string): string {
+  return mascararDocumento(valor);
 }
 
 /**
@@ -196,7 +130,7 @@ export function celularValido(valor: string): boolean {
  * Schema Zod para formulário de cliente (PF e PJ).
  * Usa superRefine para validar condicionalmente:
  * - PF (≤11 díg): nome obrigatório
- * - PJ (14 díg): razao_social obrigatória
+ * - PJ (CNPJ de 14 posições): razao_social obrigatória
  * Campo telefone é opcional.
  * Conecta-se a: Clientes.tsx, ClienteSelector.tsx (useForm com zodResolver)
  */
@@ -206,25 +140,17 @@ export const clienteSchema = z.object({
      .string()
      .min(1, "CPF ou CNPJ é obrigatório")
      .refine(
-       (val) => {
-         const numeros = val.replace(/\D/g, "");
-         return numeros.length === 11 || numeros.length === 14;
-       },
+       (val) => tipoDocumento(val) !== null,
        {
          message:
-           "Complete o número: CPF deve ter 11 dígitos e CNPJ 14 dígitos (confira se nada ficou faltando).",
+           "Complete o número: CPF deve ter 11 dígitos e CNPJ 14 posições, com ou sem letras (confira se nada ficou faltando).",
        }
      )
      .refine(
-       (val) => {
-         const numeros = val.replace(/\D/g, "");
-         if (numeros.length === 11) return validarCPF(numeros);
-         if (numeros.length === 14) return validarCNPJ(numeros);
-         return false;
-       },
+       (val) => documentoValido(normalizarDocumento(val)),
        {
          message:
-           "CPF ou CNPJ não confere nos dígitos verificadores. Verifique cada número ou use um documento oficialmente válido.",
+           "CPF ou CNPJ não confere nos dígitos verificadores. Verifique cada caractere ou use um documento oficialmente válido.",
        }
      ),
    tipo_pessoa: z.enum(["PF", "PJ"]).default("PF"),
@@ -262,8 +188,8 @@ uf: z.string().max(2).optional().or(z.literal("")),
    contato_telefone: z.string().optional(),
    contato_email: z.string().optional(),
  }).superRefine((data, ctx) => {
-   const numeros = data.documento.replace(/\D/g, "");
-   if (numeros.length === 11) {
+   const tipo = tipoDocumento(data.documento);
+   if (tipo === "CPF") {
      // PF: nome obrigatório
      if (!data.nome || data.nome.trim().length < 2) {
        ctx.addIssue({
@@ -272,7 +198,7 @@ uf: z.string().max(2).optional().or(z.literal("")),
          path: ["nome"],
        });
      }
-   } else if (numeros.length === 14) {
+   } else if (tipo === "CNPJ") {
      // PJ: razao_social obrigatória
      if (!data.razao_social || data.razao_social.trim().length < 2) {
        ctx.addIssue({
@@ -408,7 +334,7 @@ export const notaFiscalSchema = z.object({
     .optional()
     .or(z.literal(""))
     .refine((valor) => {
-      const documento = soAlfanumerico(valor ?? "");
+      const documento = normalizarDocumento(valor);
       return documento.length === 0 || documentoValido(documento);
     }, "CNPJ ou CPF inválido: confira os dígitos verificadores (o CNPJ pode ter letras)."),
   observacao: z.string().trim().max(500, "Até 500 caracteres.").optional().or(z.literal("")),

@@ -21,7 +21,7 @@
             "type": "TextInput",
             "name": "cnpj",
             "label": "CNPJ ou CPF",
-            "helper-text": "14 dígitos para CNPJ ou 11 para CPF. Somente números, ou com pontuação.",
+            "helper-text": "CNPJ: 14 posições (aceita letras). CPF: 11 dígitos. Com ou sem pontuação.",
             "input-type": "text",
             "max-chars": 18,
             "required": true

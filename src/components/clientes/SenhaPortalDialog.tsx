@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { normalizarDocumento } from "@/lib/documento";
 import { Copy, KeyRound, MessageCircle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -46,7 +47,7 @@ export function mensagemAcessoPortal(nome: string, documentoCliente: string, sen
     PORTAL_URL,
     "",
     "Seu CPF/CNPJ:",
-    documentoCliente.replace(/\D/g, ""),
+    normalizarDocumento(documentoCliente),
     "",
     "Sua senha:",
     senha,

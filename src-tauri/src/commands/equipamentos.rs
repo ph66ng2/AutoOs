@@ -157,14 +157,7 @@ fn add_equipment_filters(
         query.push(" OR COALESCE(c.razao_social, '') ILIKE ").push_bind(pattern.clone());
         query.push(" OR COALESCE(c.nome_fantasia, '') ILIKE ").push_bind(pattern.clone());
         query.push(" OR COALESCE(NULLIF(c.documento, ''), c.cpf_cnpj, '') ILIKE ").push_bind(pattern.clone());
-        let document_digits = busca.chars().filter(|character| character.is_ascii_digit()).collect::<String>();
-        let is_document_search = busca.chars().all(|character| {
-            character.is_ascii_digit() || character.is_ascii_whitespace() || matches!(character, '.' | '-' | '/')
-        });
-        if is_document_search && document_digits.len() >= 3 {
-            query.push(" OR regexp_replace(COALESCE(NULLIF(c.documento, ''), c.cpf_cnpj, ''), '[^0-9]', '', 'g') LIKE ")
-                .push_bind(format!("%{}%", document_digits));
-        }
+        super::documento::push_ou_documento(query, busca, &["COALESCE(NULLIF(c.documento, ''), c.cpf_cnpj)"]);
         query.push("))");
         // Contato: o responsável da OS (mesmo inativo, porque continua ligado a ela) e
         // qualquer contato ativo do cliente, como na busca de clientes.

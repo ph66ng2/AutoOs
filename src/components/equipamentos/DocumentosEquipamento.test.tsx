@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { PdfService } from "@/lib/pdf-service";
 import type { Equipamento } from "@/types";
 import { DocumentosEquipamento } from "./DocumentosEquipamento";
@@ -88,6 +89,19 @@ describe("DocumentosEquipamento", () => {
     fireEvent.click(screen.getByRole("button", { name: /baixar/i }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("salvar_ordem_servico_pdf", expect.objectContaining({ bytes: [37, 80, 68, 70] })));
     expect(db.publicarDocumentoPortal).toHaveBeenCalledTimes(1);
+  });
+
+  it("orçamento de OS sem verificação avisa em vez de não fazer nada", async () => {
+    db.buscarVerificacao.mockResolvedValue(null);
+    const aviso = vi.spyOn(toast, "warning");
+    render(<DocumentosEquipamento equipamento={{ ...equipamento, status: "AGUARDANDO_APROVACAO", valor_orcamento: 90 } as Equipamento} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /visualizar pdf/i })[1]);
+    await waitFor(() => expect(aviso).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ description: expect.stringContaining("não tem verificação técnica") }),
+    ));
+    expect(screen.queryByTitle("Prévia do PDF")).not.toBeInTheDocument();
   });
 
   it("orçamento ajustado com total confirmado diferente da soma dos itens imprime, publica e baixa com o total gravado", async () => {

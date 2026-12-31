@@ -9,6 +9,9 @@ export class Resource {}
 export class PluginListener {
   async unregister(): Promise<void> {}
 }
+/** CPF/CNPJ sem máscara, com as letras do CNPJ alfanumérico em maiúsculas (como o backend busca). */
+const semMascara = (valor: string) => valor.replace(/[^0-9a-z]/gi, "").toUpperCase();
+
 export async function addPluginListener(): Promise<PluginListener> {
   return new PluginListener();
 }
@@ -155,10 +158,10 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
     case "listar_clientes_paginados": {
       const page = Math.max(0, Number(args?.page ?? 0));
       const busca = String(args?.busca ?? "").toLowerCase();
-      const buscaDocumento = busca.replace(/\D/g, "");
-      const documento = String(cliente.documento ?? "").replace(/\D/g, "");
+      const buscaDocumento = semMascara(busca);
+      const documento = semMascara(String(cliente.documento ?? ""));
       const textoCliente = `${cliente.nome} ${cliente.razao_social} ${cliente.documento}`.toLowerCase();
-      const pesquisaDocumento = /^[\d\s.\-/]+$/.test(busca) && buscaDocumento.length >= 3;
+      const pesquisaDocumento = /^(?=.*\d)[0-9a-z\s.\-/]+$/.test(busca) && buscaDocumento.length >= 3;
       const items = !busca || textoCliente.includes(busca) || (pesquisaDocumento && documento.includes(buscaDocumento))
         ? [cliente]
         : [];
@@ -185,9 +188,9 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
       const busca = String(args?.busca ?? "").toLowerCase();
       const matchesStatus = !statusFiltro || statusFiltro === "TODOS" || equipamento.status === statusFiltro;
       const textoEquipamento = `${equipamento.serial_number} ${equipamento.patrimonio} ${equipamento.marca} ${equipamento.modelo} ${equipamento.cliente_nome} ${cliente.nome} ${cliente.documento}`.toLowerCase();
-      const buscaDocumento = busca.replace(/\D/g, "");
-      const documentoCliente = String(cliente.documento ?? "").replace(/\D/g, "");
-      const pesquisaDocumento = /^[\d\s.\-/]+$/.test(busca) && buscaDocumento.length >= 3;
+      const buscaDocumento = semMascara(busca);
+      const documentoCliente = semMascara(String(cliente.documento ?? ""));
+      const pesquisaDocumento = /^(?=.*\d)[0-9a-z\s.\-/]+$/.test(busca) && buscaDocumento.length >= 3;
       const matchesSearch = !busca || textoEquipamento.includes(busca) || (pesquisaDocumento && documentoCliente.includes(buscaDocumento));
       const items = matchesStatus && matchesSearch ? [equipamento] : [];
       return { items: items.slice(Number(args?.page ?? 0) * 10, (Number(args?.page ?? 0) + 1) * 10), total: items.length } as T;

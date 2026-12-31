@@ -432,16 +432,7 @@ impl std::fmt::Debug for SenhaPortal {
     }
 }
 
-/// CPF `000.000.000-00` ou CNPJ `00.000.000/0000-00`; qualquer outro valor volta como veio.
-pub(crate) fn formatar_documento(valor: &str) -> String {
-    let digitos: Vec<char> = valor.chars().filter(char::is_ascii_digit).collect();
-    let juntar = |intervalo: std::ops::Range<usize>| digitos[intervalo].iter().collect::<String>();
-    match digitos.len() {
-        11 => format!("{}.{}.{}-{}", juntar(0..3), juntar(3..6), juntar(6..9), juntar(9..11)),
-        14 => format!("{}.{}.{}/{}-{}", juntar(0..2), juntar(2..5), juntar(5..8), juntar(8..12), juntar(12..14)),
-        _ => valor.to_string(),
-    }
-}
+pub(crate) use super::documento::formatar_documento;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

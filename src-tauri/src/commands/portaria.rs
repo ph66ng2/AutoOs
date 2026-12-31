@@ -4,6 +4,7 @@ use super::auth::{
     require_permission, require_sensitive_access, require_sensitive_access_without_touch,
     SecurityProfileSummary, PERMISSION_COMMUNICATION_SETTINGS, PERMISSION_DELETE_RECORDS,
 };
+use super::documento::{cnpj_valido, documento_normalizado, trecho_de_documento};
 use crate::db::get_pool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -278,18 +279,18 @@ pub async fn portaria_salvar_config(input: PortariaConfigInput) -> Result<Portar
 /// Lista de atendimentos. Cliente do AutoOS reconhecido pelo telefone pode não ter linha em
 /// `portaria_contatos` (pula o formulário): a identidade vem do cadastro em `clientes` (mesma
 /// empresa) e do nome de tratamento da sessão. A busca usa os mesmos campos, e o CNPJ/CPF também
-/// casa só pelos dígitos (com ou sem máscara dos dois lados).
+/// casa sem máscara dos dois lados: pelos dígitos ou, no CNPJ com letras, pelo trecho em `$6`.
 const LISTAR_SESSOES: &str = "WITH base AS (
   SELECT s.*, c.cnpj AS c_cnpj, c.razao_social AS c_razao, c.nome_contato AS c_nome, c.whatsapp_contato AS c_whats, c.situacao_cnpj AS c_situacao,
          NULLIF(btrim(cl.razao_social),'') AS cl_razao, NULLIF(btrim(cl.nome_fantasia),'') AS cl_fantasia, NULLIF(btrim(cl.nome),'') AS cl_nome,
-         NULLIF(regexp_replace(COALESCE(cl.documento, cl.cpf_cnpj, ''),'[^0-9]','','g'),'') AS cl_doc
+         NULLIF(upper(regexp_replace(COALESCE(cl.documento, cl.cpf_cnpj, ''),'[^0-9A-Za-z]','','g')),'') AS cl_doc
   FROM portaria_sessoes s
   LEFT JOIN portaria_contatos c ON c.id=s.contato_id AND c.empresa_id=s.empresa_id
   LEFT JOIN clientes cl ON cl.id=s.cliente_id AND cl.empresa_id=s.empresa_id
   WHERE s.empresa_id=$1 AND ($2::text IS NULL OR s.estado=$2)
 )
 SELECT b.id,b.empresa_id,b.protocolo,b.estado,b.telefone_wa,b.nome_perfil,
-  COALESCE(b.c_cnpj, CASE WHEN length(b.cl_doc) IN (11, 14) THEN b.cl_doc END) AS cnpj,
+  COALESCE(b.c_cnpj, CASE WHEN b.cl_doc ~ '^([0-9]{11}|[0-9A-Z]{12}[0-9]{2})$' THEN b.cl_doc END) AS cnpj,
   COALESCE(b.c_razao, b.cl_razao, b.cl_fantasia, b.cl_nome) AS razao_social,
   COALESCE(b.c_nome, NULLIF(btrim(b.nome_tratamento),'')) AS nome_contato,
   b.c_whats AS whatsapp_contato, b.c_situacao AS situacao_cnpj,
@@ -298,8 +299,9 @@ SELECT b.id,b.empresa_id,b.protocolo,b.estado,b.telefone_wa,b.nome_perfil,
 FROM base b
 WHERE $3::text IS NULL
    OR concat_ws(' ',b.protocolo,b.telefone_wa,b.nome_perfil,b.c_cnpj,b.c_razao,b.c_nome,b.nome_tratamento,b.cl_razao,b.cl_fantasia,b.cl_nome,b.cl_doc) ILIKE '%'||$3||'%'
-   OR (length(regexp_replace($3,'[^0-9]','','g'))>=3
+   OR ($6::text IS NULL AND length(regexp_replace($3,'[^0-9]','','g'))>=3
        AND concat_ws(' ',b.c_cnpj,b.cl_doc) LIKE '%'||regexp_replace($3,'[^0-9]','','g')||'%')
+   OR ($6::text IS NOT NULL AND concat_ws(' ',b.c_cnpj,b.cl_doc) LIKE '%'||$6||'%')
 ORDER BY b.ultima_entrada_em DESC, b.id DESC LIMIT $4 OFFSET $5";
 
 /// `segundo_plano` = recarga ao vivo/foco: exige sessão desbloqueada, mas não a renova.
@@ -329,13 +331,10 @@ pub async fn portaria_listar_sessoes(
     sqlx::query_as(LISTAR_SESSOES)
         .bind(a)
         .bind(estado_filtro)
-        .bind(
-            busca
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty()),
-        )
+        .bind(busca.as_deref().map(str::trim).filter(|v| !v.is_empty()))
         .bind(n)
         .bind(deslocamento)
+        .bind(busca.as_deref().and_then(trecho_de_documento))
         .fetch_all(&p)
         .await
         .map_err(erro_portaria)
@@ -447,31 +446,10 @@ pub async fn portaria_listar_concorrentes(
     conferir_empresa(empresa_id, a)?;
     sqlx::query_as("SELECT id,empresa_id,cnpj,nome,observacao,criado_em::text FROM portaria_concorrentes WHERE empresa_id=$1 ORDER BY nome,cnpj").bind(a).fetch_all(&p).await.map_err(erro_portaria)
 }
+/// CNPJ normalizado (com ou sem letras), se os dígitos verificadores conferem.
 fn validar_cnpj(s: &str) -> Option<String> {
-    let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
-    if d.len() != 14 || d.chars().all(|c| c == d.chars().next().unwrap_or('0')) {
-        return None;
-    }
-    let dig = |slice: &str, pesos: &[u32]| {
-        let soma: u32 = slice
-            .bytes()
-            .zip(pesos)
-            .map(|(c, p)| (c - b'0') as u32 * p)
-            .sum();
-        let r = soma % 11;
-        if r < 2 {
-            0
-        } else {
-            11 - r
-        }
-    };
-    let p1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
-    let p2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
-    if dig(&d[..12], &p1).to_string() != d[12..13] || dig(&d[..13], &p2).to_string() != d[13..] {
-        None
-    } else {
-        Some(d)
-    }
+    let cnpj = documento_normalizado(s);
+    cnpj_valido(&cnpj).then_some(cnpj)
 }
 #[tauri::command]
 pub async fn portaria_adicionar_concorrente(
@@ -544,11 +522,12 @@ pub async fn portaria_listar_contatos(
     let n = limite.unwrap_or(100).clamp(1, 300);
     let deslocamento = offset.unwrap_or(0).max(0);
     // Busca uma linha a mais só para saber se há próxima página.
-    let mut itens: Vec<PortariaContato> = sqlx::query_as("SELECT id,empresa_id,cnpj,razao_social,nome_fantasia,situacao_cnpj,nome_contato,whatsapp_contato,marcacoes,verificado_em::text,criado_em::text,atualizado_em::text FROM portaria_contatos WHERE empresa_id=$1 AND ($2::text IS NULL OR concat_ws(' ',cnpj,razao_social,nome_fantasia,nome_contato,whatsapp_contato) ILIKE '%'||$2||'%') ORDER BY atualizado_em DESC, id DESC LIMIT $3 OFFSET $4")
+    let mut itens: Vec<PortariaContato> = sqlx::query_as("SELECT id,empresa_id,cnpj,razao_social,nome_fantasia,situacao_cnpj,nome_contato,whatsapp_contato,marcacoes,verificado_em::text,criado_em::text,atualizado_em::text FROM portaria_contatos WHERE empresa_id=$1 AND ($2::text IS NULL OR concat_ws(' ',cnpj,razao_social,nome_fantasia,nome_contato,whatsapp_contato) ILIKE '%'||$2||'%' OR ($5::text IS NOT NULL AND cnpj LIKE '%'||$5||'%')) ORDER BY atualizado_em DESC, id DESC LIMIT $3 OFFSET $4")
         .bind(a)
-        .bind(busca.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+        .bind(busca.as_deref().map(str::trim).filter(|v| !v.is_empty()))
         .bind(n + 1)
         .bind(deslocamento)
+        .bind(busca.as_deref().and_then(trecho_de_documento))
         .fetch_all(&p)
         .await
         .map_err(erro_portaria)?;

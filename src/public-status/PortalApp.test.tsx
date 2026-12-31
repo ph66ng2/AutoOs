@@ -116,6 +116,20 @@ describe("login com senha", () => {
     expect(JSON.parse(window.sessionStorage.getItem("autoos.portal.sessao") ?? "{}").token).toBe(TOKEN);
   });
 
+  it("aceita CNPJ com letras digitado em minúsculas e envia normalizado", async () => {
+    api.entrarSenha.mockResolvedValue({ sessao: TOKEN, contato: "Ana Souza", acesso: "DECIDIR", expiraEm: FUTURO });
+    api.listar.mockResolvedValue({ cliente: "Banco", contato: "Ana Souza", podeDecidir: true, atendimentos: [] });
+    render(<PortalApp />);
+    const campo = screen.getByLabelText("CPF ou CNPJ");
+    expect(campo).not.toHaveAttribute("inputmode", "numeric");
+    fireEvent.change(campo, { target: { value: "00000000e08g12" } });
+    expect(campo).toHaveValue("00.000.000/E08G-12");
+    fireEvent.change(screen.getByLabelText("Senha"), { target: { value: "Ana-Senha-2026" } });
+    fireEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    expect(await screen.findByRole("heading", { name: "Banco" })).toBeInTheDocument();
+    expect(api.entrarSenha).toHaveBeenCalledWith("00000000E08G12", "Ana-Senha-2026");
+  });
+
   it("senha incorreta mostra erro sem entrar", async () => {
     api.entrarSenha.mockRejectedValue(new PortalError("CPF/CNPJ ou senha incorretos.", 400, "SENHA_INVALIDA"));
     render(<PortalApp />);
@@ -364,6 +378,7 @@ describe("mensagens com documento do cliente", () => {
   it("formata CNPJ e CPF", () => {
     expect(formatarDocumento("11222333000181")).toBe("11.222.333/0001-81");
     expect(formatarDocumento("12345678909")).toBe("123.456.789-09");
+    expect(formatarDocumento("00000000E08G12")).toBe("00.000.000/E08G-12");
     expect(formatarDocumento("123")).toBeNull();
     expect(formatarDocumento(null)).toBeNull();
   });

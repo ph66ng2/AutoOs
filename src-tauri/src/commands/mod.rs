@@ -15,6 +15,7 @@
 pub mod auth;
 pub mod clientes;
 pub mod cnpj;
+pub mod documento;
 pub mod cofre_passagem;
 pub mod comunicacoes;
 pub mod contatos;

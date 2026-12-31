@@ -17,6 +17,9 @@ use crate::commands::auth::{
     PERMISSION_DELETE_RECORDS,
 };
 use crate::db::get_pool;
+use super::documento::{
+    cnpj_valido, documento_normalizado, push_ou_documento, tem_formato_cnpj, tem_formato_cpf, tem_letras,
+};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use tracing::{debug, error, info, instrument};
 
@@ -113,13 +116,8 @@ fn normalize_tipo_pessoa(tipo_pessoa: Option<&str>, documento: Option<&str>, cpf
         return Err("Tipo de pessoa deve ser PF ou PJ".to_string());
     }
 
-    let document = documento.or(cpf_cnpj).unwrap_or_default();
-    let digits = document.chars().filter(|character| character.is_ascii_digit()).count();
-    if digits == 14 {
-        Ok("PJ".to_string())
-    } else {
-        Ok("PF".to_string())
-    }
+    let documento = documento_normalizado(documento.or(cpf_cnpj).unwrap_or_default());
+    Ok(if tem_formato_cnpj(&documento) { "PJ" } else { "PF" }.to_string())
 }
 
 fn validate_cliente_identity(
@@ -129,29 +127,35 @@ fn validate_cliente_identity(
     documento: Option<&str>,
     cpf_cnpj: Option<&str>,
 ) -> Result<(String, String), String> {
-    let mut document_digits = digits_only(documento);
-    if document_digits.is_empty() {
-        document_digits = digits_only(cpf_cnpj);
+    let mut normalizado = documento_normalizado(documento.unwrap_or_default());
+    if normalizado.is_empty() {
+        normalizado = documento_normalizado(cpf_cnpj.unwrap_or_default());
     }
-    if document_digits.len() != 11 && document_digits.len() != 14 {
+    if !tem_formato_cpf(&normalizado) && !tem_formato_cnpj(&normalizado) {
         return Err("CPF ou CNPJ válido é obrigatório".to_string());
+    }
+    // CNPJ com letras é formato novo, sem cadastro antigo a preservar: os DVs são conferidos aqui
+    // também. O numérico segue como sempre (DVs conferidos na tela), para não travar a edição de
+    // cadastros antigos.
+    if tem_letras(&normalizado) && !cnpj_valido(&normalizado) {
+        return Err("CNPJ inválido: confira os dígitos verificadores.".to_string());
     }
 
     if tipo_pessoa == "PF" {
         let nome = optional_text(nome).ok_or_else(|| "Nome completo é obrigatório para Pessoa Física".to_string())?;
-        if document_digits.len() != 11 {
+        if !tem_formato_cpf(&normalizado) {
             return Err("Pessoa Física deve informar um CPF válido".to_string());
         }
 
-        return Ok((nome, document_digits));
+        return Ok((nome, normalizado));
     }
 
     let razao_social = optional_text(razao_social).ok_or_else(|| "Razão Social é obrigatória para Pessoa Jurídica".to_string())?;
-    if document_digits.len() != 14 {
+    if !tem_formato_cnpj(&normalizado) {
         return Err("Pessoa Jurídica deve informar um CNPJ válido".to_string());
     }
 
-    Ok((razao_social, document_digits))
+    Ok((razao_social, normalizado))
 }
 
 fn required_concurrency_token(token: Option<&str>, entity_label: &str) -> Result<String, String> {
@@ -173,7 +177,7 @@ async fn duplicate_client_document_message(
     error: &sqlx::Error,
     pool: &PgPool,
     empresa_id: i32,
-    document_digits: &str,
+    documento: &str,
     current_id: Option<i32>,
 ) -> Option<String> {
     let database_error = error.as_database_error()?;
@@ -198,7 +202,7 @@ async fn duplicate_client_document_message(
          ORDER BY ativo DESC NULLS LAST LIMIT 1",
     )
     .bind(empresa_id)
-    .bind(document_digits)
+    .bind(documento)
     .bind(current_id)
     .fetch_optional(pool)
     .await
@@ -210,14 +214,6 @@ async fn duplicate_client_document_message(
         Some(false) => "Este CPF/CNPJ já está cadastrado em um cliente inativo. Peça a um administrador para localizar ou reativar o cadastro.",
         None => "Este CPF/CNPJ já está cadastrado, mas o registro não está disponível nesta empresa. Peça a um administrador para verificar o cadastro.",
     }.to_string())
-}
-
-fn document_search_digits(busca: &str) -> Option<String> {
-    let is_document_search = busca.chars().all(|character| {
-        character.is_ascii_digit() || character.is_ascii_whitespace() || matches!(character, '.' | '-' | '/')
-    });
-    let digits = digits_only(Some(busca));
-    (is_document_search && digits.len() >= 3).then_some(digits)
 }
 
 fn telefone_search_digits(busca: &str) -> Option<String> {
@@ -254,14 +250,7 @@ fn push_busca_no_cliente(query: &mut QueryBuilder<Postgres>, busca: &str) {
         query.push(*column).push(" ILIKE ").push_bind(pattern.clone());
     }
 
-    if let Some(document_digits) = document_search_digits(busca) {
-        let document_pattern = format!("%{}%", document_digits);
-        query
-            .push(" OR REGEXP_REPLACE(COALESCE(documento, ''), '[^0-9]', '', 'g') ILIKE ")
-            .push_bind(document_pattern.clone())
-            .push(" OR REGEXP_REPLACE(COALESCE(cpf_cnpj, ''), '[^0-9]', '', 'g') ILIKE ")
-            .push_bind(document_pattern);
-    }
+    push_ou_documento(query, busca, &["documento", "cpf_cnpj"]);
 
     query.push(")");
 }
@@ -710,7 +699,7 @@ pub async fn criar_cliente(input: ClienteInput) -> Result<ClienteRow, String> {
         input.documento.as_deref(),
         input.cpf_cnpj.as_deref(),
     )?;
-    let (nome_base, document_digits) = validate_cliente_identity(
+    let (nome_base, documento) = validate_cliente_identity(
         &tipo_pessoa,
         input.nome.as_deref(),
         input.razao_social.as_deref(),
@@ -766,11 +755,11 @@ pub async fn criar_cliente(input: ClienteInput) -> Result<ClienteRow, String> {
     .bind(empresa_id)
     .bind(Some(nome_exibicao))
     .bind(tipo_pessoa)
-    .bind(Some(document_digits.clone()))
+    .bind(Some(documento.clone()))
     .bind(razao_social)
     .bind(optional_text(input.nome_fantasia.as_deref()))
     .bind(optional_text(input.inscricao_estadual.as_deref()))
-    .bind(Some(document_digits.clone()))
+    .bind(Some(documento.clone()))
     .bind(input.telefone.trim())
     .bind(optional_text(input.telefone_secundario.as_deref()))
     .bind(optional_text(input.email.as_deref()))
@@ -792,7 +781,7 @@ pub async fn criar_cliente(input: ClienteInput) -> Result<ClienteRow, String> {
         Err(e) => {
             error!("Erro ao criar cliente: {}", e);
             let _ = tx.rollback().await;
-            return Err(duplicate_client_document_message(&e, &pool, empresa_id, &document_digits, None)
+            return Err(duplicate_client_document_message(&e, &pool, empresa_id, &documento, None)
                 .await
                 .unwrap_or_else(|| super::operator_errors::erro_sql_para_operador(&e)));
         }
@@ -836,7 +825,7 @@ pub async fn atualizar_cliente(id: i32, input: ClienteInput) -> Result<ClienteRo
         input.documento.as_deref(),
         input.cpf_cnpj.as_deref(),
     )?;
-    let (nome_base, document_digits) = validate_cliente_identity(
+    let (nome_base, documento) = validate_cliente_identity(
         &tipo_pessoa,
         input.nome.as_deref(),
         input.razao_social.as_deref(),
@@ -866,7 +855,8 @@ pub async fn atualizar_cliente(id: i32, input: ClienteInput) -> Result<ClienteRo
         let existentes = telefones_contatos_ativos(&pool, empresa_id, id).await?;
         let ja_era_pj: bool = sqlx::query_scalar(
             "SELECT COALESCE(tipo_pessoa,
-                    CASE WHEN length(regexp_replace(COALESCE(documento, cpf_cnpj, ''), '\\D', '', 'g')) = 14
+                    CASE WHEN upper(regexp_replace(COALESCE(documento, cpf_cnpj, ''), '[^0-9A-Za-z]', '', 'g'))
+                              ~ '^[0-9A-Z]{12}[0-9]{2}$'
                          THEN 'PJ' ELSE 'PF' END) = 'PJ'
              FROM clientes WHERE id = $1 AND empresa_id = $2",
         )
@@ -911,11 +901,11 @@ pub async fn atualizar_cliente(id: i32, input: ClienteInput) -> Result<ClienteRo
     )
     .bind(Some(nome_exibicao))
     .bind(&tipo_pessoa)
-    .bind(Some(document_digits.clone()))
+    .bind(Some(documento.clone()))
     .bind(razao_social)
     .bind(optional_text(input.nome_fantasia.as_deref()))
     .bind(optional_text(input.inscricao_estadual.as_deref()))
-    .bind(Some(document_digits.clone()))
+    .bind(Some(documento.clone()))
     .bind(input.telefone.trim())
     .bind(optional_text(input.telefone_secundario.as_deref()))
     .bind(optional_text(input.email.as_deref()))
@@ -940,7 +930,7 @@ pub async fn atualizar_cliente(id: i32, input: ClienteInput) -> Result<ClienteRo
         Err(e) => {
             error!("Erro ao atualizar cliente {}: {}", id, e);
             let _ = tx.rollback().await;
-            return Err(duplicate_client_document_message(&e, &pool, empresa_id, &document_digits, Some(id))
+            return Err(duplicate_client_document_message(&e, &pool, empresa_id, &documento, Some(id))
                 .await
                 .unwrap_or_else(|| super::operator_errors::erro_sql_para_operador(&e)));
         }
@@ -1032,6 +1022,33 @@ mod tests {
         assert!(sql.contains("cliente_contatos"));
         assert!(sql.contains("ct.ativo = true"));
         assert!(sql.contains("contato_encontrado"));
+    }
+
+    #[test]
+    fn identidade_aceita_cnpj_com_letras_e_grava_normalizado() {
+        let validar = |tipo: &str, doc: &str| {
+            validate_cliente_identity(tipo, Some("Ana"), Some("Banco SA"), Some(doc), None)
+        };
+        assert_eq!(validar("PJ", "00.000.000/e08g-12").unwrap().1, "00000000E08G12");
+        assert_eq!(validar("PJ", "11.222.333/0001-81").unwrap().1, "11222333000181");
+        assert_eq!(validar("PF", "529.982.247-25").unwrap().1, "52998224725");
+        // Cadastro numérico antigo com DV errado continua editável; com letras o DV é conferido.
+        assert!(validar("PJ", "12345678000199").is_ok());
+        assert!(validar("PJ", "00000000E08G13").is_err());
+        assert!(validar("PF", "00000000E08G12").is_err());
+        assert!(validar("PJ", "52998224725").is_err());
+        assert!(validar("PF", "5299822472A").is_err());
+        assert_eq!(normalize_tipo_pessoa(None, Some("00.000.000/E08G-12"), None).unwrap(), "PJ");
+        assert_eq!(normalize_tipo_pessoa(None, Some("52998224725"), None).unwrap(), "PF");
+    }
+
+    #[test]
+    fn busca_por_cnpj_com_letras_ignora_a_mascara() {
+        let mut query = QueryBuilder::<Postgres>::new("");
+        add_client_filters(&mut query, 1, Some("00.000.000/e08g-12"));
+        let sql = query.sql().as_str().to_string();
+        assert!(sql.contains("UPPER(REGEXP_REPLACE(COALESCE(documento, ''), '[^0-9A-Za-z]'"), "{sql}");
+        assert!(sql.contains("COALESCE(cpf_cnpj, ''), '[^0-9A-Za-z]'"), "{sql}");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use super::documento::{cnpj_valido, documento_normalizado, tem_letras};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use std::time::Duration;
@@ -11,7 +12,28 @@ fn lookup_error(code: &str, message: impl AsRef<str>) -> String {
     format!("CNPJ_LOOKUP|{}|{}", code, message.as_ref())
 }
 
-fn map_status(status: StatusCode) -> String {
+/// As fontes públicas ainda não conhecem todo CNPJ alfanumérico: 400, 404 e 422 para um CNPJ que já
+/// passou pelos DVs querem dizer "não sei consultar", não "inválido".
+fn recusa_do_formato_novo(status: StatusCode, com_letras: bool) -> bool {
+    com_letras
+        && matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY
+        )
+}
+
+/// Quando tentar a CNPJ.ws: limite da BrasilAPI ou CNPJ com letras que ela não reconhece.
+fn usar_alternativa(status: StatusCode, com_letras: bool) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS || recusa_do_formato_novo(status, com_letras)
+}
+
+fn map_status(status: StatusCode, com_letras: bool) -> String {
+    if recusa_do_formato_novo(status, com_letras) {
+        return lookup_error(
+            "unsupported",
+            "A consulta pública ainda não reconhece este CNPJ com letras. Preencha os dados manualmente.",
+        );
+    }
     match status {
         StatusCode::BAD_REQUEST => {
             lookup_error("invalid", "O CNPJ informado foi rejeitado pela consulta.")
@@ -30,9 +52,9 @@ fn map_status(status: StatusCode) -> String {
     }
 }
 
-async fn consultar_cnpj_ws(client: &Client, digits: &str) -> Result<Value, String> {
+async fn consultar_cnpj_ws(client: &Client, cnpj: &str) -> Result<Value, String> {
     let response = client
-        .get(format!("{}/{}", CNPJ_WS_CNPJ_URL, digits))
+        .get(format!("{}/{}", CNPJ_WS_CNPJ_URL, cnpj))
         .header("Accept", "application/json")
         .send()
         .await
@@ -53,10 +75,11 @@ async fn consultar_cnpj_ws(client: &Client, digits: &str) -> Result<Value, Strin
         })?;
 
     let status = response.status();
+    let com_letras = tem_letras(cnpj);
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
         warn!(%status, body = %body.chars().take(300).collect::<String>(), "CNPJ.ws recusou consulta de CNPJ");
-        return Err(map_status(status));
+        return Err(map_status(status, com_letras));
     }
 
     response.json::<Value>().await.map_err(|error| {
@@ -72,13 +95,14 @@ async fn consultar_cnpj_ws(client: &Client, digits: &str) -> Result<Value, Strin
 #[tauri::command]
 #[instrument(skip_all, fields(cnpj_final = %cnpj.chars().rev().take(2).collect::<String>().chars().rev().collect::<String>()))]
 pub async fn consultar_cnpj(cnpj: String) -> Result<Value, String> {
-    let digits: String = cnpj.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() != 14 {
+    let cnpj = documento_normalizado(&cnpj);
+    if !cnpj_valido(&cnpj) {
         return Err(lookup_error(
             "invalid",
-            "Informe um CNPJ com 14 dígitos para consultar.",
+            "Informe um CNPJ válido, de 14 posições, para consultar.",
         ));
     }
+    let com_letras = tem_letras(&cnpj);
 
     let client = Client::builder()
         .timeout(Duration::from_secs(TIMEOUT_SECONDS))
@@ -92,7 +116,7 @@ pub async fn consultar_cnpj(cnpj: String) -> Result<Value, String> {
         })?;
 
     let response = client
-        .get(format!("{}/{}", BRASIL_API_CNPJ_URL, digits))
+        .get(format!("{}/{}", BRASIL_API_CNPJ_URL, cnpj))
         .header("Accept", "application/json")
         .send()
         .await
@@ -107,9 +131,9 @@ pub async fn consultar_cnpj(cnpj: String) -> Result<Value, String> {
         })?;
 
     let status = response.status();
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        warn!("BrasilAPI atingiu o limite; tentando fallback CNPJ.ws");
-        let payload = consultar_cnpj_ws(&client, &digits).await?;
+    if usar_alternativa(status, com_letras) {
+        warn!(%status, "BrasilAPI não atendeu a consulta; tentando fallback CNPJ.ws");
+        let payload = consultar_cnpj_ws(&client, &cnpj).await?;
         info!("Consulta de CNPJ concluída via fallback CNPJ.ws");
         return Ok(payload);
     }
@@ -117,7 +141,7 @@ pub async fn consultar_cnpj(cnpj: String) -> Result<Value, String> {
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
         warn!(%status, body = %body.chars().take(300).collect::<String>(), "BrasilAPI recusou consulta de CNPJ");
-        return Err(map_status(status));
+        return Err(map_status(status, com_letras));
     }
 
     let payload = response.json::<Value>().await.map_err(|error| {
@@ -130,4 +154,32 @@ pub async fn consultar_cnpj(cnpj: String) -> Result<Value, String> {
 
     info!("Consulta de CNPJ concluída");
     Ok(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cnpj_com_letras_recusado_tenta_a_alternativa_e_explica() {
+        for status in [StatusCode::BAD_REQUEST, StatusCode::NOT_FOUND, StatusCode::UNPROCESSABLE_ENTITY] {
+            assert!(usar_alternativa(status, true));
+            assert!(map_status(status, true).starts_with("CNPJ_LOOKUP|unsupported|"));
+        }
+        assert!(map_status(StatusCode::BAD_GATEWAY, true).starts_with("CNPJ_LOOKUP|unavailable|"));
+    }
+
+    #[test]
+    fn cnpj_numerico_continua_como_antes() {
+        assert!(usar_alternativa(StatusCode::TOO_MANY_REQUESTS, false));
+        assert!(!usar_alternativa(StatusCode::NOT_FOUND, false));
+        assert!(map_status(StatusCode::BAD_REQUEST, false).starts_with("CNPJ_LOOKUP|invalid|"));
+        assert!(map_status(StatusCode::NOT_FOUND, false).starts_with("CNPJ_LOOKUP|not_found|"));
+    }
+
+    #[test]
+    fn cnpj_invalido_nao_chega_a_rede() {
+        let erro = tauri::async_runtime::block_on(consultar_cnpj("00.000.000/E08G-13".into())).unwrap_err();
+        assert!(erro.starts_with("CNPJ_LOOKUP|invalid|"), "{erro}");
+    }
 }

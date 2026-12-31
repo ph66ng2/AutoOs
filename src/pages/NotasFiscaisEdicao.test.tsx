@@ -304,6 +304,18 @@ describe("CNPJ alfanumérico", () => {
     })));
   });
 
+  it("editar abre com o documento mascarado e salva sem máscara", async () => {
+    mocks.db.editarNotaFiscal.mockResolvedValue(undefined);
+    mocks.db.listarNotasFiscais.mockResolvedValue({ itens: [{ ...soPdf, emitente_documento: "12ABC34501DE35" }], total: 1 });
+    renderizar();
+    await abrirMenu("Fornecedor Exemplo");
+    await userEvent.click(await screen.findByRole("option", { name: "Editar nota" }));
+    const dialogo = await screen.findByRole("dialog", { name: "Editar nota fiscal" });
+    expect(within(dialogo).getByLabelText("CNPJ ou CPF")).toHaveValue("12.ABC.345/01DE-35");
+    await userEvent.click(within(dialogo).getByRole("button", { name: "Salvar" }));
+    await waitFor(() => expect(mocks.db.editarNotaFiscal).toHaveBeenCalledWith(expect.objectContaining({ emitente_documento: "12ABC34501DE35" })));
+  });
+
   it("lista mostra o CNPJ com letras formatado", async () => {
     mocks.db.listarNotasFiscais.mockResolvedValue({ itens: [{ ...soPdf, emitente_documento: "12ABC34501DE35" }], total: 1 });
     renderizar();
