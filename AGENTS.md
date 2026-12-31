@@ -61,6 +61,7 @@ Desktop app for printer management, technical reception, operational communicati
 | Task | Location | Notes |
 |------|----------|-------|
 | Client CRUD | `src/pages/Clientes.tsx` + `clientes.rs` | PF/PJ with CPF/CNPJ validation, soft delete |
+| CPF/CNPJ rules | `src-tauri/src/commands/documento.rs` + `src/lib/documento.ts` + `supabase/functions/_shared/documento.ts` + `0082_cnpj_alfanumerico.sql` (`autoos_documento_normalizado`) | Single place for normalization, check digits, mask and document search. The CNPJ may have letters (IN RFB 2.229/2024: 12 positions `0-9A-Z` + 2 digits, ASCII − 48, modulo 11), stored without mask in uppercase; CPF is 11 digits. Never strip a document with `\D`/`[^0-9]` (that is for phones only). Backend checks the digits only for a CNPJ with letters, so old numeric records stay editable |
 | Equipment management | `src/pages/Equipamentos.tsx` + `equipamentos.rs` | God page (2510 lines). 5 dialogs, 12-status workflow, photo upload, PDF/WhatsApp |
 | Supply stock | `src/pages/Insumos.tsx` + `produtos.rs` | Currently blocked in routing (`BlockedInsumosPage`) |
 | Settings/security | `src/pages/Configuracoes.tsx` + `auth.rs` + `util.rs` | Profiles, PIN, audit, backup, schema status |
