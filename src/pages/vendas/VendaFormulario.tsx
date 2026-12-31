@@ -220,7 +220,7 @@ function FormularioDaVenda({ orcamentoId }: { orcamentoId: number | null }) {
             </div>
             <div className="space-y-2">
               <Label htmlFor="oi-desconto" className="text-sm font-medium">Desconto (R$)</Label>
-              <ValorDecimalInput
+              <ValorDecimalInput comPrefixo
                 id="oi-desconto"
                 min={0}
                 value={descontoNumero}

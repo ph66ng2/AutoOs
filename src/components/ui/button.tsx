@@ -16,6 +16,8 @@ const buttonVariants = cva(
           "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+        /** DS `--soft`: ação principal da linha e atalhos repetidos em cartões. */
+        soft: "bg-acc-soft text-acc-soft-foreground hover:bg-acc-soft/70",
         ghost: "hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",
       },

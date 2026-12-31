@@ -184,7 +184,7 @@ describe("Finanças (fase 8)", () => {
     render(<Gastos />);
     await screen.findByRole("region", { name: "Gastos fixos" });
     await waitFor(() => expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(1));
-    await usuario.click(screen.getByRole("button", { name: "Recarregar" }));
+    await usuario.click(screen.getByRole("button", { name: "Atualizar" }));
     await waitFor(() => expect(mocks.db.carregarFinancas).toHaveBeenCalledTimes(2));
   });
 

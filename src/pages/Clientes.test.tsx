@@ -81,6 +81,8 @@ describe("Clientes: ordem de compra e preferências", () => {
     mocks.atualizar.mockResolvedValue({ sucesso: true });
     dbMocks.listarEquipamentosCliente.mockResolvedValue([]);
     dbMocks.listarClienteContatos.mockResolvedValue([]);
+    dbMocks.contarClientesPorFiltro.mockReset().mockResolvedValue(null);
+    sessionStorage.clear();
   });
 
   it("lista que não carregou (banco fora) não mostra o convite de base vazia e oferece tentar de novo", async () => {
@@ -91,6 +93,32 @@ describe("Clientes: ordem de compra e preferências", () => {
     expect(screen.queryByText(/Clique em "Novo cliente"/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Tentar de novo" }));
     expect(mocks.recarregar).toHaveBeenCalled();
+  });
+
+  it("total geral não vira o da busca quando a contagem sem busca é descartada por uma nova busca", async () => {
+    const contagem = (todos: number) => ({ todos, empresas: 0, pessoas: todos, comOsAberta: 0, portalAtivo: 0 });
+    let chamadasSemBusca = 0;
+    dbMocks.contarClientesPorFiltro.mockImplementation((busca?: string) => {
+      if (busca) return Promise.resolve(contagem(2));
+      chamadasSemBusca += 1;
+      // A segunda leitura sem busca (ao limpar) nunca responde: a próxima busca a descarta.
+      return chamadasSemBusca === 1 ? Promise.resolve(contagem(10)) : new Promise(() => {});
+    });
+    renderPagina();
+    expect(await screen.findByText("10 cadastrados · 0 com OS aberta")).toBeInTheDocument();
+
+    const campo = screen.getByRole("textbox", { name: "Buscar clientes" });
+    fireEvent.change(campo, { target: { value: "Ana" } });
+    await waitFor(() => expect(dbMocks.contarClientesPorFiltro).toHaveBeenLastCalledWith("Ana", false));
+    await act(async () => {});
+    fireEvent.change(campo, { target: { value: "" } });
+    await act(async () => {});
+    fireEvent.change(campo, { target: { value: "Bia" } });
+    await waitFor(() => expect(dbMocks.contarClientesPorFiltro).toHaveBeenLastCalledWith("Bia", false));
+    await act(async () => {});
+
+    expect(screen.getByText("10 cadastrados · 0 com OS aberta")).toBeInTheDocument();
+    expect(screen.queryByText("2 cadastrados · 0 com OS aberta")).not.toBeInTheDocument();
   });
 
   it("base vazia mostra o estado sem clientes cadastrados", () => {

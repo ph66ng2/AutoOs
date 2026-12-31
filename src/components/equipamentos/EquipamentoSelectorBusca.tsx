@@ -46,7 +46,7 @@ export function EquipamentoSelectorBusca({
         </div>
 
         {dropdownAberto && resultados.length > 0 && (
-          <div className="absolute z-50 w-full mt-1 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto">
+          <div className="absolute z-50 w-full mt-1 bg-background border rounded-md shadow-lg max-h-60 overflow-y-auto overscroll-contain py-1">
             {resultados.map((eq) => (
               <button
                 key={eq.id}

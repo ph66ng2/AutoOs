@@ -40,16 +40,19 @@ function Pagina({ onConcluido, itens = [eq(1), eq(2)] }: { onConcluido: (ids: nu
 }
 
 describe("AcoesEmLote", () => {
-  it("explica o status exigido nos botões desabilitados", () => {
-    render(<Pagina onConcluido={vi.fn()} />);
+  it("explica o status exigido nos botões desabilitados", async () => {
+    const user = userEvent.setup();
     for (const [acao, dica] of [
       ["Marcar Pronto", /OS em manutenção/],
       ["Avisar pronto", /OS pronta/],
       ["Avisos por cliente", /OS pronta/],
     ] as const) {
+      const { unmount } = render(<Pagina onConcluido={vi.fn()} />);
       const botao = screen.getByRole("button", { name: acao });
       expect(botao).toBeDisabled();
-      expect(botao.closest("[title]")).toHaveAttribute("title", expect.stringMatching(dica));
+      await user.hover(botao.parentElement as HTMLElement);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(dica);
+      unmount();
     }
   });
 

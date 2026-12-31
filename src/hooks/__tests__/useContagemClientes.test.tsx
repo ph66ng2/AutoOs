@@ -66,3 +66,23 @@ it("preserva a contagem da nova busca quando um evento chega durante a carga", a
   expect(contarClientesPorFiltro).toHaveBeenCalledTimes(3);
   expect(contarClientesPorFiltro).toHaveBeenLastCalledWith("Bia", true);
 });
+
+it("informa a busca de cada contagem: ao limpar a busca, a anterior continua marcada como filtrada", async () => {
+  let responderSemBusca!: (valor: unknown) => void;
+  contarClientesPorFiltro.mockReset().mockImplementation((busca?: string) =>
+    busca ? Promise.resolve({ todos: 2 }) : new Promise((resolve) => { responderSemBusca = resolve; }),
+  );
+  const { result, rerender } = renderHook(({ busca }: { busca?: string }) => useContagemClientes(busca), {
+    initialProps: { busca: "Ana" as string | undefined },
+  });
+  await waitFor(() => expect(result.current.data).toEqual({ todos: 2 }));
+  expect(result.current.buscaDosDados).toBe("Ana");
+
+  rerender({ busca: undefined });
+  expect(result.current.data).toEqual({ todos: 2 });
+  expect(result.current.buscaDosDados).toBe("Ana");
+
+  await act(async () => responderSemBusca({ todos: 10 }));
+  expect(result.current.data).toEqual({ todos: 10 });
+  expect(result.current.buscaDosDados).toBeUndefined();
+});

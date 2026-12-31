@@ -50,8 +50,8 @@
     --chart-1: 192 56% 28%;
     --chart-2: 215 27% 65%;
     --chart-3: 36 38% 50%;
-    --scrollbar-thumb: #c9d0d8;
-    --scrollbar-thumb-hover: #9ba5b1;
+    --scrollbar-thumb: #a9b3bf;
+    --scrollbar-thumb-hover: #8a95a3;
     /* Movimento (Acabamento do DS): hover 150, menus e avisos 220, expandir e modal 300. */
     --dur-rapida: 150ms;
     --dur-padrao: 220ms;
@@ -105,8 +105,8 @@
     --chart-1: 192 29% 59%;
     --chart-2: 212 21% 47%;
     --chart-3: 37 47% 60%;
-    --scrollbar-thumb: #283039;
-    --scrollbar-thumb-hover: #3a4552;
+    --scrollbar-thumb: #3a4552;
+    --scrollbar-thumb-hover: #4f5c6c;
   }
 }
 
@@ -120,6 +120,13 @@
   }
 }
 
+/* Campo com erro (DS, Campo): borda de 2px em danger no próprio controle, além da frase abaixo.
+   Vale para quem marca aria-invalid e para o campo irmão de um FormValidationError. */
+:where(div, label):has(> [data-erro-campo]) > :is(input, textarea, button[role="combobox"]) {
+  border-width: 2px;
+  border-color: hsl(var(--destructive));
+}
+
 /* Movimento reduzido: as mudanças acontecem na hora. */
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-rapida: 0ms; --dur-padrao: 0ms; --dur-lenta: 0ms; }
@@ -128,6 +135,9 @@
 /* Configurações › Geral › Animações reduzidas: vale neste computador, além da opção do sistema.
    As animações em CSS de cada tela terminam no primeiro quadro (os eventos de fim continuam). */
 :root[data-movimento="reduzido"] { --dur-rapida: 0ms; --dur-padrao: 0ms; --dur-lenta: 0ms; }
+
+/* Tabela de Equipamentos: linhas de 56px (DS, Tabela). Listas compactas mantêm o próprio respiro. */
+:root:not([data-densidade="compacta"]) tr[data-linha-56] { height: 56px; }
 
 /* Configurações › Geral › Listas compactas: menos respiro nas linhas das tabelas das telas. */
 :root[data-densidade="compacta"] main tbody > tr > td {
@@ -158,6 +168,8 @@
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
+/* Listas e corpos que rolam: o último item não encosta na borda de baixo ao rolar até o fim. */
+[data-slot="dialog-body"], [role="listbox"], [data-radix-select-viewport] { scroll-padding-bottom: 0.5rem; }
 
 /* Item novo vindo de outra máquina (classeDestaque "novo"): um feixe de luz atravessa a linha uma vez.
    O fundo fica preso à janela (background-attachment: fixed), então numa tabela o feixe passa

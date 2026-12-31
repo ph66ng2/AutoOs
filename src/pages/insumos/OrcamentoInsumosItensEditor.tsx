@@ -147,7 +147,7 @@ export function OrcamentoInsumosItensEditor({
         </div>
       )}
 
-      <div className="max-h-64 overflow-y-auto rounded-lg border">
+      <div className="max-h-64 overflow-y-auto overscroll-contain rounded-lg border pb-1">
         <table className="w-full text-sm">
           <thead className="sticky top-0 z-10 bg-muted text-xs text-muted-foreground">
             <tr>
@@ -176,7 +176,7 @@ export function OrcamentoInsumosItensEditor({
                 <tr key={linha.produto_id} className="border-t" data-testid={`item-${linha.produto_id}`}>
                   <td className="px-3 py-2">
                     <span className="font-medium">{linha.descricao}</span>
-                    <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                    <span className="ml-2 rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">
                       {categoriaProdutoLabel(linha.categoria)}
                     </span>
                   </td>
@@ -208,19 +208,19 @@ export function OrcamentoInsumosItensEditor({
                       className={quantidadeInvalida ? "h-8 px-2 text-center border-destructive" : "h-8 px-2 text-center"}
                     />
                     {quantidadeInvalida && (
-                      <p className="mt-0.5 text-[11px] leading-tight text-destructive" role="alert">
+                      <p className="mt-0.5 text-xs leading-tight text-destructive" role="alert">
                         Informe uma quantidade maior que zero
                       </p>
                     )}
                   </td>
                   <td className="px-2 py-2">
-                    <ValorDecimalInput
+                    <ValorDecimalInput comPrefixo
                       min={0}
                       aria-label={`Valor unitário de ${linha.descricao}`}
                       value={Number.isFinite(linha.valor_unitario) ? linha.valor_unitario : 0}
                       disabled={disabled}
                       onValueChange={(valor) => alterar(linha.produto_id, { valor_unitario: valor })}
-                      className="h-8 px-2 text-right"
+                      className="h-8 pr-2 text-right"
                     />
                   </td>
                   <td className="px-3 py-2 text-right font-medium tabular-nums">

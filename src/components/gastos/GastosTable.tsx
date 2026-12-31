@@ -21,6 +21,7 @@ import type { GastoFixo, GastoVariavel, GastosFixosCategoria } from "@/types";
 import { formatDatePtBr } from "@/lib/date-utils";
 import { dinheiro } from "@/lib/financas";
 import { CarregandoSkeleton, Skeleton } from "@/components/ui/skeleton";
+import { EstadoVazio } from "@/components/ui/estado-vazio";
 
 const CATEGORIAS: GastosFixosCategoria[] = [
   "Aluguel",
@@ -132,7 +133,7 @@ export function GastosTable({
             placeholder="Buscar por descrição ou categoria"
             value={busca}
             onChange={(e) => setBusca(e.target.value)}
-            className="h-11 border-transparent bg-muted pl-10 md:h-10"
+            className="h-11 bg-muted pl-10 md:h-10"
           />
         </div>
         <Select value={categoriaFiltro} onValueChange={setCategoriaFiltro}>
@@ -157,23 +158,18 @@ export function GastosTable({
           ))}
         </CarregandoSkeleton>
       ) : rows.length === 0 ? (
-        <div className="py-10 text-center">
-          <p className="font-semibold">{filtrando ? "Nenhum gasto com esses filtros." : "Nenhum gasto neste mês."}</p>
-          {filtrando && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-3"
-              onClick={() => {
-                setBusca("");
-                setCategoriaFiltro("TODOS");
-                setTipoFiltro("todos");
-              }}
-            >
-              Limpar filtros
-            </Button>
-          )}
-        </div>
+        <EstadoVazio
+          className="py-10"
+          titulo="Nenhum gasto neste mês."
+          filtrado={filtrando}
+          tituloFiltrado="Nenhum gasto com esses filtros."
+          rotuloLimpar={busca !== "" && categoriaFiltro === "TODOS" && tipoFiltro === "todos" ? "Limpar busca" : "Limpar filtros"}
+          onLimpar={() => {
+            setBusca("");
+            setCategoriaFiltro("TODOS");
+            setTipoFiltro("todos");
+          }}
+        />
       ) : (
         <div className="mt-4 overflow-x-auto">
           <Table>
@@ -210,7 +206,7 @@ export function GastosTable({
                   <TableCell className="text-right">
                     <Button
                       variant="ghost"
-                      size="icon"
+                      size="sm"
                       aria-label={`Editar ${row.descricao}`}
                       onClick={() => {
                         if (row.tipo === "fixo") {
@@ -220,7 +216,8 @@ export function GastosTable({
                         }
                       }}
                     >
-                      <Edit className="h-4 w-4" />
+                      <Edit className="h-4 w-4" aria-hidden="true" />
+                      Editar
                     </Button>
                   </TableCell>
                 </TableRow>

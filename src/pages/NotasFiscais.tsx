@@ -107,7 +107,7 @@ export default function NotasFiscais() {
                 placeholder="Número, chave, emitente, cliente ou OS"
                 value={busca}
                 onChange={(evento) => setBusca(evento.target.value)}
-                className="h-11 border-transparent bg-muted pl-10"
+                className="h-11 bg-muted pl-10"
               />
             </div>
 

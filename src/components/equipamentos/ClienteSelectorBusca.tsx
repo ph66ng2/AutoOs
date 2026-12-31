@@ -148,7 +148,7 @@ export function ClienteSelectorBusca({
                     )}
                   </div>
                 </div>
-                <Badge variant="outline" className="shrink-0 text-[10px]">
+                <Badge variant="outline" className="shrink-0 text-xs">
                   {c.tipo_pessoa === "PJ" ? "PJ" : "PF"}
                 </Badge>
               </button>

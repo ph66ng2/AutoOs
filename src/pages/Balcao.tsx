@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PilulaFiltro } from "@/components/equipamentos/FiltroDeStatus";
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -242,7 +243,7 @@ function BalcaoInicio({
 }) {
   const fila = useFilaBalcao();
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_440px]">
       <section className="min-w-0 space-y-4">
         <h1 className="text-2xl font-bold tracking-tight">Quem está no balcão?</h1>
         <div className="relative">
@@ -280,13 +281,14 @@ function BalcaoInicio({
             <ul className="divide-y">
               {fila.prontos.slice(0, 5).map((item) => (
                 <li key={item.chave} className="flex items-center gap-3 px-5 py-3">
+                  {/* Nome na primeira linha, detalhe na segunda; quebra em vez de cortar (DS, BlocoDoBalcao ≥ 15px). */}
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold">{clienteDoItem(item)}</p>
-                    <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                    <p className="text-[15px] font-semibold leading-snug [overflow-wrap:anywhere]">{clienteDoItem(item)}</p>
+                    <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-[15px] leading-snug text-muted-foreground">
                       <EtiquetaRetirada tipo={item.tipo} />
-                      <span className="truncate">{descricaoDoItem(item)}</span>
+                      <span className="[overflow-wrap:anywhere]">{descricaoDoItem(item)}</span>
                     </p>
-                    {valorDoItem(item) && <p className="text-xs font-semibold tabular-nums">{valorDoItem(item)}</p>}
+                    {valorDoItem(item) && <p className="text-[15px] font-semibold tabular-nums">{valorDoItem(item)}</p>}
                   </div>
                   <Button
                     variant="ghost"
@@ -316,12 +318,12 @@ function BalcaoInicio({
                     onClick={() => onAbrirEquipamento(eq)}
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold">{eq.cliente_nome || "Cliente não informado"}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
+                      <span className="block text-[15px] font-semibold leading-snug [overflow-wrap:anywhere]">{eq.cliente_nome || "Cliente não informado"}</span>
+                      <span className="mt-0.5 block text-[15px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
                         {equipmentTitle(eq)} · {(STATUS_LABELS[eq.status as keyof typeof STATUS_LABELS] || eq.status).toLowerCase()}
                       </span>
                     </span>
-                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{horaDaEntrada(eq.criado_em)}</span>
+                    <span className="shrink-0 text-[15px] tabular-nums text-muted-foreground">{horaDaEntrada(eq.criado_em)}</span>
                   </button>
                 </li>
               ))}
@@ -1551,24 +1553,20 @@ function RetiradaBusca({
           <Loader2 className="absolute right-4 top-1/2 h-6 w-6 -translate-y-1/2 animate-spin" />
         )}
       </div>
-      <div role="group" aria-label="Filtrar o que entregar" className="mt-4 inline-flex rounded-xl border bg-card p-1">
+      <div role="group" aria-label="Filtrar o que entregar" className="mt-4 flex flex-wrap gap-2">
         {([
           ["TUDO", "Tudo"],
           ["EQUIPAMENTO", "Equipamentos"],
           ["INSUMOS", "Insumos"],
         ] as const).map(([valor, rotulo]) => (
-          <button
+          <PilulaFiltro
             key={valor}
-            type="button"
-            aria-pressed={filtro === valor}
+            tamanho="toque"
+            ligado={filtro === valor}
+            rotulo={rotulo}
+            numero={contagem[valor]}
             onClick={() => setFiltro(valor)}
-            className={cn(
-              "min-h-11 rounded-lg px-4 text-base font-semibold transition-colors duration-rapida",
-              filtro === valor ? "bg-acc-soft text-acc-soft-foreground" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {rotulo} <span className="tabular-nums">{contagem[valor]}</span>
-          </button>
+          />
         ))}
       </div>
       <ul className="mt-4 max-w-4xl divide-y rounded-2xl border bg-card">

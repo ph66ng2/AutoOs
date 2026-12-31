@@ -169,6 +169,25 @@ describe("PortalAlertasSino", () => {
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 
+  it("avisos internos que falham antes do login não fazem a primeira leitura depois virar pilha de toasts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocks.contar.mockResolvedValue(0);
+    mocks.listar.mockResolvedValue([]);
+    // Sessão ainda bloqueada: a primeira consulta falha.
+    mocks.avisos.mockRejectedValueOnce(new Error("sessão bloqueada"));
+    renderSino();
+    await waitFor(() => expect(mocks.avisos).toHaveBeenCalledTimes(1));
+    // Depois do login, a primeira leitura bem-sucedida só conta no sino.
+    mocks.avisos.mockResolvedValue([
+      { chave: "estoque-baixo:abc", tipo: "estoque-baixo", titulo: "2 itens com estoque baixo", detalhe: "Ribbon 110", lido: false, quando: "2026-11-19T10:00:00Z" },
+      { chave: "pronto-parado:4:2026-11-10", tipo: "pronto-parado", titulo: "Pronto há 9 dias sem retirada", lido: false, quando: "2026-11-17T10:00:00Z", equipamentoId: 4 },
+    ]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await waitFor(() => expect(mocks.avisos).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: /2 aviso/ })).toBeInTheDocument();
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
   it("alerta que chega depois vira toast no mesmo padrão dos avisos do app", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     renderSino();

@@ -228,7 +228,8 @@ export default function Gastos() {
 
       {error && <ErrorAlert variant="error" context="Gastos" message={error} action="Carregar" />}
 
-      <div className="space-y-4 rounded-3xl border bg-card/40 p-4 md:p-5">
+      {/* Sem moldura extra: os cartões ficam na mesma largura do cabeçalho, como nas outras telas. */}
+      <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <DollarSign className="h-4 w-4" aria-hidden="true" /> Financeiro / Finanças
@@ -236,20 +237,21 @@ export default function Gastos() {
           <div className="flex gap-2">
             <Button
               variant="outline"
-              size="icon"
-              className="h-10 w-10"
+              className="h-10"
               aria-pressed={ocultar}
               aria-label={ocultar ? "Mostrar valores" : "Ocultar valores"}
-              title={ocultar ? "Mostrar valores" : "Ocultar valores"}
               onClick={() => setOcultar((atual) => !atual)}
             >
-              {ocultar ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              {ocultar ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+              {ocultar ? "Mostrar valores" : "Ocultar valores"}
             </Button>
-            <Button variant="outline" size="icon" className="h-10 w-10" aria-label="Baixar lançamentos do mês (CSV)" title="Baixar lançamentos do mês (CSV)" disabled={!lancamentosProntos} onClick={() => void baixarCsv()}>
-              <Download className="h-4 w-4" />
+            <Button variant="outline" className="h-10" aria-label="Baixar lançamentos do mês (CSV)" title="Baixar lançamentos do mês (CSV)" disabled={!lancamentosProntos} onClick={() => void baixarCsv()}>
+              <Download className="h-4 w-4" aria-hidden="true" />
+              Exportar
             </Button>
-            <Button variant="outline" size="icon" className="h-10 w-10" aria-label="Recarregar" title="Recarregar" onClick={() => void recarregarTudo()}>
-              <RefreshCw className="h-4 w-4" />
+            <Button variant="outline" className="h-10" aria-label="Atualizar" onClick={() => void recarregarTudo()}>
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Atualizar
             </Button>
           </div>
         </div>

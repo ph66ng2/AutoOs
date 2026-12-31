@@ -81,16 +81,17 @@ export function GerarEnrollmentCodeDialog() {
                     {generatedCode}
                   </code>
                   <Button
-                    variant="ghost"
-                    size="icon"
+                    variant="soft"
+                    size="sm"
                     onClick={handleCopy}
                     className="shrink-0"
                   >
                     {copied ? (
-                      <Check className="h-4 w-4 text-status-ok" />
+                      <Check className="h-4 w-4" aria-hidden="true" />
                     ) : (
-                      <Copy className="h-4 w-4" />
+                      <Copy className="h-4 w-4" aria-hidden="true" />
                     )}
+                    {copied ? "Copiado" : "Copiar"}
                   </Button>
                 </div>
               </CardContent>

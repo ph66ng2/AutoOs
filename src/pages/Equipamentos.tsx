@@ -157,6 +157,7 @@ import {
   MARCA_EQUIPAMENTO_OPTIONS,
   STATUS_COM_ORCAMENTO,
   FILTRO_STATUS_GRUPOS,
+  FILTRO_STATUS_RAPIDOS,
   TIPO_OPTIONS,
 } from "@/pages/equipamentos/equipamentos-page-constants";
 import { GaleriaImagensEquipamento } from "@/pages/equipamentos/EquipamentosPageGallery";
@@ -224,7 +225,7 @@ import { acoesPorStatus, type AcaoStatus } from "@/lib/acoes-por-status";
 import { PageHeader } from "@/components/PageHeader";
 import { useLarguraMinima } from "@/hooks/useLarguraMinima";
 import { PilulaFiltro } from "@/components/equipamentos/FiltroDeStatus";
-import { FiltroStatusMenu } from "@/components/equipamentos/FiltroStatusMenu";
+import { FiltroStatusMenu, statusSelecionados } from "@/components/equipamentos/FiltroStatusMenu";
 import { criarAtualizacaoSelecao, modoDoClique } from "@/pages/equipamentos/selecao-lote";
 import { useExportarEquipamentos } from "@/hooks/useExportarEquipamentos";
 import { useNomesFiltroTecnico, useTecnicos } from "@/hooks/useTecnicos";
@@ -3811,6 +3812,25 @@ export default function Equipamentos() {
       <Card className="rounded-2xl">
         <CardContent className="space-y-4 p-5">
           <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Status mais usados" className="flex flex-wrap items-center gap-2">
+              {FILTRO_STATUS_RAPIDOS.map((opcao) => {
+                const todos = opcao.value === "TODOS";
+                const numero = contagensStatus
+                  ? todos
+                    ? Object.values(contagensStatus).reduce((soma, n) => soma + n, 0)
+                    : contagensStatus[opcao.value] ?? 0
+                  : undefined;
+                return (
+                  <PilulaFiltro
+                    key={opcao.value}
+                    rotulo={opcao.label}
+                    numero={numero}
+                    ligado={todos ? statusSelecionados(statusFiltro).length === 0 : statusFiltro === opcao.value}
+                    onClick={() => setStatusFiltro(opcao.value)}
+                  />
+                );
+              })}
+            </div>
             <FiltroStatusMenu
               rotulo="Filtrar equipamentos por status"
               grupos={FILTRO_STATUS_GRUPOS}
@@ -3867,7 +3887,7 @@ export default function Equipamentos() {
                 <SelectItem value="CADASTRO_RECENTE">Cadastros recentes</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" size="icon" aria-label="Atualizar equipamentos" className="h-10 w-10 shrink-0" onClick={() => void recarregar()}><RefreshCw className="h-4 w-4" /></Button>
+            <Button variant="outline" aria-label="Atualizar equipamentos" className="h-10 shrink-0" onClick={() => void recarregar()}><RefreshCw className="h-4 w-4" aria-hidden="true" />Atualizar</Button>
             </div>
           </div>
 
@@ -4434,8 +4454,8 @@ export default function Equipamentos() {
                               </span>
                               <Button
                                 variant="ghost"
-                                size="icon"
-                                className="h-7 w-7"
+                                size="sm"
+                                className="h-8 gap-2 px-2 text-[13px]"
                                 aria-label={categoria === "ENTRADA" ? "Enviar fotos da entrada pelo celular" : "Enviar fotos da saída pelo celular"}
                                 onClick={() => {
                                   setPhotoUploadCategoria(categoria);
@@ -4443,7 +4463,8 @@ export default function Equipamentos() {
                                   setPhotoUploadOpen(true);
                                 }}
                               >
-                                <Smartphone className="h-3.5 w-3.5" />
+                                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                                Pelo celular
                               </Button>
                             </div>
                           </div>

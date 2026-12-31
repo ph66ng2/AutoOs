@@ -126,11 +126,13 @@ export function MensagensProntasCard() {
                 <p className="text-sm font-semibold">{modelo.titulo}</p>
                 <p className="line-clamp-2 text-xs text-muted-foreground">{modelo.texto}</p>
               </div>
-              <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label={`Editar ${modelo.titulo}`} disabled={Boolean(editando)} onClick={() => setEditando({ id: modelo.id, titulo: modelo.titulo, texto: modelo.texto, atualizado_em: modelo.atualizado_em })}>
-                <Pencil className="h-4 w-4" />
+              <Button type="button" variant="ghost" size="sm" className="h-8 px-2" aria-label={`Editar ${modelo.titulo}`} disabled={Boolean(editando)} onClick={() => setEditando({ id: modelo.id, titulo: modelo.titulo, texto: modelo.texto, atualizado_em: modelo.atualizado_em })}>
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+                Editar
               </Button>
-              <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive" aria-label={`Excluir ${modelo.titulo}`} disabled={Boolean(editando)} onClick={() => setApagar(modelo)}>
-                <Trash2 className="h-4 w-4" />
+              <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-destructive" aria-label={`Excluir ${modelo.titulo}`} disabled={Boolean(editando)} onClick={() => setApagar(modelo)}>
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                Excluir
               </Button>
             </li>
           ))}
