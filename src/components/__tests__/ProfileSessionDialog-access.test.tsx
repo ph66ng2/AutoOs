@@ -9,7 +9,7 @@ const admin: SecurityProfile = {
 };
 
 const defaults: React.ComponentProps<typeof ProfileSessionDialog> = {
-  open: true, mandatory: true, mode: "startup", title: "Entrada", description: "Escolha um perfil",
+  open: true, telaInteira: true, mode: "startup", title: "Entrada", description: "Escolha um perfil",
   profiles: [admin], activeProfileId: 1, unlocked: false,
   selectedProfileId: "1", selectedProfile: admin,
   pin: "1234", confirmPin: "4321", busy: false, error: null,

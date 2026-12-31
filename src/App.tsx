@@ -21,7 +21,6 @@ import { createContext, memo, useCallback, useContext, useEffect, useRef, useSta
 import { createBrowserRouter, RouterProvider, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { useTheme } from "next-themes";
-import { Button } from "@/components/ui/button";
 import { BootSplash } from "@/components/BootSplash";
 import { DatabaseFallback } from "@/components/DatabaseUnavailableScreen";
 import { DatabaseConnectionAlert } from "@/components/DatabaseConnectionAlert";
@@ -105,7 +104,7 @@ registrarPrecargas({
 const TELAS_PRECARREGADAS = ["/equipamentos", "/clientes", "/", "/vendas", "/servicos", "/gastos"];
 
 function AppContent() {
-  const { loading, bootProgress, status, pinPromptDismissed, openProfileSelector, refreshStatus, firstAccessOpen } = useSensitiveAccess();
+  const { loading, bootProgress, status, refreshStatus, firstAccessOpen } = useSensitiveAccess();
   const [appMode, setCurrentAppMode] = useState<AppMode | null>(() => getAppMode());
   const [splashVisible, setSplashVisible] = useState(true);
   const [completionAnimationElapsed, setCompletionAnimationElapsed] = useState(false);
@@ -126,11 +125,11 @@ function AppContent() {
 
   const handleBootAnimationComplete = useCallback(() => setCompletionAnimationElapsed(true), []);
 
-  const sessionBlocked = Boolean(status && status.profiles.length > 0 && !status.unlocked);
-  const showEntryGate = sessionBlocked && pinPromptDismissed;
   // A duração mínima do splash é a da própria abertura BMI TAG (`completionAnimationElapsed`).
+  // Com a sessão bloqueada ele fica por baixo da tela de login (SensitiveAccessProvider), que não
+  // se dispensa sem entrar, e some quando a sessão abre.
   const splashCanFadeOut = !loading && completionAnimationElapsed && (
-    Boolean(status?.unlocked) || (status?.profiles.length === 0) || pinPromptDismissed
+    Boolean(status?.unlocked) || (status?.profiles.length === 0)
   );
   const sessionReady = Boolean(status?.active_profile_id && status.unlocked);
 
@@ -146,14 +145,6 @@ function AppContent() {
 
   return (
     <>
-      {showEntryGate ? (
-        <SessionPinGate
-          onEnter={() => void openProfileSelector({
-            title: "Quem está usando?",
-            description: "Escolha o perfil e informe o PIN. Sem o PIN, o atendimento continua bloqueado.",
-          })}
-        />
-      ) : (
       <RoteadorDoApp>
         <AppModeChoice
           visible={!loading && sessionReady && appMode === null && !firstAccessOpen}
@@ -167,7 +158,6 @@ function AppContent() {
         <UpdateNotice />
         <RotasDoApp onChangeMode={setCurrentAppMode} />
       </RoteadorDoApp>
-      )}
       {splashVisible && (
         <BootSplash
           progress={loading ? bootProgress : 100}
@@ -284,20 +274,6 @@ function RoteadorDoApp({ children }: { children: React.ReactNode }) {
 /** A rota coringa só devolve a árvore de <Routes> recebida por contexto (que se atualiza a cada render do App). */
 function ConteudoRoteado() {
   return <>{useContext(ConteudoDoRoteador)}</>;
-}
-
-function SessionPinGate({ onEnter }: { onEnter: () => void }) {
-  return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#050608] px-6 text-white">
-      <div className="w-full max-w-md space-y-4 text-center">
-        <h1 className="text-2xl font-semibold">Informe o PIN para entrar</h1>
-        <p className="text-sm text-muted-foreground">
-          O AutoOS continua bloqueado. Sem o PIN do perfil, o atendimento não abre.
-        </p>
-        <Button type="button" onClick={onEnter}>Entrar com PIN</Button>
-      </div>
-    </div>
-  );
 }
 
 function AppModeChoice({ visible, onSelect }: { visible: boolean; onSelect: (mode: AppMode) => void }) {
