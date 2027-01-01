@@ -1,12 +1,14 @@
 import { useEffect, useRef } from "react";
 
 export interface AcoesAtalho {
-  abrirBusca: () => void;
-  abrirAjuda: () => void;
-  novaEntrada: () => void;
-  novaVenda: () => void;
+  abrirBusca?: () => void;
+  abrirAjuda?: () => void;
+  novaEntrada?: () => void;
+  novaVenda?: () => void;
   /** Ctrl+L: tranca a sessão na hora (sair do balcão). */
   bloquear?: () => void;
+  /** Desativa o atalho legado de barra sozinha em telas com fluxo próprio. */
+  barraAbreBusca?: boolean;
 }
 
 function editavel(alvo: EventTarget | null) {
@@ -45,12 +47,12 @@ export function useAtalhosGlobais(acoes: AcoesAtalho) {
       const ctrl = event.ctrlKey || event.metaKey;
       const executar = (acao: () => void) => { event.preventDefault(); acao(); };
       // Pelo código da tecla: com Alt, o Mac troca o caractere (Alt+N vira "˜").
-      if (ctrl && !event.altKey && !event.shiftKey && event.code === "KeyK") return executar(ref.current.abrirBusca);
-      if (ctrl && !event.altKey && (event.key === "/" || event.code === "Slash")) return executar(ref.current.abrirAjuda);
-      if (event.altKey && !ctrl && !event.shiftKey && event.code === "KeyN") return executar(ref.current.novaEntrada);
-      if (event.altKey && !ctrl && !event.shiftKey && event.code === "KeyV") return executar(ref.current.novaVenda);
+      if (ctrl && !event.altKey && !event.shiftKey && event.code === "KeyK" && ref.current.abrirBusca) return executar(ref.current.abrirBusca);
+      if (ctrl && !event.altKey && (event.key === "/" || event.code === "Slash") && ref.current.abrirAjuda) return executar(ref.current.abrirAjuda);
+      if (event.altKey && !ctrl && !event.shiftKey && event.code === "KeyN" && ref.current.novaEntrada) return executar(ref.current.novaEntrada);
+      if (event.altKey && !ctrl && !event.shiftKey && event.code === "KeyV" && ref.current.novaVenda) return executar(ref.current.novaVenda);
       if (ctrl || event.altKey || event.shiftKey) return;
-      if (event.key === "/" && !editavel(event.target)) {
+      if (ref.current.barraAbreBusca !== false && event.key === "/" && !editavel(event.target)) {
         const caixa = caixaDeBuscaDaTela();
         if (!caixa) return;
         executar(() => { caixa.focus(); caixa.select(); });
