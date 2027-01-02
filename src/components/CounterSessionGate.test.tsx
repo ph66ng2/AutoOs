@@ -95,6 +95,42 @@ describe("cadeado do Modo Balcão", () => {
     await waitFor(() => expect(access.openProfileSelector).toHaveBeenCalled());
   });
 
+  it("Ctrl+L bloqueia a sessão no Balcão sem ativar atalhos do modo completo", async () => {
+    renderBalcao();
+
+    const campo = document.createElement("input");
+    document.body.append(campo);
+    campo.focus();
+    const eventos = [
+      { key: "k", code: "KeyK", ctrlKey: true },
+      { key: "/", code: "Slash", ctrlKey: true },
+      { key: "n", code: "KeyN", altKey: true },
+      { key: "v", code: "KeyV", altKey: true },
+    ];
+    for (const init of eventos) {
+      const evento = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(evento);
+      expect(evento.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(campo);
+    }
+    campo.blur();
+
+    const slash = new KeyboardEvent("keydown", { key: "/", code: "Slash", bubbles: true, cancelable: true });
+    window.dispatchEvent(slash);
+    expect(slash.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+
+    campo.focus();
+    const ctrlL = new KeyboardEvent("keydown", { key: "l", code: "KeyL", ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => window.dispatchEvent(ctrlL));
+    expect(ctrlL.defaultPrevented).toBe(true);
+    expect(await screen.findByText("Aguardando autenticação da sessão…")).toBeInTheDocument();
+    expect(document.activeElement).toBe(campo);
+    campo.remove();
+    expect(screen.queryByText("Atendimento do balcão")).not.toBeInTheDocument();
+    expect(access.openProfileSelector).toHaveBeenCalledTimes(1);
+  });
+
   it("volta ao balcão depois de desbloquear a sessão", async () => {
     const user = userEvent.setup();
     renderBalcao();

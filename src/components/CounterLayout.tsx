@@ -3,6 +3,7 @@ import { Lock } from "lucide-react";
 import { useNavigate, Outlet } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useSensitiveAccess } from "@/hooks/useSensitiveAccess";
+import { useAtalhosGlobais } from "@/hooks/useAtalhosGlobais";
 import { EscopoAvisoAoSair, useAvisoAoSair } from "@/hooks/useAvisoAoSair";
 import { setAppMode, type AppMode } from "@/lib/app-mode";
 import { CarregandoSkeleton, SkeletonPagina } from "@/components/ui/skeleton";
@@ -33,6 +34,10 @@ function iniciais(nome?: string | null): string {
 export function CounterLayout({ onChangeMode }: { onChangeMode: (mode: AppMode) => void }) {
   const navigate = useNavigate();
   const { status, lockSensitiveAccess, openProfileSelector } = useSensitiveAccess();
+  useAtalhosGlobais({
+    barraAbreBusca: false,
+    bloquear: () => { if (status?.unlocked) void lockSensitiveAccess(); },
+  });
   const [resetKey, setResetKey] = useState(0);
   const reset = useCallback(() => {
     setResetKey((key) => key + 1);
